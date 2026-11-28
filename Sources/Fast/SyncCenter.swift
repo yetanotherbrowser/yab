@@ -1618,7 +1618,7 @@ final class SyncCenter: ObservableObject {
             let name = space.isFirst ? "session.json" : "session-\(space.id.uuidString).json"
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let shape = try? JSONDecoder().decode(Session.Shape.self, from: data) else { continue }
-            if let primary { primary.adopt(shape, in: space.id) } else { Session.write(now: true, space: space.id, shape) }
+            if let primary { primary.adopt(shape, in: space.id) } else { Session.write(now: true, space: space.id, .keepingPanes(shape, from: Session.read(space: space.id))) }
         }
         try? FileManager.default.removeItem(at: folder)
         Store.settings.removeObject(forKey: "sync.snapshot")
@@ -1780,12 +1780,12 @@ final class SyncCenter: ObservableObject {
                             window.followPins(pins, pairs: pinPairs, addresses: true)
                         }
                     } else {
-                        if !virtual { Session.write(now: true, space: id, rest) }
+                        if !virtual { Session.write(now: true, space: id, .keepingPanes(rest, from: Session.read(space: id))) }
                         Session.write(now: true, space: Space.pinsID, .init(tabs: pins, active: 0, pairs: pinPairs.isEmpty ? nil : pinPairs))
                     }
                     continue
                 }
-                if let primary { primary.adopt(shape, in: id, held: held) } else { Session.write(now: true, space: id, shape) }
+                if let primary { primary.adopt(shape, in: id, held: held) } else { Session.write(now: true, space: id, .keepingPanes(shape, from: Session.read(space: id))) }
             }
             // The rows as drawn now are read back at once, so they are what
             // the next difference is measured from (Journal's `shown`): a tab
@@ -1972,7 +1972,7 @@ extension Browser {
         let localPairs = onScreen ? pairs : parked[space]?.pairs ?? []
         // A space never opened since launch has no row yet: its file is it.
         if !onScreen, parked[space] == nil {
-            Session.write(now: true, space: space, shape)
+            Session.write(now: true, space: space, .keepingPanes(shape, from: Session.read(space: space)))
             // Another window may have it open: its kept and pins follow.
             KeptEverywhere.wrote(shape.tabs.filter(KeptEverywhere.listed), space: space, by: self)
             return
