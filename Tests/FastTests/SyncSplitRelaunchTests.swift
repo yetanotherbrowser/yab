@@ -127,4 +127,44 @@ struct SyncSplitRelaunchTests {
         let opened = Pair.restore([pair], made: [0: UUID(), 1: UUID()])
         #expect(opened.count == 1 && opened[0].halves)
     }
+
+    /// A snapshot Undo Joining puts back: this Mac's own session before it
+    /// joined, a split of four in a grid. What the space's file or row has
+    /// now, the same first two stacked, gives way to it whole.
+    private var snapshot: Session.Shape {
+        var four = Session.Pair(first: 0, second: 1, share: 0.4)
+        four.more = [2, 3]
+        four.arrangement = "grid"
+        four.cuts = [0.6]
+        return Session.Shape(tabs: entries(4), active: 0, pairs: [four])
+    }
+
+    @Test func undoJoiningPutsAnUnopenedSpacesSnapshotBackAsItWas() {
+        world { browser in
+            var stacked = Session.Pair(first: 0, second: 1, share: 0.3)
+            stacked.arrangement = "stacked"
+            Session.write(now: true, space: space, Session.Shape(tabs: entries(4), active: 0, pairs: [stacked]))
+            browser.adopt(snapshot, in: space, verbatim: true)
+            let back = Session.read(space: space).pairs?.first
+            #expect(back?.more == [2, 3] && back?.arrangement == "grid" && back?.cuts == [0.6] && back?.share == 0.4)
+        }
+    }
+
+    @Test func undoJoiningPutsAParkedSpacesSnapshotBackAsItWas() {
+        world { browser in
+            let tabs = (0..<4).map { at -> Tab in
+                let tab = Tab()
+                browser.prepare(tab)
+                tab.restore(url: URL(string: "https://relaunch.test/\(at)")!, title: "T\(at)")
+                return tab
+            }
+            browser.parked[space] = Parked(tabs: tabs, active: tabs[0].id,
+                                           pairs: [Pair(first: tabs[0].id, second: tabs[1].id, share: 0.3, arrangement: .stacked)])
+            var shape = snapshot
+            shape.tabs = tabs.map { Session.Entry(url: $0.address!.absoluteString, title: $0.title, pin: nil, id: $0.id.uuidString) }
+            browser.adopt(shape, in: space, verbatim: true)
+            let pair = browser.parked[space]?.pairs.first
+            #expect(pair?.ids == tabs.map(\.id) && pair?.arrangement == .grid && pair?.allCuts == [0.4, 0.6])
+        }
+    }
 }

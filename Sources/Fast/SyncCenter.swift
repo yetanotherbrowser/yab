@@ -1618,7 +1618,9 @@ final class SyncCenter: ObservableObject {
             let name = space.isFirst ? "session.json" : "session-\(space.id.uuidString).json"
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let shape = try? JSONDecoder().decode(Session.Shape.self, from: data) else { continue }
-            if let primary { primary.adopt(shape, in: space.id) } else { Session.write(now: true, space: space.id, .keepingPanes(shape, from: Session.read(space: space.id))) }
+            // A whole session as it was saved, not sync's two-tab pairs: put
+            // back as it is, its splits with every pane.
+            if let primary { primary.adopt(shape, in: space.id, verbatim: true) } else { Session.write(now: true, space: space.id, shape) }
         }
         try? FileManager.default.removeItem(at: folder)
         Store.settings.removeObject(forKey: "sync.snapshot")
@@ -1964,15 +1966,17 @@ extension Browser {
     /// `held`: every tab record sync's journal has, removed ones too. A tab
     /// here whose record it never had was never anywhere else, so nothing
     /// closed it elsewhere: it stays, where it is. Nil: the shape is the
-    /// whole row (a snapshot put back).
-    func adopt(_ shape: Session.Shape, in space: UUID, held: Set<String>? = nil) {
+    /// whole row (a snapshot put back). `verbatim`: a snapshot of this Mac's
+    /// own, whose splits come back as saved, every pane and layout, rather
+    /// than as sync's first two merged with what is here now.
+    func adopt(_ shape: Session.Shape, in space: UUID, held: Set<String>? = nil, verbatim: Bool = false) {
         let onScreen = space == spaceID
         var row = onScreen ? tabs : parked[space]?.tabs ?? []
         let active = onScreen ? activeID : parked[space]?.active
         let localPairs = onScreen ? pairs : parked[space]?.pairs ?? []
         // A space never opened since launch has no row yet: its file is it.
         if !onScreen, parked[space] == nil {
-            Session.write(now: true, space: space, .keepingPanes(shape, from: Session.read(space: space)))
+            Session.write(now: true, space: space, verbatim ? shape : .keepingPanes(shape, from: Session.read(space: space)))
             // Another window may have it open: its kept and pins follow.
             KeptEverywhere.wrote(shape.tabs.filter(KeptEverywhere.listed), space: space, by: self)
             return
@@ -2101,13 +2105,23 @@ extension Browser {
                   a != b, pair.share.isFinite, !paired.contains(a), !paired.contains(b)
             else { return nil }
             paired.formUnion([a, b])
-            return Pair(first: a, second: b, share: min(Pair.most, max(Pair.least, CGFloat(pair.share))))
+            let two = Pair(first: a, second: b, share: min(Pair.most, max(Pair.least, CGFloat(pair.share))))
+            guard verbatim, pair.more != nil || pair.arrangement != nil else { return two }
+            var made = [pair.first: a, pair.second: b]
+            for at in pair.more ?? [] where shape.tabs.indices.contains(at) {
+                guard let key = shape.tabs[at].id.flatMap(UUID.init(uuidString:)),
+                      let id = row.first(where: { KeptEverywhere.key($0) == key })?.id, !paired.contains(id) else { continue }
+                made[at] = id
+            }
+            let whole = Pair.restore([pair], made: made).first ?? two
+            paired.formUnion(whole.ids)
+            return whole
         }
         let remaining = Set(row.map(\.id))
         // Sync carries the first two of a split; the panes past them stay
         // this Mac's, as long as their tabs do.
         newPairs = newPairs.map { pair in
-            guard let local = localPairs.first(where: { $0.first == pair.first && $0.second == pair.second }), !local.halves else { return pair }
+            guard !verbatim, let local = localPairs.first(where: { $0.first == pair.first && $0.second == pair.second }), !local.halves else { return pair }
             let more = local.more.filter { remaining.contains($0) && !paired.contains($0) }
             paired.formUnion(more)
             return more == local.more ? local : local.with(local.ids.filter { !local.more.contains($0) || more.contains($0) }) ?? pair
