@@ -1869,7 +1869,9 @@ struct SplitRoom<Content: View>: View {
     /// The split on screen, for three or four panes or two stacked.
     let shape: Pair?
     let book: SplitBook
-    /// The room changed width: the window's least width follows.
+    /// The room changed size: the window's least size follows, wide and
+    /// tall (Developer Tools docked below and put away change only its
+    /// height).
     let measured: () -> Void
     @ViewBuilder let content: Content
 
@@ -1877,10 +1879,10 @@ struct SplitRoom<Content: View>: View {
         SplitLayout(share: drag.share ?? share, room: preview.room, count: shape?.count ?? 2,
                     arrangement: shape?.arrangement ?? .across, cuts: drag.cuts ?? shape?.allCuts ?? []) { content }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [book] in
-                let wider = book.room != $0.width
+                let resized = book.place.size != $0.size
                 book.room = $0.width
                 book.place = $0
-                if wider { measured() }
+                if resized { measured() }
             }
     }
 }

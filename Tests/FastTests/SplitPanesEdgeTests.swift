@@ -1,4 +1,6 @@
 import AppKit
+import struct SwiftUI.Color
+import class SwiftUI.NSHostingView
 import Foundation
 import Testing
 @testable import Fast
@@ -161,5 +163,31 @@ struct SplitPanesEdgeTests {
         #expect(Browser.leastWindow(floor: 640, content: .zero, height: 0) == CGSize(width: 640, height: Browser.leastHeight))
         #expect(Pair.height(2, .stacked) == 2 * Pair.lowest + Pair.gap && Pair.height(4, .grid) == Pair.height(2, .stacked))
         #expect(Pair.height(2, .across) == 0)
+    }
+
+    // The room getting shorter, Developer Tools docked below put away, asks
+    // for the window's least size again, as the room getting narrower does.
+    @Test func theRoomGettingShorterOrNarrowerAsksForTheWindowsFloor() {
+        _ = NSApplication.shared
+        let book = SplitBook()
+        var asked = 0
+        let room = SplitRoom(drag: SplitDrag(), preview: SplitPreview(), share: 0.5, shape: nil, book: book, measured: { asked += 1 }) {
+            Color.clear
+        }
+        let window = NSWindow(contentRect: CGRect(x: -30000, y: 0, width: 1000, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: room)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let first = asked
+        window.setContentSize(CGSize(width: 1000, height: 600))
+        host.layoutSubtreeIfNeeded()
+        #expect(book.place.height == 600)
+        #expect(asked > first, "shorter")
+        let shorter = asked
+        window.setContentSize(CGSize(width: 900, height: 600))
+        host.layoutSubtreeIfNeeded()
+        #expect(asked > shorter, "narrower")
     }
 }
