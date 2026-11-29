@@ -191,6 +191,12 @@ struct Pair: Equatable, Codable {
         }
     }
 
+    /// The height they need: two rows of `lowest` stacked or in a grid,
+    /// nothing past the window's own least side by side.
+    static func height(_ count: Int, _ arrangement: Arrangement) -> CGFloat {
+        arrangement == .across ? 0 : 2 * lowest + gap
+    }
+
     /// The left half's width in a room this wide, at this share, kept to
     /// the quarter and the points both. A room short of two halves, a pair
     /// brought back or the column let out in a narrow window, halves.
@@ -1275,8 +1281,7 @@ extension Browser {
     /// one beside a lone page can (`canCarry`).
     func canAdd(_ tab: Tab, to pair: Pair) -> Bool {
         guard pairs.contains(pair), !pair.contains(tab.id), pinPair(of: pair.first) == nil,
-              let next = pair.adding(tab.id),
-              splitBook.place.width >= Pair.room(next.count, next.arrangement),
+              let next = pair.adding(tab.id), fits(next.count, next.arrangement),
               !tab.bench, !folderBook.theirs(tab), self.pair(of: tab.id) == nil,
               tabs.contains(where: { $0.id == tab.id }), tab.address != nil else { return false }
         return pair.ids.allSatisfy { id in tabs.contains { $0.id == id && !folderBook.theirs($0) } }
@@ -1326,7 +1331,13 @@ extension Browser {
     /// square holds two side by side.
     func canArrange(_ pair: Pair, _ arrangement: Pair.Arrangement) -> Bool {
         pair.count == 2 && arrangement != .grid && pair.arrangement != arrangement && pairs.contains(pair)
-            && pinPair(of: pair.first) == nil && splitBook.place.width >= Pair.room(pair.count, arrangement)
+            && pinPair(of: pair.first) == nil && fits(pair.count, arrangement)
+    }
+
+    /// The page has room for `count` panes laid so: every one its narrowest
+    /// and its lowest.
+    func fits(_ count: Int, _ arrangement: Pair.Arrangement) -> Bool {
+        splitBook.place.width >= Pair.room(count, arrangement) && splitBook.place.height >= Pair.height(count, arrangement)
     }
 
     /// The split laid another way, its dividers even.
@@ -1550,12 +1561,17 @@ extension Browser {
     /// it from inside the window's layout, which AppKit stops with an
     /// exception (crash #35).
     func floorWindow() {
-        var floor = Self.narrowestWindow
+        var floor = Self.narrowestWindow, tall: CGFloat = 0
         let room = splitBook.place.width
-        if stagePair != nil, room > 0, let window = BrowserWindows.shared.window(for: self) ?? Links.window {
-            let width = window.contentRect(forFrameRect: window.frame).width
-            floor = max(floor, min(width, width - room + splitWidth))
+        if let pair = stagePair, room > 0, let window = BrowserWindows.shared.window(for: self) ?? Links.window {
+            let content = window.contentRect(forFrameRect: window.frame)
+            floor = max(floor, min(content.width, content.width - room + splitWidth))
+            // Stacked or in a grid, as tall as every pane its lowest, as it
+            // is as wide as every pane its narrowest.
+            let need = Pair.height(pair.count, pair.arrangement)
+            if need > 0 { tall = min(content.height, content.height - splitBook.place.height + need) }
         }
+        windowFloorHeight = tall
         if windowFloor != floor { windowFloor = floor }
         applyWindowFloorSoon()
     }
@@ -1585,15 +1601,16 @@ extension Browser {
 
     func applyWindowFloor() {
         guard let window = BrowserWindows.shared.window(for: self), !window.styleMask.contains(.fullScreen) else { return }
-        let least = Self.leastWindow(floor: windowFloor, content: contentFloor)
+        let least = Self.leastWindow(floor: windowFloor, content: contentFloor, height: windowFloorHeight)
         if window.contentMinSize != least { window.contentMinSize = least }
     }
 
-    /// The window's least content size: the pair's floor, the content's own
-    /// least, and never under the narrowest window or `leastHeight`.
-    nonisolated static func leastWindow(floor: CGFloat, content: CGSize) -> CGSize {
+    /// The window's least content size: the split's floor, wide and, for
+    /// stacked or gridded panes, tall; the content's own least; and never
+    /// under the narrowest window or `leastHeight`.
+    nonisolated static func leastWindow(floor: CGFloat, content: CGSize, height: CGFloat = 0) -> CGSize {
         CGSize(width: max(narrowestWindow, floor, content.width).rounded(.up),
-               height: max(leastHeight, content.height).rounded(.up))
+               height: max(leastHeight, content.height, height).rounded(.up))
     }
 
     /// The widest the column can stand docked beside the pair on screen

@@ -135,4 +135,31 @@ struct SplitPanesEdgeTests {
         #expect(PairRow.chipRows(Array(tabs.prefix(3))).map { $0.map(\.id) } == [tabs.prefix(3).map(\.id)])
     }
 
+
+    // A room too short for two rows of panes at their lowest takes no
+    // stacked pair, no third pane and no fourth: the Split View half of a
+    // drop and Arrange's Stacked go, as they do for a room too narrow.
+    @Test func aShortRoomTakesNoStackedOrGriddedSplit() async throws {
+        let (browser, id, tabs) = window(3)
+        defer { forget(id) }
+        try await show(browser, Pair(first: tabs[0].id, second: tabs[1].id), front: tabs[0])
+        let two = try #require(browser.pair(of: tabs[0].id))
+        let short = 2 * Pair.lowest + Pair.gap - 1
+        browser.splitBook.place = CGRect(x: 0, y: 0, width: 1400, height: short)
+        #expect(!browser.canArrange(two, .stacked))
+        #expect(!browser.canSplit(tabs[2], onto: tabs[0]))
+        browser.splitBook.place = CGRect(x: 0, y: 0, width: 1400, height: short + 1)
+        #expect(browser.canArrange(two, .stacked))
+        #expect(browser.canSplit(tabs[2], onto: tabs[0]))
+    }
+
+    // Stacked or gridded panes on screen: the window goes no shorter than
+    // every pane its lowest, as it goes no narrower than every pane its
+    // narrowest.
+    @Test func theWindowKeepsStackedPanesTheirHeight() {
+        #expect(Browser.leastWindow(floor: 640, content: .zero, height: 520) == CGSize(width: 640, height: 520))
+        #expect(Browser.leastWindow(floor: 640, content: .zero, height: 0) == CGSize(width: 640, height: Browser.leastHeight))
+        #expect(Pair.height(2, .stacked) == 2 * Pair.lowest + Pair.gap && Pair.height(4, .grid) == Pair.height(2, .stacked))
+        #expect(Pair.height(2, .across) == 0)
+    }
 }

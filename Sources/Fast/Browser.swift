@@ -315,6 +315,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The least size the window's content asked for when last measured
     /// (WindowFloorLayout), which Yab gives the window (applyWindowFloor).
     var contentFloor = CGSize.zero
+    /// How short the window may go with stacked or gridded panes on screen
+    /// (floorWindow); zero otherwise.
+    var windowFloorHeight: CGFloat = 0
     /// An applyWindowFloor waiting for the next turn of the run loop.
     var floorSoon = false
     /// While a pair comes together or comes apart, the half that has the
