@@ -346,7 +346,9 @@ extension Browser {
         // in a small window, and still at its sign-in (Tab.waits): the
         // answer comes back to a page that is gone.
         let opened: (Tab) -> Bool = { $0.opener == tab.id && $0.waits(for: tab) }
-        if tabs.contains(where: opened) || outside.contains(where: opened) { return "a window it opened is still open" }
+        if tabs.contains(where: opened) || parkedTabs.contains(where: opened) || outside.contains(where: opened) {
+            return "a window it opened is still open"
+        }
         // Audible and native discard are now available on own CEF. They
         // do not establish screen capture/PiP or authenticated draft safety.
         if page.engine == .chromium,
