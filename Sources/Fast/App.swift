@@ -1110,9 +1110,15 @@ struct ContentView: View {
                                     .overlay { scrim(corner: corner) }
                             } else {
                                 // Nor a backdrop to show: the room a page
-                                // takes, in the page's own ground.
+                                // takes, in the page's own ground, its top
+                                // the window's to move by, as a page's is
+                                // (TopDrag), except where the field is.
                                 Palette.ground
                                     .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+                                    .overlay(alignment: .top) {
+                                        DragStrip(yielding: browser.fieldAway)
+                                            .frame(height: TopDragRelay.band)
+                                    }
                             }
                         }
                     }
