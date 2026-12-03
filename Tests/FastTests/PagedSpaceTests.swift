@@ -93,4 +93,19 @@ struct StripComingTests {
         let expected = StripWidths.pillWidth(Folders.title("strip-many")) + 4 * widths.inner + StripWidths.moreWidth + 5 * Metrics.tabGap
         #expect(abs(widths.content - expected) < 0.5)
     }
+
+    @Test func aShutFolderShowsBothHalvesOfThePairOnScreen() {
+        let nest = Nest(name: "Work", open: false)
+        let left = Tab(), right = Tab(), other = Tab()
+        for tab in [left, right, other] {
+            tab.kept = true
+            tab.nest = nest
+        }
+        let partner = { (id: Tab.ID) in id == left.id ? right.id : id == right.id ? left.id : nil }
+        let items = StripItem.items([left, right, other], active: left.id, partner: partner)
+        #expect(Self.ids(items) == [Nest.key(nest.id), left.id.uuidString, right.id.uuidString])
+        // Without the pair, only the one on screen.
+        let alone = StripItem.items([left, right, other], active: left.id)
+        #expect(Self.ids(alone) == [Nest.key(nest.id), left.id.uuidString])
+    }
 }
