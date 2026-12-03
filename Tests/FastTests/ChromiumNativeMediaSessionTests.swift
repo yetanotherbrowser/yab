@@ -166,4 +166,141 @@ struct ChromiumNativeMediaSessionTests {
         #expect(afterEnd)
     }
 
+    // MARK: several sources
+
+    @Test func anotherPlayingSourceInheritsNowPlayingWhenTheOwnerEnds() {
+        var ownership = ChromiumPlaybackOwnership<Int>()
+        _ = ownership.receive(1, playing: true, metadataAllowed: true)
+        _ = ownership.receive(2, playing: true, metadataAllowed: true)
+        _ = ownership.receive(3, playing: true, metadataAllowed: true)
+        #expect(ownership.owner == 3)
+        // The sources that started earlier go on playing and cannot reclaim it.
+        #expect(!ownership.receive(2, playing: true, metadataAllowed: true))
+        #expect(ownership.end(3) == 2)
+        ownership.take(2)
+        #expect(ownership.owner == 2)
+        #expect(ownership.receive(2, playing: true, metadataAllowed: true))
+        #expect(ownership.end(2) == 1)
+    }
+
+    @Test func aPausedOrHiddenSourceNeverInherits() {
+        var ownership = ChromiumPlaybackOwnership<Int>()
+        _ = ownership.receive(1, playing: true, metadataAllowed: true)
+        _ = ownership.receive(2, playing: true, metadataAllowed: true)
+        _ = ownership.receive(2, playing: false, metadataAllowed: true)
+        _ = ownership.receive(3, playing: true, metadataAllowed: false)
+        _ = ownership.receive(4, playing: true, metadataAllowed: true)
+        #expect(ownership.owner == 4)
+        // 2 paused and 3 is private: only 1 is left to inherit.
+        #expect(ownership.end(4) == 1)
+    }
+
+    @Test func endingAnotherSourceOrOneWebKitReplacedNamesNoInheritor() {
+        var ownership = ChromiumPlaybackOwnership<Int>()
+        _ = ownership.receive(1, playing: true, metadataAllowed: true)
+        _ = ownership.receive(2, playing: true, metadataAllowed: true)
+        #expect(ownership.end(1) == nil)
+        #expect(ownership.owner == 2)
+        ownership.cede() // Original WebKit native playback starts.
+        #expect(ownership.end(2) == nil)
+        #expect(ownership.owner == nil)
+    }
+
+    // MARK: next and previous
+
+    @Test func theBandOffersOnlyWhatTheNativeSessionRegistered() throws {
+        // The fixture registers next and no previous.
+        let session = try #require(ChromiumNativeMediaSession(snapshot(), profile: "fixture-profile"))
+        var tune = Tune(title: "T", duration: 120, next: false, previous: true)
+        #expect(tune.follow(native: session, known: true))
+        #expect(tune.next && !tune.previous)
+        #expect(!tune.follow(native: session, known: true))
+        // Both registered: the island shows previous and next, not 15 seconds.
+        var both = snapshot()
+        both["actions"] = .array(["play", "pause", "next", "previous"].map(JSONValue.string))
+        let album = try #require(ChromiumNativeMediaSession(both, profile: "fixture-profile"))
+        #expect(tune.follow(native: album, known: true))
+        #expect(tune.next && tune.previous && !tune.seeks)
+        // A native boundary with no session left has nothing to press.
+        #expect(tune.follow(native: nil, known: true))
+        #expect(!tune.next && !tune.previous && tune.seeks)
+        // No native session on the page at all: the page's own buttons, as read, stand.
+        var page = Tune(title: "T", duration: 120, next: true, previous: true)
+        #expect(!page.follow(native: nil, known: false))
+        #expect(page.next && page.previous)
+    }
+
+    // MARK: the line's length and place
+
+    private func media(_ time: Double, _ duration: Double) -> ChromiumMediaReport.Media {
+        ChromiumMediaReport.Media(time: time, duration: duration, paused: false)
+    }
+
+    @Test func aNewTrackNeverKeepsTheLastTracksLength() {
+        var tune = Tune(title: "Second", duration: 300, elapsed: 0, stamp: 1, playing: true)
+        #expect(tune.absorb(nil, freshTrack: true, lastTime: 120, now: 5))
+        #expect(tune.duration == 0)
+        // Nothing left to reset.
+        #expect(!tune.absorb(nil, freshTrack: true, lastTime: nil, now: 6))
+    }
+
+    @Test func aNewTrackTakesThePlaceAndLengthOfTheReportThatNamedIt() {
+        var tune = Tune(title: "Second", duration: 300, elapsed: 0, stamp: 1, playing: true)
+        // The same time as the report before it, as when a paused page changes track.
+        #expect(tune.absorb(media(4, 180), freshTrack: true, lastTime: 4, now: 9))
+        #expect(tune.elapsed == 4 && tune.duration == 180 && tune.stamp == 9)
+    }
+
+    @Test func aReportAboutSomethingElseLeavesTheRunningClockAlone() {
+        var tune = Tune(title: "T", duration: 180, elapsed: 4, stamp: 1, playing: true)
+        #expect(!tune.absorb(media(4, 180), freshTrack: false, lastTime: 4, now: 9))
+        #expect(tune.stamp == 1)
+        #expect(tune.absorb(media(30, 180), freshTrack: false, lastTime: 4, now: 9))
+        #expect(tune.elapsed == 30 && tune.stamp == 9)
+    }
+
+    @Test func aLiveStreamKeepsItsOwnClock() {
+        var tune = Tune(title: "Radio", live: true, elapsed: 50, stamp: 1, playing: true)
+        #expect(!tune.absorb(media(7, 0), freshTrack: true, lastTime: nil, now: 9))
+        #expect(tune.elapsed == 50)
+    }
+
+    @Test func aZeroLengthPositionStateDoesNotEraseTheRenderersClock() {
+        _ = NSApplication.shared
+        let tab = Tab(shy: true)
+        let page = ChromiumPage(tab: tab, profile: "fixture-profile")
+        defer { page.retire(call: false, pictureInPicture: false); tab.close() }
+        var renderer = ChromiumMediaReport()
+        renderer.media = media(42, 200)
+        var reset = snapshot()
+        reset["position"] = .object(["position": .number(0), "duration": .number(0)])
+        page.receiveNativeMediaSession(reset)
+        page.receiveNativeAudible(renderer)
+        #expect(page.media.report.media?.time == 42)
+        #expect(page.media.report.media?.duration == 200)
+        // A position state with a length still wins, as it always did.
+        page.receiveNativeMediaSession(snapshot())
+        page.receiveNativeAudible(renderer)
+        #expect(page.media.report.media?.time == 9)
+        #expect(page.media.report.media?.duration == 120)
+    }
+    
+    @Test func anInitialDurationIsAppliedEvenWhenTimeHasNotMoved() {
+        var tune = Tune(title: "T", duration: 0, elapsed: 0, stamp: 1, playing: true)
+        #expect(tune.absorb(media(0, 215), freshTrack: false, lastTime: 0, now: 9))
+        #expect(tune.duration == 215 && tune.elapsed == 0)
+        // Once the duration is known, another report at the same place does nothing.
+        #expect(!tune.absorb(media(0, 215), freshTrack: false, lastTime: 0, now: 12))
+    }
+
+    @Test func aPurgedSourceIsSkippedWhenChoosingTheNextOwner() {
+        var ownership = ChromiumPlaybackOwnership<Int>()
+        _ = ownership.receive(1, playing: true, metadataAllowed: true)
+        _ = ownership.receive(2, playing: true, metadataAllowed: true)
+        _ = ownership.receive(3, playing: true, metadataAllowed: true)
+        #expect(ownership.owner == 3)
+        // Source 2 goes away without owning the session (as a deallocated page purged in ended).
+        #expect(ownership.end(2) == nil)
+        #expect(ownership.end(3) == 1)
+    }
 }
