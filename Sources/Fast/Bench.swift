@@ -5120,6 +5120,8 @@ final class Bench {
                 if request["count"] as? Bool == true { HoardStack.bodies = 0; HoardStack.cards = 0; HoardStack.hushes = 0 }
                 // Nothing over the page: a fresh world opens on the field.
                 if request["calm"] as? Bool == true { browser.editing = false }
+                // The world's own screenshots (Home/Desktop), read as a hover would.
+                if request["captures"] as? Bool == true { hoard.lookForCaptures() }
                 if let on = request["stack"] as? Bool { hoard.holdStack(on) }
                 if let name = request["list"] as? String,
                    let place = ["side": Hoard.Place.side, "strip": .strip, "chip": .chip][name] { hoard.toggle(place) }
@@ -5157,7 +5159,7 @@ final class Bench {
             answer(["shown": hoard.shown, "fetches": hoard.fetches.count, "failed": hoard.fetches.filter(\.failed).count, "dock": dock,
                     "airborne": hoard.airborne, "landed": hoard.landed, "settled": hoard.settled,
                     "chipOut": hoard.away && hoard.calling, "landing": hoard.landing.map { [$0.x, $0.y] } ?? [], "stackOut": hoard.stackOut, "peek": browser.sidePeek, "staying": hoard.staying, "unseen": hoard.unseen,
-                    "open": hoard.openAt != nil, "kept": browser.loot.kept.count,
+                    "open": hoard.openAt != nil, "kept": browser.loot.kept.count, "captures": hoard.captures.map(\.name),
                     "toast": browser.toaster.shown ? browser.toaster.words : "",
                     "files": browser.loot.kept.prefix(20).map { ["name": $0.name, "path": $0.path] },
                     "bodies": ["stack": HoardStack.bodies, "cards": HoardStack.cards, "hush": HoardStack.hushes],
