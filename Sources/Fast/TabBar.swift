@@ -1653,7 +1653,8 @@ struct TabBar: View {
             || browser.prefs.addressBar && front.map { !$0.isBlank && !$0.immersed && !$0.showsMail } == true
         // Its folders of yours a pill each, their tucked tabs none, and the
         // stroke after its kept (StripItem).
-        let items = StripItem.items(tabs, active: row.active, open: folders.open, whole: folders.whole)
+        let items = StripItem.items(tabs, active: row.active, open: folders.open, whole: folders.whole,
+                                    partner: { id in row.pairs.first { $0.contains(id) }?.other(than: id) })
         let widths = widths(for: items, active: row.active, room: room(in: strip, bar: bar))
         return StripComing.Lay(widths: widths, run: min(widths.content, room(in: strip, bar: bar), room(in: strip)))
     }
@@ -2160,7 +2161,8 @@ private struct StripComing: View {
     private func picture(_ row: Parked, lay: Lay) -> some View {
         let widths = lay.widths
         let tabs = row.tabs + browser.tabs.filter(browser.travels)
-        let items = Array(StripItem.items(tabs, active: row.active, open: folders.open, whole: folders.whole).prefix(24))
+        let items = Array(StripItem.items(tabs, active: row.active, open: folders.open, whole: folders.whole,
+                                          partner: { id in row.pairs.first { $0.contains(id) }?.other(than: id) }).prefix(24))
         return HStack(spacing: Metrics.tabGap) {
             // As the switch will lay it, the tabs that go with you from
             // space to space included.
@@ -2280,7 +2282,8 @@ private struct StripPlus: ViewModifier {
 /// task's first four and how many more, and the stroke between the kept
 /// and today's. `open` and `whole` are the strip's, so a task's tabs that
 /// go with you from space to space come in folded as they are, not
-/// spilled out of a folder that is shut.
+/// spilled out of a folder that is shut. `partner` the other half of a
+/// pair.
 @MainActor
 enum StripItem: Identifiable {
     /// A tab, and the folder it is shown under, if it is.
@@ -2299,12 +2302,13 @@ enum StripItem: Identifiable {
         }
     }
 
-    static func items(_ tabs: [Tab], active: Tab.ID?, open: Set<String> = [], whole: Set<String> = []) -> [StripItem] {
+    static func items(_ tabs: [Tab], active: Tab.ID?, open: Set<String> = [], whole: Set<String> = [],
+                      partner: (Tab.ID) -> Tab.ID? = { _ in nil }) -> [StripItem] {
         let loose = tabs.filter { $0.pin == nil }
         let made = Folders.marked(Folders.nests(in: loose) + Folders.tasks(in: loose), among: loose)
         let byID = Dictionary(made.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let places = Folders.lay(made, isOpen: { Folders.isOpen($0, among: open) }, whole: whole, folding: [], active: active,
-                                 awake: Folders.awake(in: loose)).places
+                                 partner: partner).places
         var out: [StripItem] = []
         var kept = false
         var stroked = false
