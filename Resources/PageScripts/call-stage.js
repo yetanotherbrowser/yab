@@ -13,7 +13,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
   // island where it is heading, in points from the top left, and how
   // much of the foot the corner's marks take with the buttons away.
   var island = { x: 0, y: 0, w: 0, h: 0 }, marksFoot = 0;
-  var looks = 0, lastKeys = '', settling = {};
+  var looks = 0, lastKeys = '', lastShown = [], lastSize = '', settling = {};
   var picture = null;             // your picture in the corner, as laid out
   var admittedAt = new Map();     // name → when the window let them in
   var handOrder = [];             // keys with a hand up, in the order raised: Meet's queue
@@ -497,6 +497,10 @@ if (!window.__yabCall) window.__yabCall = (function () {
     l.left = pt(4);
     var over = Math.max(ROW, lift) + capsTall();
     var lb = y + h > winH - over ? y + h - (winH - over) : 4;
+    // A name that would leave its tile, too short to lift it over the
+    // row, stays inside, under the count when the count is on it (20
+    // tall, 6 in).
+    if (lb > h - 23) lb = Math.max(4, h - 23 - (t.badged ? 24 : 0));
     l.bottom = pt(lb);
     // A name never runs under your picture: it stops 6 short of it.
     var foot = y + h - lb, room = w - 12;
@@ -530,29 +534,62 @@ if (!window.__yabCall) window.__yabCall = (function () {
     if (t) t.box.classList.toggle('speaking', speaking(key, now));
   }
 
-  // The places: three at most, kept whatever is showing now (a screen
-  // shared, a small window), filled in order of who spoke last.
-  var PLACES = 3;
+  // The grid holds as many as the window has room for, as Meet's own
+  // does: places no smaller than 120 by 68 (16:9), up to Meet's 49, and
+  // never fewer than the four of two by two.
+  var MIN_W = 120, MIN_H = 68, MOST = 49;
+  // n places in columns and rows: the shape whose places hold the
+  // biggest 16:9 picture, of those whose places are big enough when any
+  // are; fewer places left empty when two come out the same.
+  function arrange(n, W, H) {
+    var best = null;
+    for (var cols = 1; cols <= n; cols++) {
+      var rows = Math.ceil(n / cols);
+      var cw = (W - (cols + 1) * GAP) / cols, ch = (H - (rows + 1) * GAP) / rows;
+      if (cw <= 0 || ch <= 0) continue;
+      var a = { cols: cols, rows: rows, cw: cw, ch: ch, fits: cw >= MIN_W && ch >= MIN_H,
+                pic: Math.min(cw, ch * 16 / 9), empty: cols * rows - n };
+      if (!best || (a.fits && !best.fits) ||
+          (a.fits === best.fits && (a.pic > best.pic + 0.5 || (a.pic > best.pic - 0.5 && a.empty < best.empty)))) best = a;
+    }
+    return best;
+  }
+  var fitted = { W: 0, H: 0, n: 4 };
+  function capacity(W, H) {
+    if (fitted.W === W && fitted.H === H) return fitted.n;
+    var n = MOST;
+    for (; n > 4; n--) { var a = arrange(n, W, H); if (a && a.fits) break; }
+    fitted = { W: W, H: H, n: n };
+    return n;
+  }
+
+  // The places: as many as the window holds (capacity, set by scan),
+  // kept whatever is showing now (a screen shared, a small window),
+  // filled in order of who spoke last.
+  var places = 4;
   function seat(others, count, now) {
     var here = new Set(others.map(function (p) { return p.key; }));
-    slots = slots.filter(function (k) { return here.has(k); });
-    count = Math.min(count, PLACES);
-    var room = PLACES;
+    slots = slots.filter(function (k) { return here.has(k); }).slice(0, places);
+    count = Math.min(count, places);
     var order = others.slice().sort(function (a, b) { return (spoke.get(b.key) || 0) - (spoke.get(a.key) || 0); });
     order.forEach(function (p) {
-      if (slots.length < room && slots.indexOf(p.key) < 0) slots.push(p.key);
+      if (slots.length < places && slots.indexOf(p.key) < 0) slots.push(p.key);
     });
-    // Someone off the grid talking for two seconds: the quietest place.
+    // Someone off the grid talking for two seconds: the quietest place
+    // on it. A place kept but not shown is off the grid too: the two swap.
     order.forEach(function (p) {
+      var was = slots.indexOf(p.key);
       // A hand up takes a place at once, as two seconds of talking does.
-      if (slots.indexOf(p.key) >= 0 || !(speaking(p.key, now) || p.hand)) return;
+      if ((was >= 0 && was < count) || !(speaking(p.key, now) || p.hand)) return;
       if (!p.hand && now - (since.get(p.key) || now) < TAKEOVER) return;
       var quiet = -1, oldest = Infinity;
-      slots.forEach(function (k, i) {
-        var at = spoke.get(k) || 0;
-        if (!speaking(k, now) && at < oldest) { oldest = at; quiet = i; }
-      });
-      if (quiet >= 0) slots[quiet] = p.key;
+      for (var i = 0; i < Math.min(count, slots.length); i++) {
+        var at = spoke.get(slots[i]) || 0;
+        if (!speaking(slots[i], now) && at < oldest) { oldest = at; quiet = i; }
+      }
+      if (quiet < 0) return;
+      if (was >= 0) slots[was] = slots[quiet];
+      slots[quiet] = p.key;
     });
     return slots.slice(0, count).map(function (k) { return others.find(function (p) { return p.key === k; }); });
   }
@@ -566,10 +603,12 @@ if (!window.__yabCall) window.__yabCall = (function () {
     var others = all.filter(function (p) { return !p.self && !p.shared; });
     var W = view, H = view * pageH() / Math.max(pageW(), 1), g = GAP;
     winH = H;
+    places = capacity(W, H);
     // Too small for more than one: the one who talks. By area and the
     // shorter side, as the window takes any shape.
     var compact = Math.min(W, H) < 170 || W * H < 300 * 150;
     var shown = [];                // [person, x, y, w, h, corner]
+    var badged = null;             // the key of the place the count sits on
     var corner = function (p) {
       var w = Math.round(Math.max(64, Math.min(130, Math.min(W, H * 1.6) * 0.28))), h = Math.round(w * 9 / 16);
       shown.push([p, W - w - CORNER, H - h - pictureFoot(), w, h, true]);
@@ -602,8 +641,13 @@ if (!window.__yabCall) window.__yabCall = (function () {
     } else if (!others.length) {
       if (me) shown.push([me, g, g, W - 2 * g, H - 2 * g, false]);
     } else {
-      var many = others.length > 3;
-      var grid = seat(others, many ? 3 : Math.min(others.length, 3), now);
+      // Everyone, when the window holds them all, you the last place;
+      // more than it holds, the last place is the count of the rest,
+      // on yours when you are there.
+      var everyone = others.length + (me ? 1 : 0);
+      var n = Math.min(everyone, places);
+      var many = everyone > places;
+      var grid = seat(others, many ? places - 1 : others.length, now);
       var half = function (a) { return (a - 3 * g) / 2; };
       var wide = W >= H * 1.2;
       if (grid.length === 1) {
@@ -617,29 +661,42 @@ if (!window.__yabCall) window.__yabCall = (function () {
           shown.push([grid[1], g, 2 * g + half(H), W - 2 * g, half(H), false]);
         }
       } else {
-        // Four places: a row in a window three times as wide as tall or
-        // more, a column in one twice as tall, two by two otherwise.
         var cw = half(W), ch = half(H), cells;
-        if (W >= H * 2.4) {
-          cw = (W - 5 * g) / 4; ch = H - 2 * g;
-          cells = [0, 1, 2, 3].map(function (i) { return [g + i * (cw + g), g]; });
-        } else if (H >= W * 1.6) {
-          cw = W - 2 * g; ch = (H - 5 * g) / 4;
-          cells = [0, 1, 2, 3].map(function (i) { return [g, g + i * (ch + g)]; });
+        if (n <= 4) {
+          // Four places: a row in a window three times as wide as tall or
+          // more, a column in one twice as tall, two by two otherwise.
+          if (W >= H * 2.4) {
+            cw = (W - 5 * g) / 4; ch = H - 2 * g;
+            cells = [0, 1, 2, 3].map(function (i) { return [g + i * (cw + g), g]; });
+          } else if (H >= W * 1.6) {
+            cw = W - 2 * g; ch = (H - 5 * g) / 4;
+            cells = [0, 1, 2, 3].map(function (i) { return [g, g + i * (ch + g)]; });
+          } else {
+            cells = [[g, g], [2 * g + cw, g], [g, 2 * g + ch], [2 * g + cw, 2 * g + ch]];
+          }
         } else {
-          cells = [[g, g], [2 * g + cw, g], [g, 2 * g + ch], [2 * g + cw, 2 * g + ch]];
+          // More: rows of them, filled from the top, a short last row
+          // in the middle, as Meet has it.
+          var a = arrange(n, W, H);
+          cw = a.cw; ch = a.ch; cells = [];
+          for (var i = 0; i < n; i++) {
+            var r = Math.floor(i / a.cols), inRow = Math.min(a.cols, n - r * a.cols);
+            cells.push([g + (a.cols - inRow) * (cw + g) / 2 + (i % a.cols) * (cw + g), g + r * (ch + g)]);
+          }
         }
         grid.forEach(function (p, i) { shown.push([p, cells[i][0], cells[i][1], cw, ch, false]); });
-        // The fourth place is yours, with how many more are on the call
+        // The last place is yours, with how many more are on the call
         // on it; without you in it, the count is the place.
+        var last = cells[n - 1], youThere = !!me;
         if (me) {
-          shown.push([me, cells[3][0], cells[3][1], cw, ch, false]);
+          shown.push([me, last[0], last[1], cw, ch, false]);
+          if (many) badged = me.key;
           me = null;
         }
         if (many) {
-          var x = cells[3][0], y = cells[3][1];
-          if (shown.length === 4) shown.push([{ key: '+more', name: '', more: others.length - 3, badge: true }, x + 6, y + 6, 32, 20, false]);
-          else shown.push([{ key: '+more', name: '', more: others.length - 3 }, x, y, cw, ch, false]);
+          var rest = others.length - grid.length;
+          if (youThere) shown.push([{ key: '+more', name: '', more: rest, badge: true }, last[0] + 6, last[1] + 6, 32, 20, false]);
+          else shown.push([{ key: '+more', name: '', more: rest }, last[0], last[1], cw, ch, false]);
         }
       }
       if (me) corner(me);
@@ -648,8 +705,13 @@ if (!window.__yabCall) window.__yabCall = (function () {
     // Someone come or gone, not the window sized: the grid makes room.
     looks++;
     var keys = shown.map(function (s) { return s[0].key; }).join(',');
-    if (lastKeys && keys !== lastKeys) settle('regrid');
+    // The window sized takes places away or adds them: no glide then,
+    // the tiles keep to the window's edge as it moves.
+    var size = W + 'x' + H, resized = !!lastSize && size !== lastSize;
+    if (lastKeys && keys !== lastKeys && !resized) settle('regrid');
     lastKeys = keys;
+    lastShown = shown.map(function (s) { return s[0].key; });
+    lastSize = size;
     var mineAt = shown.find(function (s) { return s[5] === true; });
     picture = mineAt ? { x: mineAt[1], y: mineAt[2], w: mineAt[3], h: mineAt[4] } : null;
     var keep = new Set();
@@ -671,6 +733,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
         t.box.style.background = p.badge ? 'rgba(0,0,0,.55)' : '#262624';
       } else {
         t = tile(p);
+        t.badged = p.key === badged;
       }
       var round = s[5] === 'dot' || p.dot ? s[3] / 2 : p.badge ? TAG : s[5] ? PICTURE : s[1] <= 0 ? WINDOW : TILE;
       put(t, s[1], s[2], s[3], s[4], s[5], round);
@@ -680,7 +743,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
         if (p.badge && !p.dot) { t.box.style.width = 'auto'; t.box.style.padding = '0 ' + pt(7); t.box.style.gap = pt(4); }
         else { t.box.style.padding = '0'; t.box.style.gap = pt(4); }
       }
-      if (t.fresh) { t.fresh = false; if (looks > 1 && p.more === undefined) arrive(t, s, p); }
+      if (t.fresh) { t.fresh = false; if (looks > 1 && !resized && p.more === undefined) arrive(t, s, p); }
       t.box.style.zIndex = s[5] || p.badge ? '2' : '1';
       keep.add(p.key);
       ring(p.key, now);
@@ -716,6 +779,8 @@ if (!window.__yabCall) window.__yabCall = (function () {
     handOrder = [];
     looks = 0;
     lastKeys = '';
+    lastShown = [];
+    lastSize = '';
     capsWords = '';
     capsHigh = 0;
     if (host) host.remove();
@@ -1926,6 +1991,12 @@ if (!window.__yabCall) window.__yabCall = (function () {
     // A device picked in the page's own menu: {kind, label}.
     pick: function (what) { return pickDevice(what && what.kind, what && what.label, what && what.id); },
     off: function () { unreadChat(); clear(); return true; },
+    // What the grid shows, in order (a person's key, '+more' the count
+    // of the rest) and that count: for the tests.
+    grid: function () {
+      var more = tiles.get('+more');
+      return { keys: lastShown.slice(), more: lastShown.indexOf('+more') >= 0 && more ? more.more : 0 };
+    },
     // Who the page shows, read and not drawn: for the bench and tests.
     who: function () {
       return people().map(function (p) {
