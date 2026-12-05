@@ -58,6 +58,9 @@ def package(app):
                 LSUIElement=True, NSPrincipalClass='NSApplication',
                 NSSupportsAutomaticTermination=False, NSSupportsSuddenTermination=False,
                 NSSupportsAutomaticGraphicsSwitching=True)
+    for key in ('NSCameraUsageDescription', 'NSMicrophoneUsageDescription'):
+        if key in outer:
+            info[key] = outer[key]
     (bundle / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     # Keep the entire native browser tree together. Upward directory links
     # make the Chromium child sandbox reject the framework's resolved path.

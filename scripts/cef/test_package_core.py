@@ -105,6 +105,29 @@ class CoreBundleTests(unittest.TestCase):
             module.package(self.app)
         self.assertEqual(self.legacy.read_bytes(), b'first executable')
 
+    def test_core_bundle_inherits_camera_and_microphone_usage_descriptions(self):
+        self.parent['NSCameraUsageDescription'] = 'Camera access for sites.'
+        self.parent['NSMicrophoneUsageDescription'] = 'Microphone access for sites.'
+        (self.contents / 'Info.plist').write_bytes(plistlib.dumps(self.parent))
+        bundle = module.package(self.app)
+        info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
+        self.assertEqual(info.get('NSCameraUsageDescription'), 'Camera access for sites.')
+        self.assertEqual(info.get('NSMicrophoneUsageDescription'), 'Microphone access for sites.')
+
+    def test_media_entitlements_exist_and_are_wired_in_embed(self):
+        cef_scripts = Path(__file__).parent
+        media_plist = cef_scripts / 'helper-media-entitlements.plist'
+        self.assertTrue(media_plist.is_file(), 'helper-media-entitlements.plist missing')
+        entitlements = plistlib.loads(media_plist.read_bytes())
+        self.assertIs(entitlements.get('com.apple.security.device.camera'), True)
+        self.assertIs(entitlements.get('com.apple.security.device.audio-input'), True)
+        base_entitlements = plistlib.loads((cef_scripts / 'helper-entitlements.plist').read_bytes())
+        self.assertEqual(base_entitlements, {})
+        embed_text = (cef_scripts / 'embed.sh').read_text()
+        self.assertIn('helper-media-entitlements.plist', embed_text)
+        self.assertIn('NSCameraUsageDescription', embed_text)
+        self.assertIn('NSMicrophoneUsageDescription', embed_text)
+
 
 if __name__ == '__main__':
     unittest.main()

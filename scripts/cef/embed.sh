@@ -81,6 +81,10 @@ for suffix, identifier in [('', ''), (' (GPU)', '.gpu'), (' (Renderer)', '.rende
                 LSMinimumSystemVersion=parent.get('LSMinimumSystemVersion', '15.4'),
                 LSUIElement=True, LSBackgroundOnly=True, LSFileQuarantineEnabled=True, LSEnvironment={'MallocNanoZone': '0'},
                 NSHighResolutionCapable=True, NSSupportsAutomaticGraphicsSwitching=True)
+    if suffix == '':
+        for key in ('NSCameraUsageDescription', 'NSMicrophoneUsageDescription'):
+            if key in parent:
+                info[key] = parent[key]
     if suffix == ' (Alerts)':
         info['NSUserNotificationAlertStyle'] = 'alert'
     (bundle / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=False))
@@ -109,7 +113,10 @@ done < "$LIST"
 codesign "${SIGN[@]}" "$FRAMEWORK"
 for SUFFIX in '' ' (GPU)' ' (Renderer)' ' (Plugin)' ' (Alerts)'; do
   ENT="$HERE/helper-entitlements.plist"
-  case "$SUFFIX" in ' (GPU)'|' (Renderer)') ENT="$HERE/helper-jit-entitlements.plist" ;; esac
+  case "$SUFFIX" in
+    '') ENT="$HERE/helper-media-entitlements.plist" ;;
+    ' (GPU)'|' (Renderer)') ENT="$HERE/helper-jit-entitlements.plist" ;;
+  esac
   codesign "${SIGN[@]}" --entitlements "$ENT" "$FRAMEWORKS/YabCore Helper$SUFFIX.app"
 done
 # The normal assembly also contains a Dock tile plug-in. Its signature must
@@ -120,11 +127,11 @@ fi
 if [ -f "$APP/Contents/MacOS/YabCore" ]; then
   # Preserve the old code identifier for existing keychain access requirements
   # while changing its LaunchServices identity through the nested plist.
-  codesign "${SIGN[@]}" --entitlements "$HERE/helper-entitlements.plist" "$APP/Contents/MacOS/YabCore"
+  codesign "${SIGN[@]}" --entitlements "$HERE/helper-media-entitlements.plist" "$APP/Contents/MacOS/YabCore"
   CORE_IDENTIFIER="$(codesign -dvv "$APP/Contents/MacOS/YabCore" 2>&1 | sed -n 's/^Identifier=//p')"
   [ -n "$CORE_IDENTIFIER" ] || { echo 'CEF: missing helper code identifier' >&2; exit 1; }
   python3 "$HERE/package_core.py" "$APP"
-  codesign "${SIGN[@]}" --identifier "$CORE_IDENTIFIER" --entitlements "$HERE/helper-entitlements.plist" "$FRAMEWORKS/YabCore.app"
+  codesign "${SIGN[@]}" --identifier "$CORE_IDENTIFIER" --entitlements "$HERE/helper-media-entitlements.plist" "$FRAMEWORKS/YabCore.app"
 fi
 UPDATER="$APP/Contents/MacOS/YabUpdater"
 if [ -f "$UPDATER" ]; then

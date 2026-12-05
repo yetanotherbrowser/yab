@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import Fast
@@ -106,6 +107,37 @@ struct CaptureAskTests {
             browser.askCapture(tab.page, origin, .microphone) { _ in }
             browser.askCapture(tab.page, other, .camera) { _ in }
             #expect(tab.asks.map(\.kind) == [.capture(.microphone), .capture(.camera)])
+        }
+    }
+
+    @Test func rememberedSiteGrantStillChecksMacOSAuthorization() {
+        fixture { browser, tab, origin in
+            defer {
+                Browser.macStatusInTests = nil
+                Browser.macRequestInTests = nil
+            }
+            let site = Browser.origin(scheme: origin.scheme, host: origin.host, port: origin.port)
+            Store.settings.set(true, forKey: Browser.captureKey(site, .camera))
+
+            // macOS denied camera access: remembered grant must deny and show .barred.
+            Browser.macStatusInTests = { _ in .denied }
+            var replies: [PagePermission] = []
+            browser.askCapture(tab.page, origin, .camera) { replies.append($0) }
+            #expect(replies == [.deny])
+            #expect(tab.asks.map(\.kind) == [.barred(.camera)])
+            browser.dropAsks(tab)
+
+            // macOS not yet determined: remembered grant requests OS access first.
+            var asked: [AVMediaType] = []
+            Browser.macStatusInTests = { _ in .notDetermined }
+            Browser.macRequestInTests = { media, done in
+                asked.append(media)
+                done(true)
+            }
+            browser.askCapture(tab.page, origin, .camera) { replies.append($0) }
+            #expect(asked == [.video])
+            #expect(replies == [.deny, .grant])
+            #expect(tab.asks.isEmpty)
         }
     }
 }
