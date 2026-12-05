@@ -86,11 +86,17 @@ enum Swipe {
         known.forEach(function(ref) { var el = ref.deref(); if (el) check(el); });
         path.forEach(check);
       }
-      // Pinched in, the fingers are moving around inside what was magnified,
-      // and the page itself may be no wider than the window. Chromium knows
-      // the scale only here: its pinch is not the page view's magnification.
-      function magnified() {
-        return !!window.visualViewport && window.visualViewport.scale > 1.01;
+      // Pinched in, the fingers move around inside what was magnified, and
+      // the page itself may be no wider than the window. WebKit's
+      // magnification shrinks innerWidth to what is on screen and pans
+      // with scrollX, which canMove reads. Chromium's pinch moves only the
+      // visual viewport inside the window: room that way is that. At the
+      // edge there is none, and the swipe goes back or forward, as in
+      // Safari and Arc.
+      function pans(dx) {
+        var view = window.visualViewport;
+        if (!view || view.scale <= 1.01) return false;
+        return dx > 0 ? view.offsetLeft + view.width < window.innerWidth - 1 : view.offsetLeft > 1;
       }
       function report(final) {
         pending.forEach(function(e) { owned = owned || e.defaultPrevented; });
@@ -98,7 +104,7 @@ enum Swipe {
         if (seen) checkAll();
         path = [];
         window.webkit.messageHandlers.yabScroll.postMessage({
-          side: owned || !seen || magnified() ? 'taken' : 'free', gesture: gesture, finished: final
+          side: owned || !seen ? 'taken' : 'free', gesture: gesture, finished: final
         });
       }
       // The wheel handlers have had their time: answer once the page has
@@ -237,7 +243,7 @@ enum Swipe {
           path.push(el);
         });
         seen = true;
-        owned = owned || taken(e, dx);
+        owned = owned || taken(e, dx) || pans(dx);
         pending.push(e);
         // Coalesce modern and legacy handlers, plus scroll events from a
         // sibling scrollbar. No DOM-wide search in the wheel hot path.
