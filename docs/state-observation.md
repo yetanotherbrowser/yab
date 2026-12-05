@@ -183,7 +183,11 @@ For new state and for views touched from now on:
   value now and each new value, sent in `willSet`. Every formerly
   published property sends to it; `relay.any` fires for any of them, as
   `objectWillChange` did, for code that watched the whole object
-  (ChatColumn's follow, Settings' navigation).
+  (ChatColumn's follow, Settings' navigation). A property has one
+  publisher, handed out each time: `onReceive` subscribes again to a
+  publisher it has not seen, so a new one each body would hand a view the
+  value now every time it drew, and a view that writes state on the value
+  would never rest.
 - `ObservationLoop { ... }` runs a closure now and again a run-loop turn
   after anything it read changes, several changes in one turn running it
   once. Keep the loop as long as the view lives; `cancel()` or let it go to
