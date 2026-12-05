@@ -458,9 +458,8 @@ final class Folders: ObservableObject {
     @Published var naming: UUID?
     /// The last folder selected in this window's column, for ⌘I.
     @Published var focused: UUID?
-    /// Rows put out of sight by a shut folder's minus, including opened
-    /// tabs while focus is outside it. Kept by folder so list changes and
-    /// unrelated selections cannot reveal them again.
+    /// Rows put out of sight by a shut folder's minus. Kept by folder so
+    /// list changes and unrelated selections cannot reveal them again.
     private var unpeekedFolders: Set<UUID> = []
     private var unpeekedAt: Tab.ID?
     /// Held here because opening a folder can replace its row between clicks.
@@ -523,12 +522,6 @@ final class Folders: ObservableObject {
                 },
                 // The tab on screen keeps its split partner shown (`lay`).
                 browser.changes(\.pairs).sink { [weak self] _ in self?.soon() },
-                // A kept tab opened or put down: under a shut folder it
-                // comes out or goes in (`awake`).
-                Tab.unopenedChanged.sink { [weak self, weak browser] tab in
-                    guard tab.nest != nil, browser?.tabs.contains(where: { $0 === tab }) == true else { return }
-                    self?.soon()
-                },
                 // Where a folded space's name is, or isn't (`isShut`): the
                 // tabs across the top, or a second space made or the last
                 // but one gone.
@@ -621,7 +614,6 @@ final class Folders: ObservableObject {
         }.map(\.id))
         var (placed, hidden) = Folders.lay(made, isOpen: { Folders.isOpen($0, among: self.open) }, whole: whole,
                                            folding: Set(folding.keys), carried: carried, active: browser.activeID, unpeeked: unpeeked,
-                                           awake: Folders.awake(in: browser.tabs),
                                            partner: { id in browser.pair(of: id).map { $0.first == id ? $0.second : $0.first } })
         let keeping = empty.contains { !$0.today } || browser.tabs.contains { $0.pin == nil && $0.kept }
         let folded = keeping && isShut(browser.spaceID, in: browser)
@@ -1069,24 +1061,15 @@ final class Folders: ObservableObject {
         return (tabs, made)
     }
 
-    /// The kept tabs in folders of yours that are open, as Arc's pinned
-    /// tab is from its first click until its minus or ⌘W: opened since the
-    /// launch and not put down (`Tab.unopened`). One asleep for memory is
-    /// still open. These stay under a shut folder after focus moves away;
-    /// restored links stay inside until opened (register 1451).
-    static func awake(in tabs: [Tab]) -> Set<Tab.ID> {
-        Set(tabs.lazy.filter { $0.nest != nil && $0.kept && !$0.gone && !$0.unopened && ($0.builtPage != nil || $0.asleep) }.map(\.id))
-    }
-
     /// Where each folder's tab stands, and how many are tucked away: shown
     /// under its folder while it is open, for a task's the first `atOnce`
     /// unless the rest were let out; the tab you are on, its pair and any asking
-    /// shown whatever, but in a folder carried whole; in a folder of yours
-    /// shut, its opened tabs too (`awake`). The last shown row of
+    /// shown whatever, but in a folder carried whole. A folder of yours
+    /// shut hides the rest. The last shown row of
     /// a task's folder holding some back says how many. A sealed folder's
     /// tabs are never shown, nor listed, not even the one you are on.
     static func lay(_ made: [Folder], isOpen: (Folder) -> Bool, whole: Set<String>, folding: Set<String>,
-                    carried: String? = nil, active: Tab.ID?, unpeeked: Set<Tab.ID> = [], awake: Set<Tab.ID> = [],
+                    carried: String? = nil, active: Tab.ID?, unpeeked: Set<Tab.ID> = [],
                     partner: (Tab.ID) -> Tab.ID? = { _ in nil }) -> (places: [Tab.ID: Place], tucked: Int) {
         var placed: [Tab.ID: Place] = [:]
         var hidden = 0
@@ -1152,9 +1135,7 @@ final class Folders: ObservableObject {
                 // The one on screen and its pair, unless the folder's minus
                 // put them away (`unpeeked`).
                 let peeking = !unpeeked.contains(id) && (id == active || id == focusedPartner)
-                // Opened tabs stay too (register 1451), unless the minus put
-                // that one away.
-                let shown = !inHand && (open || asking.contains(id) || peeking || (awake.contains(id) && !unpeeked.contains(id)))
+                let shown = !inHand && (open || asking.contains(id) || peeking)
                 let top = chain.first?.id ?? folder.id
                 let turn = turns[top, default: 0]
                 if shown { turns[top] = turn + 1 } else { hidden += 1 }
@@ -1640,8 +1621,8 @@ final class Folders: ObservableObject {
         !nest.open && places.values.contains { $0.shown && $0.chain.last == nest.key }
     }
 
-    /// The minus targets this folder's rows, including opened tabs while
-    /// another folder owns focus. Pages stay loaded and selection stays put.
+    /// The minus puts away the rows a shut folder still shows. Pages stay
+    /// loaded and selection stays put.
     func unpeek(_ nest: Nest) {
         guard let browser, peeks(nest) else { return }
         withAnimation(Folders.clock(opening: false)) {
@@ -2047,6 +2028,10 @@ final class Folders: ObservableObject {
                         if opening { unpeekedFolders.remove(each.id) }
                         emptyChanged(each)
                     }
+                    if !opening {
+                        work()
+                        putDownHidden(in: nest)
+                    }
                 } else if opening {
                     open.insert(id)
                 } else {
@@ -2077,6 +2062,19 @@ final class Folders: ObservableObject {
             browser?.rememberSession()
         } else {
             Agents.shared.session(id)?.looked = Date()
+        }
+    }
+
+    /// A folder of yours shut puts down the opened tabs it hides, as ⌘W
+    /// on each would: its row is a saved link again and the page is let go,
+    /// as Arc's pinned tab is when its folder is collapsed. Not the tab on
+    /// screen, which stays out, nor one that sleep would spare (playing, on
+    /// a call, downloading) or that holds something typed.
+    private func putDownHidden(in nest: Nest) {
+        guard let browser else { return }
+        for tab in browser.tabs where tab.kept && !tab.unopened && !tab.gone && tab.nest?.within(nest) == true {
+            guard places[tab.id]?.shown == false, !tab.draft else { continue }
+            if tab.asleep || browser.awake(because: tab, waiving: ["kept", "still loading"]) == nil { tab.rest() }
         }
     }
 
