@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // One Claude Code kept running between asks (stream-json in and out), so an
@@ -42,6 +43,7 @@ final class WarmClaude {
     private var permission: ProviderLaunchPermit?
     private var process: Process?
     private var input: FileHandle?
+    private let writeQueue = DispatchQueue(label: "yab.warm-claude.write", qos: .utility)
     /// A request's place in line. Claude Code answers in the order it is
     /// asked, so one given up on keeps its place, empty, and its late answer
     /// is dropped rather than handed to the next ask.
@@ -150,6 +152,9 @@ final class WarmClaude {
             try? FileManager.default.createDirectory(at: room, withIntermediateDirectories: true)
             process.currentDirectoryURL = room
             let out = Pipe(), into = Pipe()
+            // Return EPIPE instead of raising SIGPIPE if the child exits or
+            // stop() terminates it while a background write is in flight.
+            _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             process.standardOutput = out
             // What it says there, the last run's only, for when answers don't come.
             let log = room.appendingPathComponent("stderr.log")
@@ -170,8 +175,10 @@ final class WarmClaude {
                     self.said = "ended"
                     let left = self.waiting
                     self.waiting = []
+                    let closing = self.input
                     self.process = nil
                     self.input = nil
+                    if let closing { self.writeQueue.async { try? closing.close() } }
                     left.forEach { $0.done?(nil) }
                 }
             }
@@ -192,14 +199,36 @@ final class WarmClaude {
     }
 
     private func send(_ text: String) {
-        guard let permission else { stop(); return }
+        guard let permission, permission.valid else { stop(); return }
         let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": [["type": "text", "text": text]]]]
-        guard var line = try? JSONSerialization.data(withJSONObject: message), let input else { return }
+        guard var line = try? JSONSerialization.data(withJSONObject: message), let input, let process else { return }
         line.append(0x0A)
-        do {
-            guard try permission.perform({ try input.write(contentsOf: line) }) else { stop(); return }
-            ConsentAudit.record("provider.helper-message")
-        } catch { stop() }
+        // Pipe writes block if the child is still starting or busy on an earlier
+        // turn and the kernel pipe buffer fills. Write off the main actor on a
+        // serial queue so messages stay ordered without stalling the UI or
+        // holding consent locks across blocking I/O.
+        writeQueue.async { [weak self, weak process] in
+            guard permission.valid else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let process, self.process === process else { return }
+                        self.stop()
+                    }
+                }
+                return
+            }
+            do {
+                try input.write(contentsOf: line)
+                ConsentAudit.record("provider.helper-message")
+            } catch {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let process, self.process === process else { return }
+                        self.stop()
+                    }
+                }
+            }
+        }
     }
 
     private func heard(_ data: Data, from process: Process, permit: ProviderLaunchPermit) {
@@ -230,10 +259,12 @@ final class WarmClaude {
         starting = nil
         opening?.callbacks.forEach { $0(false) }
         stopping?.cancel()
-        try? input?.close()
-        if let process { Shell.end(process, grace: 2) }
+        let closing = input
+        let ending = process
         process = nil
         input = nil
+        if let ending { Shell.end(ending, grace: 2) }
+        if let closing { writeQueue.async { try? closing.close() } }
         let left = waiting
         waiting = []
         left.forEach { $0.done?(nil) }
