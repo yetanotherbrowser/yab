@@ -659,11 +659,59 @@ final class Hoard: ObservableObject {
     }
 
     private var rising: DispatchWorkItem?
+    /// The button the pointer is on.
+    private var resting: Place?
+
+    /// The Mac's latest screenshots and screen recordings (RecentCaptures).
+    @Published private(set) var captures: [Keep] = []
+    private var looking = false
+    private var looked = Date.distantPast
+
+    /// Downloads and captures together, newest first: the button's files.
+    var files: [Keep] { RecentCaptures.merged(browser?.loot.kept ?? [], captures) }
+
+    /// Reads the captures again, away from the main thread: as the pointer
+    /// comes to the button, so the Mac is asked about a folder it keeps
+    /// closed only by someone reaching for their files. A test names its
+    /// own folders, and Spotlight isn't asked.
+    func lookForCaptures(in given: [(URL, String)]? = nil) {
+        guard given != nil || RecentCaptures.reads, !looking else { return }
+        // The pointer crossing the button again and again reads once.
+        guard given != nil || Date().timeIntervalSince(looked) > 2 else { return }
+        looked = Date()
+        looking = true
+        let folders = given ?? RecentFiles.folders
+        DispatchQueue.global(qos: .userInitiated).async {
+            let spotted = given == nil ? Captures.last : []
+            let first = RecentCaptures.latest(in: folders, spotted: spotted)
+            DispatchQueue.main.async { [weak self] in self?.found(first) }
+            // Those saved in some other folder, which Spotlight knows.
+            let later = given == nil && Captures.refresh() ? RecentCaptures.latest(in: folders, spotted: Captures.last) : nil
+            DispatchQueue.main.async { [weak self] in
+                if let later { self?.found(later) }
+                self?.looking = false
+            }
+        }
+    }
+
+    private func found(_ latest: [Keep]) {
+        guard latest != captures else { return }
+        let had = anything
+        captures = latest
+        // The first files there are, with the pointer already waiting.
+        if !had, anything, let resting, openAt != resting { hover(resting, true) }
+    }
 
     /// The pointer on the column's button, or off it: resting there a
     /// moment brings the cards up (HoardStack), which then go by
     /// themselves once it has left them and the button.
     func hover(_ place: Place, _ inside: Bool) {
+        if inside {
+            resting = place
+            lookForCaptures()
+        } else if resting == place {
+            resting = nil
+        }
         guard place == .side else {
             rising?.cancel()
             rising = nil
@@ -699,7 +747,7 @@ final class Hoard: ObservableObject {
     }
 
     /// Something going, or kept, for the column's stack to show.
-    var anything: Bool { !fetches.isEmpty || !(browser?.loot.kept.isEmpty ?? true) }
+    var anything: Bool { !fetches.isEmpty || !(browser?.loot.kept.isEmpty ?? true) || !captures.isEmpty }
 
     /// The column's cards risen, for the bench: up, not only on screen.
     var stackOut: Bool { stack?.phase.out ?? false }
@@ -2364,7 +2412,7 @@ struct HoardList: View {
     let browser: Browser
 
     private var kept: [Keep] {
-        Array(loot.kept.prefix(max(0, 4 - hoard.fetches.count)))
+        Array(hoard.files.prefix(max(0, 4 - hoard.fetches.count)))
     }
 
     var body: some View {

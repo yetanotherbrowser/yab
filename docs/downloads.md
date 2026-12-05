@@ -85,6 +85,29 @@ pointer is gets read ten times a second while the cards are up, instead of
 tracked: the panel comes up over a pointer that hasn't moved, and the
 button under it would never hear it leave.
 
+## Screenshots and screen recordings
+
+The button's files are the downloads and the Mac's own screenshots and
+screen recordings together, newest first, in the stack and in the list. A
+capture's row is a download's without a site: its picture, its name, when,
+and the same click, drag and menu. A screenshot Yab took of a page is a
+download already and is listed once.
+
+They are found the way Files' Recent finds them (`RecentFiles`, `Captures`
+in `FormFiles.swift`): the files in Downloads, on the Desktop and in the
+folder the Mac's screenshot tool saves to that carry its mark or a
+screenshot app's name, then those Spotlight knows of elsewhere. The four
+newest are kept (`RecentCaptures.swift`, `Hoard.captures`); they never
+enter the Loot, so All Downloads, Files and `chrome.downloads` list what
+was downloaded, as before.
+
+The folders are read when the pointer comes to the button, away from the
+main thread, not when Yab starts: macOS asks about the Desktop the first
+time, and it should ask someone who is reaching for their files. With no
+download yet, the stack comes up as soon as the first capture is found, if
+the pointer is still there. Without the Mac's yes the button shows
+downloads alone.
+
 ## The list, from the strip and the chip
 
 From the strip or the chip, the button keeps the Tray's list
@@ -114,7 +137,8 @@ answers for.
 frame. In a test world it also takes `keep` (files remembered as
 downloaded, `[{path, from, minutes}]`), `pretend` (a download that isn't
 one, `{name, from, got, total}`), `stack` (up or down, held: the pointer doesn't put it away) and `calm` (the
-field put away). `work/design/downloads-sidebar-2026-10-02/probe.py`
+field put away) and `captures` (the world's own `Home/Desktop` read for
+screenshots, as a hover would). `work/design/downloads-sidebar-2026-10-02/probe.py`
 pictures it all, light and dark, with frames of the opening.
 
 ### First-hover readiness and shared pictures
