@@ -31,8 +31,10 @@ struct FolderOpenTabsTests {
         }
     }
 
+    /// A shut folder hides what is in it, loaded or not, but the tab
+    /// on screen. An opened row goes back in once another tab is picked.
     @Test(arguments: [false, true])
-    func openedRowsStayAfterLeavingAHoverListOrExpandedFolder(_ expanded: Bool) {
+    func openedRowsGoBackInAfterLeavingAHoverListOrExpandedFolder(_ expanded: Bool) {
         let window = UUID(), browser = Browser(windowID: window)
         browser.takeOwnFolders()
         let folder = Nest(name: "资讯", open: false)
@@ -56,7 +58,6 @@ struct FolderOpenTabsTests {
         browser.lay(tabs)
         browser.activeID = outside.id
         browser.folderBook.refresh()
-        #expect(Folders.awake(in: tabs).isEmpty)
         #expect(browser.folderBook.place(of: reddit)?.shown == false)
 
         if expanded {
@@ -69,47 +70,40 @@ struct FolderOpenTabsTests {
             browser.glance.pick(reddit)
         }
         #expect(!reddit.unopened)
-        browser.select(outside)
+        // On screen, it is out under its shut folder.
         browser.folderBook.refresh()
         #expect(!folder.open)
         #expect(browser.folderBook.place(of: reddit)?.shown == true)
+        // Another tab picked: it goes back in, its page still loaded.
+        browser.select(outside)
+        browser.folderBook.refresh()
+        #expect(!folder.open)
+        #expect(!reddit.unopened)
+        #expect(browser.folderBook.place(of: reddit)?.shown == false)
         #expect(browser.folderBook.place(of: unopened)?.shown == false)
 
+        // Two opened: only the one on screen is out.
         browser.glance.pretendFolder(folder.key, true)
         browser.glance.pick(x)
+        browser.folderBook.refresh()
+        #expect(!reddit.unopened && !x.unopened)
+        #expect(browser.folderBook.place(of: x)?.shown == true)
+        #expect(browser.folderBook.place(of: reddit)?.shown == false)
+        // The minus puts that one away too, and closes neither page.
+        browser.folderBook.unpeek(folder)
+        #expect(browser.activeID == x.id)
+        #expect(browser.folderBook.place(of: x)?.shown == false)
+        #expect(!reddit.unopened && !x.unopened)
+
         browser.select(outside)
-        // A page discarded for memory is still an opened tab.
+        browser.folderBook.refresh()
+        // A page discarded for memory stays in as well.
         reddit.sleep(picture: nil)
         #expect(reddit.asleep && !reddit.unopened)
         browser.folderBook.refresh()
-        #expect(Folders.awake(in: tabs) == [reddit.id, x.id])
-        #expect(browser.folderBook.place(of: reddit)?.shown == true)
-        #expect(browser.folderBook.place(of: x)?.shown == true)
+        #expect(browser.folderBook.place(of: reddit)?.shown == false)
+        #expect(browser.folderBook.place(of: x)?.shown == false)
         #expect(browser.folderBook.place(of: unopened)?.shown == false)
-
-        // Feedback #1690: minus targets this folder's opened rows even
-        // while an unrelated tab owns focus. Neither page is closed.
-        browser.folderBook.unpeek(folder)
-        #expect(browser.activeID == outside.id)
-        #expect(browser.folderBook.place(of: reddit)?.shown == false)
-        #expect(browser.folderBook.place(of: x)?.shown == false)
-        #expect(!reddit.unopened && !x.unopened)
-        browser.select(x)
-        browser.folderBook.refresh()
-        browser.select(outside)
-        browser.folderBook.refresh()
-        #expect(browser.folderBook.place(of: x)?.shown == true)
-
-        reddit.rest()
-        browser.folderBook.refresh()
-        #expect(reddit.unopened)
-        #expect(browser.folderBook.place(of: reddit)?.shown == false)
-        #expect(browser.folderBook.place(of: x)?.shown == true)
-        // A session-restored link has the same unopened state as a put-down tab.
-        x.restore(url: URL(string: "about:blank#restored-1451")!, title: "X")
-        browser.folderBook.refresh()
-        #expect(Folders.awake(in: tabs).isEmpty)
-        #expect(browser.folderBook.place(of: x)?.shown == false)
     }
     @Test func hiddenFoldersSurviveUnrelatedSelectionAndListChanges() throws {
         let w = NestedFoldersBrowserTests.world()

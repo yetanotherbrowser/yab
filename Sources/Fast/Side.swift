@@ -2986,7 +2986,7 @@ struct PagedSpace: View, Equatable {
             let made = Folders.marked(yours + empty.map { Folders.Folder(id: $0.key, members: [], asking: [], nest: $0) } + Folders.tasks(in: loose, rowed: true), among: loose)
             let byID = Dictionary(made.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             var places = Folders.lay(made, isOpen: { Folders.isOpen($0, among: open) }, whole: whole, folding: [], active: active,
-                                     awake: Folders.awake(in: loose), partner: partner).places
+                                     partner: partner).places
             let folded = shut && (!empty.isEmpty || loose.contains(where: \.kept))
             var away: Set<Tab.ID> = []
             if folded {
