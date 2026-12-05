@@ -178,4 +178,67 @@ struct ChromiumLoadFailureTests {
             "code": .number(-101), "message": .string("reset"), "url": .string(url.absoluteString)]))
         #expect(listener.failures.count == 1)
     }
+
+    @Test func redirectedLoopbackCallbackErrorIsNotDropped() throws {
+        let tab = Tab(shy: true), page = ChromiumPage(tab: tab), listener = Listener()
+        let remote = "oauth-loopback-redirect-" + UUID().uuidString
+        let provider = try #require(URL(string: "https://accounts.example.test/oauth/authorize"))
+        let callback = try #require(URL(string: "http://localhost:8085/oauth2callback?code=abc&state=xyz"))
+        page.adoptRemote(remote); page.events = listener
+        defer { page.retire(call: false, pictureInPicture: false); ChromiumProcess.shared.detach(remote); tab.close() }
+        page.acceptNavigation(URLRequest(url: provider))
+        page.cookiesTouched(callback, mainFrame: true)
+        page.receive(YabCoreEvent(name: "page.loadError", params: ["tab": .string(remote),
+            "code": .number(-102), "message": .string("net::ERR_CONNECTION_REFUSED"),
+            "url": .string(callback.absoluteString)]))
+        #expect(listener.failures.count == 1)
+        #expect(listener.failures.first?.code == -102)
+        #expect((listener.failures.first?.userInfo[NSURLErrorFailingURLErrorKey] as? URL) == callback)
+    }
+
+    @Test func committedPageNavigationTargetDoesNotSwallowNextLoadError() throws {
+        let tab = Tab(shy: true), page = ChromiumPage(tab: tab), listener = Listener()
+        let remote = "oauth-committed-" + UUID().uuidString
+        let provider = try #require(URL(string: "https://accounts.example.test/oauth/authorize"))
+        let callback = try #require(URL(string: "http://localhost:1455/auth/callback?code=xyz"))
+        page.adoptRemote(remote); page.events = listener
+        defer { page.retire(call: false, pictureInPicture: false); ChromiumProcess.shared.detach(remote); tab.close() }
+        page.acceptNavigation(URLRequest(url: provider))
+        page.receive(YabCoreEvent(name: "page.committed", params: ["tab": .string(remote),
+            "url": .string(provider.absoluteString)]))
+        page.receive(YabCoreEvent(name: "page.loadError", params: ["tab": .string(remote),
+            "code": .number(-102), "message": .string("net::ERR_CONNECTION_REFUSED"),
+            "url": .string(callback.absoluteString)]))
+        #expect(listener.failures.count == 1)
+        #expect((listener.failures.first?.userInfo[NSURLErrorFailingURLErrorKey] as? URL) == callback)
+    }
+
+    @Test func failedLoopbackRedirectShowsCallbackURLInTabAddress() throws {
+        let browser = Browser(windowID: UUID())
+        let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }
+        let tab = Tab(bench: true, engine: .chromium, factory: factory)
+        let provider = try #require(URL(string: "https://accounts.example.test/oauth/authorize"))
+        let callback = try #require(URL(string: "http://localhost:8085/oauth2callback?code=abc&state=xyz"))
+        let remote = "oauth-tab-address-" + UUID().uuidString
+        tab.restore(url: provider, title: "Sign in")
+        browser.outside.append(tab)
+        guard let page = tab.page as? ChromiumPage else { Issue.record("Chromium page missing"); return }
+        page.adoptRemote(remote)
+        page.events = browser
+        defer {
+            page.retire(call: false, pictureInPicture: false)
+            ChromiumProcess.shared.detach(remote)
+            browser.letGo()
+            browser.dozing?.invalidate()
+            browser.stuck.timer?.invalidate()
+            browser.pressure?.cancel()
+        }
+        page.acceptNavigation(URLRequest(url: provider))
+        page.cookiesTouched(callback, mainFrame: true)
+        page.receive(YabCoreEvent(name: "page.loadError", params: ["tab": .string(remote),
+            "code": .number(-102), "message": .string("net::ERR_CONNECTION_REFUSED"),
+            "url": .string(callback.absoluteString)]))
+        #expect(tab.address == callback)
+        #expect(tab.failure == PageLoadFailure.message(domain: "net", code: -102))
+    }
 }
