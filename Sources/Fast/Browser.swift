@@ -5140,6 +5140,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         return group.contains { awake(because: $0, waiving: skipped) == nil }
     }
 
+    /// A space's tabs in this window, the one on screen or parked.
+    func spaceTabs(_ id: UUID) -> [Tab] { id == spaceID ? tabs : parked[id]?.tabs ?? [] }
+
+    /// A whole space put down by hand, pins and kept tabs too: what a
+    /// call, a sound or a draft holds stays awake, as for any tab (#457).
+    func sleepSpace(_ id: UUID) { sleep(spaceTabs(id), byHand: true) }
+
+    func canSleepSpace(_ id: UUID) -> Bool { canSleep(spaceTabs(id), byHand: true) }
+
     /// Handing the current page to sleep returns to the last live page,
     /// never waking another page or selecting one in the same sleep group.
     func leaveForSleep(_ tab: Tab, excluding group: Set<Tab.ID>) {

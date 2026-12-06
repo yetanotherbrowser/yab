@@ -260,7 +260,7 @@ enum Command: String, CaseIterable {
     case moveToWindow, copyTabToWindow, keepTab, releaseTab, sleepTabs, keepSiteAwake, allowSiteSleep
     case muteTab, unmuteTab, muteSite, unmuteSite, resetPinnedTab, replacePinnedURL, editPinnedURL
     case clearToday, tidyTabs, newSpace, manageSpaces, switchSpace, nextSpace, previousSpace
-    case moveToSpace, renameSpace, changeSpaceIcon, deleteSpace, moveToFolder, moveOutOfFolder, openFolder
+    case moveToSpace, renameSpace, changeSpaceIcon, sleepSpace, deleteSpace, moveToFolder, moveOutOfFolder, openFolder
     case closeFolder, renameFolder, customizeFolder, newFolderInside, moveFolder, ungroupFolder, newLiveFolder
     case keepSearchAsFolder, followSiteInFolder, updateLiveFolder, stopLiveFolder, translatePage, fillForm, copyPageMarkdown
     case savePageMarkdown, captureFullPage, capturePortrait, keepPeek, splitPeek, closePeek, smallWindow
