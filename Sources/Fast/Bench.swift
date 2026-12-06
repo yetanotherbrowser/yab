@@ -6148,7 +6148,6 @@ final class Bench {
                 // takes it out.
                 let row = browser.keySky.place(tab.id)
                 let start = row.map { CGPoint(x: min($0.maxX + 12, room.minX + 20), y: $0.midY) } ?? CGPoint(x: room.midX, y: room.minY + 10)
-                let end = CGPoint(x: room.minX + room.width * share, y: room.midY)
                 guard SplitDeck.shared.begin(tab, in: browser, at: start) else {
                     answer(["error": "nowhere to drop"]); link.invalidate(); return
                 }
