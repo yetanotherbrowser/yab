@@ -90,6 +90,7 @@ struct NativeSetting {
         flag("site-search-space", "Space after a site's alias starts its search, as Tab does (Chrome's Space or Tab; off is Tab alone)",
              key: Scopes.spaceKey, default: true),
         flag("meetings", "Your next meeting on a pinned calendar", key: "meetings.show", default: true) { Meetings.shared.wanted = $0 },
+        flag("meetings-pin-joins", "Click a pinned calendar to join", key: Meetings.pinJoinsKey, default: true) { Meetings.shared.pinJoins = $0 },
         stored("app-icon", "App icon", ["type": "string", "enum": AppIconStyle.allCases.map(\.rawValue)],
                read: { .string(AppIconStyle.saved.rawValue) }) { value in
             guard case .string(let raw) = value, let style = AppIconStyle(rawValue: raw), AppIconStyle.choices.contains(style) else {
