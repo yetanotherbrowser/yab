@@ -21,7 +21,6 @@ final class ChromiumFullscreenPlaceholder: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        autoresizingMask = [.width, .height]
         label.font = .systemFont(ofSize: 24, weight: .medium)
         label.textColor = NSColor.white.withAlphaComponent(0.6)
         label.alignment = .center
@@ -40,6 +39,23 @@ final class ChromiumFullscreenPlaceholder: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Put in `container` at `frame`, or kept there at it. Both stages lay
+    /// out their own subviews (`autoresizesSubviews` is off), so each calls
+    /// this from its layout: a window resized while the page is away keeps
+    /// it covering the page's room, and a stage that took it out to show
+    /// another tab puts it back when the lent tab is shown again.
+    func place(in container: NSView, frame: NSRect, above sibling: NSView? = nil) {
+        if superview !== container {
+            removeFromSuperview()
+            if let sibling, sibling.superview === container {
+                container.addSubview(self, positioned: .above, relativeTo: sibling)
+            } else {
+                container.addSubview(self)
+            }
+        }
+        if self.frame != frame { self.frame = frame }
+    }
 
     /// The window may still be behind: the first click is the one that counts.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

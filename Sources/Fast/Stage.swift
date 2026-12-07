@@ -1526,6 +1526,11 @@ final class StageView: NSView {
             for view in subviews where view !== wanted && view !== leaving && (view is WKWebView && !Self.isInspector(view) || view is ChromiumPage) {
                 view.removeFromSuperview()
             }
+            // A Chromium page leaves its placeholder here (#1214): kept at
+            // the stage's size, and back after another tab was shown.
+            if let stand = (wanted as? ChromiumPage)?.media.placeholder, window != nil {
+                stand.place(in: self, frame: bounds)
+            }
             stopFollowing()
             return
         }

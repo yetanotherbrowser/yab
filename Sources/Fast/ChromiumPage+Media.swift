@@ -83,6 +83,9 @@ final class ChromiumMedia {
     var fullscreen: Bool { presenter != nil }
     var permitsAutomaticPiP: Bool { presenter == nil }
     fileprivate var presenter: ChromiumFullscreen?
+    /// What stands in the page's place on its stage while it is lent, for
+    /// the stage to keep there and sized (StageView, PageHolder).
+    var placeholder: ChromiumFullscreenPlaceholder? { presenter?.placeholder }
     /// The page made a sound, and its media or session is still there to be
     /// played again. A muted video playing on its own (a search's result
     /// previews), or a MediaSession a page sets up with nothing playing, is
@@ -259,7 +262,7 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
     private var ownsWindow: Bool { state.ownsWindow }
     private var sourceExit: NSObjectProtocol?
     /// Left in the page's place on its stage while the page is away (#1214).
-    private var placeholder: ChromiumFullscreenPlaceholder?
+    private(set) var placeholder: ChromiumFullscreenPlaceholder?
 
     init(page: ChromiumPage) {
         self.page = page
@@ -311,7 +314,7 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
         let content = window.contentView ?? NSView()
         if let stage {
             let stand = ChromiumFullscreenPlaceholder(frame: page.frame) { [weak page] in page?.exitPageFullscreen() }
-            stage.addSubview(stand, positioned: .above, relativeTo: page)
+            stand.place(in: stage, frame: page.frame, above: page)
             placeholder = stand
         }
         page.removeFromSuperview()

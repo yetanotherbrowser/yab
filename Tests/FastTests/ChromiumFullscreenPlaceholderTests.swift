@@ -25,8 +25,43 @@ struct ChromiumFullscreenPlaceholderTests {
         #expect(exits == 1)
     }
 
-    @Test func itFollowsTheStageWhenTheWindowIsResized() {
-        let stand = ChromiumFullscreenPlaceholder(frame: NSRect(x: 0, y: 0, width: 400, height: 300)) {}
-        #expect(stand.autoresizingMask.contains([.width, .height]))
+    /// Both stages lay out their own subviews, so nothing resizes the
+    /// placeholder for them: each places it again from its layout.
+    @Test func placingAgainAfterTheStageGrowsCoversTheNewRoom() {
+        let stage = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        stage.autoresizesSubviews = false
+        let stand = ChromiumFullscreenPlaceholder(frame: stage.bounds) {}
+        stand.place(in: stage, frame: stage.bounds)
+        stage.setFrameSize(NSSize(width: 900, height: 600))
+        #expect(stand.frame.size == NSSize(width: 400, height: 300))
+        stand.place(in: stage, frame: stage.bounds)
+        #expect(stand.frame == stage.bounds)
+        #expect(stage.subviews.filter { $0 === stand }.count == 1)
+    }
+
+    /// Showing another tab clears the stage; the lent tab shown again, with
+    /// its page still in full screen, gets its placeholder back.
+    @Test func aStageClearedForAnotherTabGetsItBack() {
+        let stage = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        stage.autoresizesSubviews = false
+        let other = NSView(frame: stage.bounds)
+        let stand = ChromiumFullscreenPlaceholder(frame: stage.bounds) {}
+        stand.place(in: stage, frame: stage.bounds)
+        stand.removeFromSuperview()
+        stage.addSubview(other)
+        other.removeFromSuperview()
+        stand.place(in: stage, frame: stage.bounds)
+        #expect(stand.superview === stage)
+        #expect(stand.frame == stage.bounds)
+    }
+
+    @Test func itGoesAboveThePageItStandsFor() {
+        let stage = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let page = NSView(frame: stage.bounds), band = NSView(frame: stage.bounds)
+        stage.addSubview(page)
+        stage.addSubview(band)
+        let stand = ChromiumFullscreenPlaceholder(frame: stage.bounds) {}
+        stand.place(in: stage, frame: page.frame, above: page)
+        #expect(stage.subviews.map { ObjectIdentifier($0) } == [page, stand, band].map { ObjectIdentifier($0) })
     }
 }
