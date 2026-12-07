@@ -9,7 +9,7 @@ import WebKit
 // of Meet tiles made up here: a name each, no camera, and with `me` your
 // own mirrored camera first, as Meet shows you.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .closesStage, .enabled("Needs a screen it may show windows on") { await TestScreen.available })
 struct CallStageGridTests {
     final class Loaded: NSObject, WKNavigationDelegate {
         var done: CheckedContinuation<Void, Never>?
@@ -21,8 +21,14 @@ struct CallStageGridTests {
                         "Yan", "Zoe"]
 
     /// The page shown last, in its window: closed when the next opens, so
-    /// one page at a time runs its stage.
+    /// one page at a time runs its stage, and after every test (ClosesStage).
     static var open: NSWindow?
+
+    static func closeStage() {
+        open?.close()
+        open?.contentView = nil
+        open = nil
+    }
 
     /// A Meet page with `people` tiles (keys p0, p1…), those in `hands`
     /// with a hand up, and with `me` your mirrored camera first (key me):
@@ -52,10 +58,13 @@ struct CallStageGridTests {
             }
             </script></body></html>
             """
-        open?.close()
+        closeStage()
+        let screen = try #require(TestScreen.screen)
         let web = WKWebView(frame: NSRect(origin: .zero, size: size))
-        // In a window, as in the app: WebKit plays no video offscreen.
-        let window = NSWindow(contentRect: web.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        // In a window, as in the app: WebKit plays no video offscreen. On
+        // the screen tests may use, never a built-in one kept for people.
+        let window = NSWindow(contentRect: web.frame.offsetBy(dx: screen.visibleFrame.minX + 40, dy: screen.visibleFrame.minY + 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = web
         window.orderBack(nil)
@@ -228,6 +237,23 @@ struct CallStageGridTests {
         try await picture("352x198-8-names", try await Self.shown(8, me: true, names: true, in: Self.small))
         try await picture("600x240-24-names", try await Self.shown(24, me: true, names: true, in: CGSize(width: 600, height: 240)))
         try await picture("1280x720-60-names", try await Self.shown(60, me: true, names: true, in: CGSize(width: 1280, height: 720)))
-        Self.open?.close()
     }
+}
+
+/// Closes the grid tests' stage window after each test, thrown or not,
+/// so no page and its camera timer outlive the suite.
+struct ClosesStage: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        do { try await function() } catch {
+            await CallStageGridTests.closeStage()
+            throw error
+        }
+        await CallStageGridTests.closeStage()
+    }
+}
+
+extension Trait where Self == ClosesStage {
+    static var closesStage: Self { Self() }
 }
