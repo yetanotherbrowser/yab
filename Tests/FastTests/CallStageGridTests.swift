@@ -25,17 +25,22 @@ struct CallStageGridTests {
     static var open: NSWindow?
 
     /// A Meet page with `people` tiles (keys p0, p1…), those in `hands`
-    /// with a hand up, and with `me` your mirrored camera first (key me).
-    static func page(_ people: Int, me: Bool = false, hands: Set<Int> = [], size: CGSize) async throws -> WKWebView {
+    /// with a hand up, and with `me` your mirrored camera first (key me):
+    /// a tile of its own, or with `floating` at that point over the
+    /// others' tiles (320 by 180, in a row), as Meet shows you either way.
+    static func page(_ people: Int, me: Bool = false, floating: CGPoint? = nil, hands: Set<Int> = [],
+                     size: CGSize) async throws -> WKWebView {
         var tiles = (0..<people).map { i in
             let name = names[i % names.count] + (i >= names.count ? " \(i / names.count + 1)" : "")
             return "<div data-participant-id=\"p\(i)\"><span class=\"notranslate\">\(name)</span>\(hands.contains(i) ? "<i>front_hand</i>" : "")</div>"
         }
         if me {
-            tiles.insert("<div data-participant-id=\"me\"><video autoplay muted playsinline style=\"transform:scaleX(-1)\"></video><span class=\"notranslate\">Me</span></div>", at: 0)
+            tiles.insert("<div data-participant-id=\"me\"\(floating.map { " style=\"position:absolute;left:\(Int($0.x))px;top:\(Int($0.y))px\"" } ?? "")><video autoplay muted playsinline style=\"transform:scaleX(-1)\"></video><span class=\"notranslate\">Me</span></div>", at: 0)
         }
         let html = """
-            <html><body style="margin:0;overflow:hidden;background:#202124">\(tiles.joined())
+            <html><style>div[data-participant-id] { display:inline-block; width:320px; height:180px; vertical-align:top; overflow:hidden; }
+            video { width:100%; height:100%; }</style>
+            <body style="margin:0;overflow:hidden;background:#202124">\(tiles.joined())
             <script>
             const v = document.querySelector('video');
             if (v) {
@@ -81,18 +86,23 @@ struct CallStageGridTests {
         let web: WKWebView
         let keys: [String]
         let more: Int
-        var people: [String] { keys.filter { $0 != "+more" } }
+        /// Who is small in the corner, if anyone.
+        let corner: String
+        /// The places on the grid: everyone shown but the corner's.
+        var people: [String] { keys.filter { $0 != "+more" && $0 != corner } }
     }
 
-    static func shown(_ people: Int, me: Bool = false, hands: Set<Int> = [], names: Bool = false, in window: CGSize) async throws -> Shown {
+    static func shown(_ people: Int, me: Bool = false, floating: CGPoint? = nil, hands: Set<Int> = [], names: Bool = false,
+                      in window: CGSize) async throws -> Shown {
         let page = CGSize(width: window.width * 2, height: window.height * 2)
-        let web = try await Self.page(people, me: me, hands: hands, size: page)
+        let web = try await Self.page(people, me: me, floating: floating, hands: hands, size: page)
         let size: [String: Double] = ["w": window.width, "x": 0, "y": 0, "cw": page.width, "ch": page.height]
         let grid = try await web.callAsyncJavaScript(
             CallStage.source + "\nwindow.__yabCall.size(s); window.__yabCall.on(s.w); window.__yabCall.names(n); return window.__yabCall.grid();",
             arguments: ["s": size, "n": names ? 1 : 0], in: nil, contentWorld: CallStage.world)
         let answer = try #require(grid as? [String: Any])
-        return Shown(web: web, keys: try #require(answer["keys"] as? [String]), more: answer["more"] as? Int ?? 0)
+        return Shown(web: web, keys: try #require(answer["keys"] as? [String]), more: answer["more"] as? Int ?? 0,
+                     corner: answer["corner"] as? String ?? "")
     }
 
     static let small = CGSize(width: 352, height: 198)
@@ -164,6 +174,33 @@ struct CallStageGridTests {
         #expect(kept.people == ["p3", "p1", "p2"] && kept.more == 5)
     }
 
+    /// Meet has you in a tile of your own: so does the window, however
+    /// few are on the call.
+    @Test func youInATile() async throws {
+        let one = try await Self.shown(1, me: true, in: Self.small)
+        #expect(one.people == ["p0", "me"] && one.corner == "")
+        let two = try await Self.shown(2, me: true, in: Self.small)
+        #expect(two.people == ["p0", "p1", "me"] && two.corner == "")
+    }
+
+    /// Over the first tile; across the first two, a third over each.
+    static let over = CGPoint(x: 20, y: 20)
+    static let across = CGPoint(x: 200, y: 100)
+
+    /// Meet has you floating over the others: the window has you small in
+    /// the corner, however many are on the call, every place theirs, and
+    /// the count of the rest on your picture.
+    @Test func youFloating() async throws {
+        let one = try await Self.shown(1, me: true, floating: Self.over, in: Self.small)
+        #expect(one.people == ["p0"] && one.corner == "me")
+        let many = try await Self.shown(8, me: true, floating: Self.over, in: Self.small)
+        #expect(many.people == ["p0", "p1", "p2", "p3"] && many.keys.contains("+more") && many.more == 4 && many.corner == "me")
+        let straddling = try await Self.shown(3, me: true, floating: Self.across, in: Self.small)
+        #expect(straddling.people == ["p0", "p1", "p2"] && straddling.corner == "me")
+        let big = try await Self.shown(8, me: true, floating: Self.over, in: CGSize(width: 704, height: 396))
+        #expect(big.people.count == 8 && big.more == 0 && big.corner == "me")
+    }
+
     /// Pictures of the stage for a review, written only when
     /// YAB_CALL_GRID_PICTURES names a folder.
     @Test func pictures() async throws {
@@ -182,6 +219,10 @@ struct CallStageGridTests {
                 try await picture("\(Int(size.width))x\(Int(size.height))-\(people)", try await Self.shown(people, me: true, in: size))
             }
         }
+        try await picture("352x198-1-in-a-tile", try await Self.shown(1, me: true, in: Self.small))
+        try await picture("352x198-1-floating", try await Self.shown(1, me: true, floating: Self.over, in: Self.small))
+        try await picture("352x198-8-floating", try await Self.shown(8, me: true, floating: Self.over, in: Self.small))
+        try await picture("704x396-8-floating", try await Self.shown(8, me: true, floating: Self.over, in: CGSize(width: 704, height: 396)))
         // Four without you in the first window; names up on the smallest tiles.
         try await picture("352x198-4-without-you", try await Self.shown(4, in: Self.small))
         try await picture("352x198-8-names", try await Self.shown(8, me: true, names: true, in: Self.small))

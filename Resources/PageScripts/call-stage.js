@@ -13,7 +13,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
   // island where it is heading, in points from the top left, and how
   // much of the foot the corner's marks take with the buttons away.
   var island = { x: 0, y: 0, w: 0, h: 0 }, marksFoot = 0;
-  var looks = 0, lastKeys = '', lastShown = [], lastSize = '', settling = {};
+  var looks = 0, lastKeys = '', lastShown = [], lastCorner = '', lastSize = '', settling = {};
   var picture = null;             // your picture in the corner, as laid out
   var admittedAt = new Map();     // name → when the window let them in
   var handOrder = [];             // keys with a hand up, in the order raised: Meet's queue
@@ -215,8 +215,26 @@ if (!window.__yabCall) window.__yabCall = (function () {
         }
         out.push({ key: key, name: name.trim(), face: face, video: video,
                    self: key === mine, shared: isShare, muted: !isShare && silent(t),
-                   hand: !isShare && raised(t) });
+                   hand: !isShare && raised(t), el: t });
       });
+      // Your own picture as Meet has it, which it lets you choose whether
+      // there are two of you or more: floating, over the others' tiles
+      // (a tenth of it or more, over one or across two, as tiles on a
+      // grid never are), or a tile of its own (Show in a tile). Gone
+      // from sight (Minimize), nothing is said: the stage's rule stands.
+      var you = out.find(function (p) { return p.self; });
+      if (you) {
+        var at = you.el.getBoundingClientRect(), covered = 0;
+        if (at.width > 0 && at.height > 0) {
+          out.forEach(function (p) {
+            if (p === you || p.key === you.key || p.shared) return;
+            var o = p.el.getBoundingClientRect();
+            var w = Math.min(at.right, o.right) - Math.max(at.left, o.left), h = Math.min(at.bottom, o.bottom) - Math.max(at.top, o.top);
+            if (w > 0 && h > 0) covered += w * h;
+          });
+          you.floating = covered > at.width * at.height * 0.1;
+        }
+      }
       // A screen Meet plays outside anyone's tile: the biggest such video.
       if (!out.some(function (p) { return p.shared && hasPicture(p); })) {
         var loose = null, most = 0;
@@ -274,7 +292,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
       '.dot video, .dot .face { border-radius:50%; overflow:hidden; }',
       '.ring { position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .15s; }',
       '.speaking .ring { opacity:1; }',
-      '.glide .tile.corner { transition:top .16s cubic-bezier(.2,.8,.2,1); }',
+      '.glide .tile.corner, .glide .tile.oncorner { transition:top .16s cubic-bezier(.2,.8,.2,1); }',
       '.glide .label { transition:opacity .16s, bottom .16s cubic-bezier(.2,.8,.2,1); }',
       // Someone come or gone: the grid makes room, the faces over a
       // screen go under the island and back, at one pace.
@@ -286,7 +304,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
       '.face.fly { z-index:5; }',
       // A bubble on a tile is its name: the tile's own goes meanwhile.
       '.tile.quoted .label { opacity:0; }',
-      '@media (prefers-reduced-motion: reduce) { .glide .tile.corner, .glide .label, .regrid .tile, .regrid .face, .face { transition:none; } }',
+      '@media (prefers-reduced-motion: reduce) { .glide .tile.corner, .glide .tile.oncorner, .glide .label, .regrid .tile, .regrid .face, .face { transition:none; } }',
       '.more { color:#d3d1c7; font-family:-apple-system,system-ui; display:flex; align-items:center; justify-content:center; }',
       '.empty { position:absolute; left:0; right:0; z-index:3; color:rgba(255,255,255,.75); text-align:center; text-shadow:0 1px 2px rgba(0,0,0,.6);',
       '         font-family:-apple-system,system-ui; opacity:0; transition:opacity .16s; }',
@@ -641,63 +659,70 @@ if (!window.__yabCall) window.__yabCall = (function () {
     } else if (!others.length) {
       if (me) shown.push([me, g, g, W - 2 * g, H - 2 * g, false]);
     } else {
-      // Everyone, when the window holds them all, you the last place;
-      // more than it holds, the last place is the count of the rest,
-      // on yours when you are there.
-      var everyone = others.length + (me ? 1 : 0);
+      // You in the grid, the last place: where Meet has you in a tile of
+      // your own; elsewhere, with three others or more. Floating in Meet,
+      // or with one or two others elsewhere, you are small in the corner.
+      var inGrid = !!me && (me.floating === false || (me.floating === undefined && others.length >= 3));
+      // Everyone, when the window holds them all; more than it holds,
+      // the last place is the count of the rest, on yours when you are
+      // there.
+      var everyone = others.length + (inGrid ? 1 : 0);
       var n = Math.min(everyone, places);
       var many = everyone > places;
-      var grid = seat(others, many ? places - 1 : others.length, now);
+      // Floating, you are not a place: every place is someone else's and
+      // the count of the rest sits on your picture in the corner.
+      var grid = seat(others, !many ? others.length : me && !inGrid ? places : places - 1, now);
       var half = function (a) { return (a - 3 * g) / 2; };
       var wide = W >= H * 1.2;
-      if (grid.length === 1) {
-        shown.push([grid[0], g, g, W - 2 * g, H - 2 * g, false]);
-      } else if (grid.length === 2) {
-        if (wide) {
-          shown.push([grid[0], g, g, half(W), H - 2 * g, false]);
-          shown.push([grid[1], 2 * g + half(W), g, half(W), H - 2 * g, false]);
+      var cw = half(W), ch = half(H), cells;
+      if (n === 1) {
+        cw = W - 2 * g; ch = H - 2 * g; cells = [[g, g]];
+      } else if (n === 2) {
+        // Two: side by side in a wide window, one over the other else.
+        if (wide) { ch = H - 2 * g; cells = [[g, g], [2 * g + cw, g]]; }
+        else { cw = W - 2 * g; cells = [[g, g], [g, 2 * g + ch]]; }
+      } else if (n <= 4) {
+        // Four places: a row in a window three times as wide as tall or
+        // more, a column in one twice as tall, two by two otherwise.
+        if (W >= H * 2.4) {
+          cw = (W - 5 * g) / 4; ch = H - 2 * g;
+          cells = [0, 1, 2, 3].map(function (i) { return [g + i * (cw + g), g]; });
+        } else if (H >= W * 1.6) {
+          cw = W - 2 * g; ch = (H - 5 * g) / 4;
+          cells = [0, 1, 2, 3].map(function (i) { return [g, g + i * (ch + g)]; });
         } else {
-          shown.push([grid[0], g, g, W - 2 * g, half(H), false]);
-          shown.push([grid[1], g, 2 * g + half(H), W - 2 * g, half(H), false]);
+          cells = [[g, g], [2 * g + cw, g], [g, 2 * g + ch], [2 * g + cw, 2 * g + ch]];
         }
       } else {
-        var cw = half(W), ch = half(H), cells;
-        if (n <= 4) {
-          // Four places: a row in a window three times as wide as tall or
-          // more, a column in one twice as tall, two by two otherwise.
-          if (W >= H * 2.4) {
-            cw = (W - 5 * g) / 4; ch = H - 2 * g;
-            cells = [0, 1, 2, 3].map(function (i) { return [g + i * (cw + g), g]; });
-          } else if (H >= W * 1.6) {
-            cw = W - 2 * g; ch = (H - 5 * g) / 4;
-            cells = [0, 1, 2, 3].map(function (i) { return [g, g + i * (ch + g)]; });
-          } else {
-            cells = [[g, g], [2 * g + cw, g], [g, 2 * g + ch], [2 * g + cw, 2 * g + ch]];
-          }
-        } else {
-          // More: rows of them, filled from the top, a short last row
-          // in the middle, as Meet has it.
-          var a = arrange(n, W, H);
-          cw = a.cw; ch = a.ch; cells = [];
-          for (var i = 0; i < n; i++) {
-            var r = Math.floor(i / a.cols), inRow = Math.min(a.cols, n - r * a.cols);
-            cells.push([g + (a.cols - inRow) * (cw + g) / 2 + (i % a.cols) * (cw + g), g + r * (ch + g)]);
-          }
+        // More: rows of them, filled from the top, a short last row
+        // in the middle, as Meet has it.
+        var a = arrange(n, W, H);
+        cw = a.cw; ch = a.ch; cells = [];
+        for (var i = 0; i < n; i++) {
+          var r = Math.floor(i / a.cols), inRow = Math.min(a.cols, n - r * a.cols);
+          cells.push([g + (a.cols - inRow) * (cw + g) / 2 + (i % a.cols) * (cw + g), g + r * (ch + g)]);
         }
-        grid.forEach(function (p, i) { shown.push([p, cells[i][0], cells[i][1], cw, ch, false]); });
-        // The last place is yours, with how many more are on the call
-        // on it; without you in it, the count is the place.
-        var last = cells[n - 1], youThere = !!me;
-        if (me) {
-          shown.push([me, last[0], last[1], cw, ch, false]);
-          if (many) badged = me.key;
+      }
+      grid.forEach(function (p, i) { shown.push([p, cells[i][0], cells[i][1], cw, ch, false]); });
+      // The last place is yours, with how many more are on the call on
+      // it; without you in it, the count is the place.
+      var last = cells[n - 1];
+      if (inGrid) {
+        shown.push([me, last[0], last[1], cw, ch, false]);
+        if (many) badged = me.key;
+        me = null;
+      }
+      if (many) {
+        var rest = others.length - grid.length;
+        if (inGrid) shown.push([{ key: '+more', name: '', more: rest, badge: true }, last[0] + 6, last[1] + 6, 32, 20, false]);
+        else if (me) {
+          corner(me);
+          // 6 in, past the hand's mark (3 in, 16 wide) while it is up.
+          var c = shown[shown.length - 1];
+          shown.push([{ key: '+more', name: '', more: rest, badge: true, onCorner: true }, c[1] + (me.hand ? 23 : 6), c[2] + 6, 32, 20, false]);
           me = null;
         }
-        if (many) {
-          var rest = others.length - grid.length;
-          if (youThere) shown.push([{ key: '+more', name: '', more: rest, badge: true }, last[0] + 6, last[1] + 6, 32, 20, false]);
-          else shown.push([{ key: '+more', name: '', more: rest }, last[0], last[1], cw, ch, false]);
-        }
+        else shown.push([{ key: '+more', name: '', more: rest }, last[0], last[1], cw, ch, false]);
       }
       if (me) corner(me);
     }
@@ -713,6 +738,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
     lastShown = shown.map(function (s) { return s[0].key; });
     lastSize = size;
     var mineAt = shown.find(function (s) { return s[5] === true; });
+    lastCorner = mineAt ? mineAt[0].key : '';
     picture = mineAt ? { x: mineAt[1], y: mineAt[2], w: mineAt[3], h: mineAt[4] } : null;
     var keep = new Set();
     shown.forEach(function (s) {
@@ -729,6 +755,8 @@ if (!window.__yabCall) window.__yabCall = (function () {
         }
         // What it says is drawn with the people's news (decorate).
         t.more = p.more;
+        // On your picture in the corner, it moves with it (stepOver).
+        t.box.classList.toggle('oncorner', !!p.onCorner);
         t.box.style.fontSize = pt(p.badge ? 11 : 15);
         t.box.style.background = p.badge ? 'rgba(0,0,0,.55)' : '#262624';
       } else {
@@ -744,7 +772,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
         else { t.box.style.padding = '0'; t.box.style.gap = pt(4); }
       }
       if (t.fresh) { t.fresh = false; if (looks > 1 && !resized && p.more === undefined) arrive(t, s, p); }
-      t.box.style.zIndex = s[5] || p.badge ? '2' : '1';
+      t.box.style.zIndex = p.onCorner ? '3' : s[5] || p.badge ? '2' : '1';
       keep.add(p.key);
       ring(p.key, now);
     });
@@ -780,6 +808,7 @@ if (!window.__yabCall) window.__yabCall = (function () {
     looks = 0;
     lastKeys = '';
     lastShown = [];
+    lastCorner = '';
     lastSize = '';
     capsWords = '';
     capsHigh = 0;
@@ -1355,6 +1384,8 @@ if (!window.__yabCall) window.__yabCall = (function () {
     y = Math.max(CORNER + (island.h && island.x + island.w > mineAt.x ? island.y + island.h : 0), y);
     if (t.stepped !== y) { if (t.stepped !== undefined) settle('glide', 340); t.stepped = y; }
     t.box.style.top = pt(y);
+    var count = tiles.get('+more');
+    if (count && count.box.classList.contains('oncorner')) count.box.style.top = pt(y + 6);
   }
 
   // A bubble gone: back into the face it came from, then away.
@@ -1995,7 +2026,8 @@ if (!window.__yabCall) window.__yabCall = (function () {
     // of the rest) and that count: for the tests.
     grid: function () {
       var more = tiles.get('+more');
-      return { keys: lastShown.slice(), more: lastShown.indexOf('+more') >= 0 && more ? more.more : 0 };
+      return { keys: lastShown.slice(), more: lastShown.indexOf('+more') >= 0 && more ? more.more : 0,
+               corner: picture ? lastCorner : '' };
     },
     // Who the page shows, read and not drawn: for the bench and tests.
     who: function () {
