@@ -258,6 +258,8 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
     private let sourceFrame: NSRect
     private var ownsWindow: Bool { state.ownsWindow }
     private var sourceExit: NSObjectProtocol?
+    /// Left in the page's place on its stage while the page is away (#1214).
+    private var placeholder: ChromiumFullscreenPlaceholder?
 
     init(page: ChromiumPage) {
         self.page = page
@@ -307,6 +309,11 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
         window.setFrame(sourceFrame, display: false)
         window.delegate = self
         let content = window.contentView ?? NSView()
+        if let stage {
+            let stand = ChromiumFullscreenPlaceholder(frame: page.frame) { [weak page] in page?.exitPageFullscreen() }
+            stage.addSubview(stand, positioned: .above, relativeTo: page)
+            placeholder = stand
+        }
         page.removeFromSuperview()
         page.frame = content.bounds
         page.autoresizingMask = [.width, .height]
@@ -376,6 +383,8 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
             page.autoresizingMask = []
         }
         if let sourceExit { NotificationCenter.default.removeObserver(sourceExit); self.sourceExit = nil }
+        placeholder?.removeFromSuperview()
+        placeholder = nil
         stopWaitingToEnter()
         if ownsWindow {
             window.orderOut(nil)
