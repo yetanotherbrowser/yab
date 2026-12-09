@@ -236,7 +236,9 @@ extension Bench {
             // managers' own menus on the page.
             Bench.vaultSignIn(c, tab: tab, host: host, session: session) {
                 Bench.menuSignIn(c, tab: tab, host: host, session: session) {
-                    Bench.managerMenus(tab, host: host, browser: browser, house: { self.house($0) }) { answer($0) }
+                    Bench.managerMenus(tab, host: host, browser: browser, house: { self.house($0) }) { out in
+                        Bench.pickInMenu(c, tab: tab, host: host, session: session, out, answer)
+                    }
                 }
             }
             return
@@ -809,6 +811,366 @@ extension Bench {
         }
     }
 
+    /// The manager's own frames on the page, found by Yab itself.
+    /// AgentPage's frame list leaves an extension's window out
+    /// (AgentSecrets.walledOff), so agents never read or run in it; sign_in
+    /// is Yab's code and looks for the menu here instead. The agent hears
+    /// only "menu" or "locked", never the frame's text (outside a test run).
+    static func managerFrames(_ web: any PageHandle, prefix: String) async -> [(href: String, info: PageFrame)] {
+        await withCheckedContinuation { done in
+            web.childFrames { infos in
+                done.resume(returning: infos.compactMap { info in
+                    let href = info.url?.absoluteString ?? ""
+                    let origin = info.origin.scheme.isEmpty ? "" : info.origin.scheme + "://" + info.origin.host
+                    guard href.hasPrefix(prefix) || (!origin.isEmpty && prefix.hasPrefix(origin)) else { return nil }
+                    return (href: href.isEmpty ? prefix : href, info: info)
+                })
+            }
+        }
+    }
+
+    /// sign_in with `user` where a connected manager's menu is open on the
+    /// page: Yab picks that account's row in the menu itself, as a person's
+    /// click would, after the person's yes (as for Yab's own passwords:
+    /// only Ask asks). The agent never reads or touches the manager's
+    /// window; it hears only whether the row was picked.
+    static func pickInMenu(_ c: AgentCall, tab: Tab, host: String, session: String, _ out: [String: Any],
+                           _ answer: @escaping @MainActor ([String: Any]) -> Void) {
+        guard out["menu"] as? Bool == true, let id = out["manager"] as? String,
+              let item = PasswordManagers.installed(id), let base = ManagerExtensions.shared.base(item.id) else { answer(out); return }
+        guard let wanted = (c.request["user"] as? String)?.trimmingCharacters(in: .whitespaces), !wanted.isEmpty else {
+            Task { @MainActor in
+                if await unfoldMenu(tab, base: base) { try? await Task.sleep(for: .milliseconds(400)) }
+                let accounts = await menuAccounts(tab, base: base)
+                var told = out
+                if !accounts.isEmpty {
+                    told["accounts"] = accounts
+                    told["said"] = "\(PasswordManagers.name(id))'s menu offers: \(accounts.joined(separator: ", ")). Call sign_in again with user set to the one to sign in as."
+                }
+                answer(told)
+            }
+            return
+        }
+        let name = PasswordManagers.name(id)
+        let key = "signin:" + Vault.registrable(host)
+        let yes = tab.approved.flatMap { $0.session == session && $0.ref == key && Date().timeIntervalSince($0.at) < 120 ? $0 : nil }
+        if yes != nil { tab.approved = nil }
+        else if c.browser.prefs.asking(session) == .ask {
+            if tab.declined.remove(session) != nil {
+                answer(["error": "the person said not now to signing in: call handoff if they should do it themselves, or stop"])
+                return
+            }
+            var permit = AgentPermit(kind: .signIn(host: Vault.registrable(host), users: [wanted]), session: session, detail: "as \(wanted), from \(name)")
+            permit.draft = ""
+            c.agents.ask(tab, permit)
+            answer(["error": "signing in waits for the person's yes; asking them now. Call sign_in again with the same user once they said yes.", "asking": true])
+            return
+        }
+        Task { @MainActor in
+            // The row as a person's click: a real click at its point in the
+            // page where its frame can be placed, else a click in script.
+            var how = ""
+            @MainActor func pick() async -> Int {
+                var count = 0
+                for frame in await managerFrames(tab.page, prefix: base.absoluteString) {
+                    for world in [PageWorld.named("yab-agent"), .page] {
+                        guard let got = try? await tab.page.call(menuPickScript, arguments: ["user": wanted.lowercased(), "click": false], in: world, frame: frame.info) else { continue }
+                        if let n = got as? Int { count = max(count, n); break }
+                        guard let at = got as? [String: Any], let x = at["x"] as? Double, let y = at["y"] as? Double else { break }
+                        count = 1
+                        let off = try? await tab.page.call(frameOffsetScript, arguments: ["href": at["href"] as? String ?? frame.href,
+                                                                                         "w": at["w"] as? Double ?? 0, "h": at["h"] as? Double ?? 0],
+                                                           in: .named("yab-agent")) as? [String: Any]
+                        // A manager's frame in a closed shadow root is out of the
+                        // page's sight; the element that holds it is not, at its size.
+                        let host = off == nil ? try? await tab.page.call(hostOffsetScript, arguments: ["w": at["w"] as? Double ?? 0, "h": at["h"] as? Double ?? 0],
+                                                                         in: .named("yab-agent")) as? [String: Any] : nil
+                        let place = off ?? host
+                        menuDebug("offset frame \(off != nil) host \(host != nil)")
+                        if let dx = place?["x"] as? Double, let dy = place?["y"] as? Double, AgentPage.click(tab.page, x: dx + x, y: dy + y) {
+                            how = "point \(at["what"] ?? "")"
+                        } else {
+                            _ = try? await tab.page.call(menuPickScript, arguments: ["user": wanted.lowercased(), "click": true], in: world, frame: frame.info)
+                            how = "script \(at["what"] ?? "")"
+                        }
+                        break
+                    }
+                    if count == 1 { break }
+                }
+                menuDebug("pick \(wanted.count) chars: count \(count) \(how)")
+                return count
+            }
+            var count = await pick()
+            // Not in sight: a bar keeps its other logins folded away.
+            if count == 0, await unfoldMenu(tab, base: base) {
+                try? await Task.sleep(for: .milliseconds(400))
+                count = await pick()
+            }
+            // Picked is not filled: the page says whether it was.
+            var filled: Bool?
+            if count == 1 {
+                for _ in 0..<8 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    filled = try? await tab.page.call(filledScript, arguments: ["user": wanted.lowercased()], in: .named("yab-agent")) as? Bool
+                    if filled == true { break }
+                }
+                // Gone from the page (it signed in and moved on) counts as filled.
+                if filled != true, tab.address?.host != host { filled = true }
+                menuDebug("filled \(String(describing: filled))")
+                // A row that only takes a person's click: the keys a person
+                // would use instead, Down in the field until the manager marks
+                // that account, then Enter.
+                if filled == false, await keyboardPick(tab, base: base, user: wanted.lowercased()) {
+                    for _ in 0..<8 {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        filled = try? await tab.page.call(filledScript, arguments: ["user": wanted.lowercased()], in: .named("yab-agent")) as? Bool
+                        if filled == true { break }
+                    }
+                    if filled != true, tab.address?.host != host { filled = true }
+                    menuDebug("filled after keys \(String(describing: filled))")
+                }
+            }
+            c.agents.touch(session, "sign in · \(host)")
+            switch count {
+            case 1 where filled == false:
+                answer(["error": "Yab clicked \(wanted) in \(name)'s menu, but the sign-in form is still empty. Call handoff so the person picks it.", "manager": id])
+            case 1:
+                AgentFeed.shared.did(tab, .type)
+                answer(["ok": true, "manager": id, "picked": wanted,
+                        "said": "Yab picked \(wanted) in \(name)'s menu, which fills the sign-in. Take a snapshot, then press the page's sign-in button by its ref."])
+            case 0:
+                let accounts = await menuAccounts(tab, base: base)
+                answer(["error": "\(name)'s menu has no account \(wanted) for \(host)."
+                        + (accounts.isEmpty ? " Ask the user which, or call handoff." : " It offers: \(accounts.joined(separator: ", ")). Pick the best fit for the task and call sign_in with it, or ask the user."),
+                        "manager": id, "accounts": accounts])
+            default:
+                let accounts = await menuAccounts(tab, base: base)
+                answer(["error": "\(name)'s menu shows more than one row for \(wanted)."
+                        + (accounts.isEmpty ? " Call handoff so the person picks it." : " It offers: \(accounts.joined(separator: ", ")). Call sign_in with the full address of one, or handoff."),
+                        "manager": id, "accounts": accounts])
+            }
+        }
+    }
+
+    /// A manager's bar with its other logins folded away ("Other logins"):
+    /// unfolded, as a person's click would. True when something was clicked.
+    static let menuUnfoldScript = """
+    const all = [];
+    const walk = root => { for (const e of root.querySelectorAll('*')) { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+    walk(document);
+    const verb = /^(other logins|more logins|andere logins|meer logins|other accounts|andere accounts)$/i;
+    const el = all.find(e => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && verb.test((e.textContent || '').replace(/\\s+/g, ' ').trim()); });
+    if (!el) return false;
+    const target = el.closest('button,[role=button],a') || el;
+    if (target.getAttribute('aria-expanded') === 'true') return false;
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      const down = t.endsWith('down');
+      target.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, composed: true,
+        button: 0, buttons: down ? 1 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    }
+    target.click();
+    return true;
+    """
+
+    static func unfoldMenu(_ tab: Tab, base: URL) async -> Bool {
+        for frame in await managerFrames(tab.page, prefix: base.absoluteString) {
+            for world in [PageWorld.named("yab-agent"), .page] {
+                if let done = try? await tab.page.call(menuUnfoldScript, arguments: [:], in: world, frame: frame.info) as? Bool {
+                    if done { return true }
+                    break
+                }
+            }
+        }
+        return false
+    }
+
+    /// Whether the page's sign-in form (in it or its frames of the same
+    /// site) holds `user` or a password now. Null when it has no such field
+    /// in reach: a frame of another site can't be read from here.
+    static let filledScript = """
+    const docs = [document];
+    for (let i = 0; i < docs.length && docs.length < 20; i++)
+      for (const f of docs[i].querySelectorAll('iframe,frame')) { let d = null; try { d = f.contentDocument; } catch (e) {} if (d) docs.push(d); }
+    const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const inputs = docs.flatMap(d => [...d.querySelectorAll('input')]).filter(shown);
+    const names = inputs.filter(e => e.type === 'email' || e.type === 'text' || e.type === '' || /username|email/.test(e.autocomplete || ''));
+    const words = inputs.filter(e => e.type === 'password');
+    if (!names.length && !words.length) return null;
+    return names.some(e => (e.value || '').toLowerCase().includes(user)) || words.some(e => (e.value || '').length > 0);
+    """
+
+    /// A line about sign_in's work with a manager's menu, for finding out
+    /// why a pick did nothing: only with `defaults write dev.serafim.fast.dev
+    /// AgentMenuDebug -bool YES`, never a menu's words.
+    nonisolated static func menuDebug(_ line: String) {
+        guard UserDefaults.standard.bool(forKey: "AgentMenuDebug") else { return }
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/yab-agent-menu.log")
+        let text = "\(Date()) \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: url) { handle.seekToEndOfFile(); handle.write(Data(text.utf8)); try? handle.close() }
+        else { try? Data(text.utf8).write(to: url) }
+    }
+
+    /// Where a manager's own frame sits when the page can't see it (a
+    /// closed shadow root): the one custom element or iframe of its size.
+    static let hostOffsetScript = """
+    const hits = [];
+    const walk = root => {
+      for (const e of root.querySelectorAll('*')) {
+        if (e.shadowRoot) walk(e.shadowRoot);
+        if (!(e.localName.includes('-') || e.localName === 'iframe')) continue;
+        const r = e.getBoundingClientRect();
+        if (Math.abs(r.width - w) < 3 && Math.abs(r.height - h) < 3) hits.push(r);
+      }
+    };
+    walk(document);
+    if (hits.length !== 1) return null;
+    return { x: hits[0].left, y: hits[0].top };
+    """
+
+    /// In a manager's menu frame: whether a row is marked as the one Enter
+    /// would take, and whether that row names `user`.
+    static let menuMarkedScript = """
+    const all = [];
+    const walk = root => { for (const e of root.querySelectorAll('*')) { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+    walk(document);
+    const shown = e => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
+    let marked = all.filter(e => shown(e) && (e.getAttribute('aria-selected') === 'true' || e.getAttribute('aria-current') === 'true'
+      || e.hasAttribute('data-highlighted') || e.getAttribute('data-selected') === 'true' || e.getAttribute('data-focused') === 'true'));
+    const owner = all.find(e => e.getAttribute('aria-activedescendant'));
+    if (owner) { const d = document.getElementById(owner.getAttribute('aria-activedescendant')); if (d) marked.unshift(d); }
+    const active = document.activeElement;
+    if (!marked.length && active && active !== document.body && shown(active)) marked = [active];
+    if (!marked.length) return { found: false };
+    const el = marked[0];
+    const d = []; for (let a = el, i = 0; a && a.nodeType === 1 && i < 4; a = a.parentElement, i++) d.push(a.tagName + (a.getAttribute('role') ? '[' + a.getAttribute('role') + ']' : ''));
+    return { found: true, mine: (el.textContent || '').toLowerCase().includes(user), what: d.join(' < ') };
+    """
+
+    /// Down in the sign-in field until the manager marks `user`'s row, then
+    /// Enter: real keys, which a manager's menu takes where it ignores a
+    /// click in script. False when no row of `user` came up.
+    @MainActor static func keyboardPick(_ tab: Tab, base: URL, user: String) async -> Bool {
+        guard let field = await signInField(in: tab) else { menuDebug("keys: no field"); return false }
+        _ = AgentPage.click(tab.page, x: field.x, y: field.y)
+        try? await Task.sleep(for: .milliseconds(500))
+        for i in 0..<14 {
+            _ = AgentPage.press(tab.page, "ArrowDown")
+            try? await Task.sleep(for: .milliseconds(300))
+            var mine = false, seen = ""
+            for frame in await managerFrames(tab.page, prefix: base.absoluteString) {
+                for world in [PageWorld.named("yab-agent"), .page] {
+                    guard let at = try? await tab.page.call(menuMarkedScript, arguments: ["user": user], in: world, frame: frame.info) as? [String: Any] else { continue }
+                    if at["found"] as? Bool == true { seen += " " + (at["what"] as? String ?? ""); if at["mine"] as? Bool == true { mine = true } }
+                    break
+                }
+                if mine { break }
+            }
+            menuDebug("keys: down \(i + 1) marked\(seen.isEmpty ? " nothing" : seen) mine \(mine)")
+            if mine {
+                _ = AgentPage.press(tab.page, "Enter")
+                return true
+            }
+        }
+        _ = AgentPage.press(tab.page, "Escape")
+        return false
+    }
+
+    /// The accounts a manager's open menu offers (menuAccountsScript).
+    static func menuAccounts(_ tab: Tab, base: URL) async -> [String] {
+        var found: [String] = []
+        for frame in await managerFrames(tab.page, prefix: base.absoluteString) {
+            for world in [PageWorld.named("yab-agent"), .page] {
+                if let list = try? await tab.page.call(menuAccountsScript, arguments: [:], in: world, frame: frame.info) as? [String] {
+                    for a in list where !found.contains(a) { found.append(a) }
+                    break
+                }
+            }
+        }
+        return found
+    }
+
+    /// In a manager's menu frame: the one row naming `user`, clicked as a
+    /// person's click is. Returns how many rows named it (1: clicked).
+    static let menuPickScript = """
+    const shown = e => {
+      const r = e.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) return false;
+      if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;
+      for (let a = e; a && a.nodeType === 1; a = a.parentElement || (a.getRootNode && a.getRootNode().host)) {
+        const st = getComputedStyle(a);
+        if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return false;
+        if (a.getAttribute('aria-hidden') === 'true' || a.hasAttribute('inert')) return false;
+        if (a.matches('[aria-live],[role=status],[role=alert],[role=tooltip]')) return false;
+      }
+      return true;
+    };
+    const all = [];
+    const walk = root => { for (const e of root.querySelectorAll('*')) { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+    walk(document);
+    const hits = all.filter(e => shown(e) && (e.textContent || '').toLowerCase().includes(user));
+    const leaves = hits.filter(e => !hits.some(o => o !== e && e.contains(o)));
+    const row = e => e.closest('button,[role=option],[role=button],[role=menuitem],[role=listitem],[role=row],[role=link],[tabindex],li,a') || e;
+    let rows = [...new Set(leaves.map(row))];
+    // One login shown twice (a bar's suggestion and its own text, say):
+    // the same words in each row are one account, not a choice.
+    const words = e => (e.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+    if (rows.length > 1 && rows.every(r => words(r) === words(rows[0]))) rows = [rows.find(r => r.matches('button,[role=option],[role=button],[role=menuitem]')) || rows[0]];
+    // Rows nested in one another: the outermost is the row.
+    if (rows.length > 1) rows = rows.filter(r => !rows.some(o => o !== r && o.contains(r)));
+    if (rows.length !== 1) return rows.length;
+    let el = rows[0];
+    // A bar that names the login beside its own Sign in button: that button.
+    if (!el.matches('button,[role=option],[role=button],[role=menuitem],a')) {
+      const verb = /^(sign in|log in|inloggen|aanmelden|fill|invullen)$/i;
+      // Never so far up that the box holds another account too: its
+      // Sign in button would sign in as that one.
+      const mails = e => (words(e).match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g) || []).filter(m => !m.includes(user)).length;
+      for (let up = el, i = 0; up && i < 5 && el === rows[0] && mails(up) === 0; up = up.parentElement, i++) {
+        const b = [...up.querySelectorAll('button,[role=button]')].find(b => shown(b) && verb.test(words(b)));
+        if (b) el = b;
+      }
+    }
+    const r = el.getBoundingClientRect();
+    const told = { n: 1, x: r.left + r.width / 2, y: r.top + r.height / 2, w: innerWidth, h: innerHeight, href: location.href,
+                   what: (() => { const d = []; for (let a = el, i = 0; a && a.nodeType === 1 && i < 6; a = a.parentElement, i++)
+                     d.push(a.tagName + (a.getAttribute('role') ? '[' + a.getAttribute('role') + ']' : '') + (a.hasAttribute('tabindex') ? '{t' + a.getAttribute('tabindex') + '}' : '')
+                       + (a.onclick ? '!' : '') + '.' + String(a.className || '').split(/\\s+/).slice(0, 2).join('.'));
+                     return d.join(' < ') + (el === rows[0] ? '' : ' (its button)'); })() };
+    if (!click) return told;
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      const down = t.endsWith('down');
+      el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, composed: true,
+        button: 0, buttons: down ? 1 : 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    }
+    el.click();
+    // Rows a list moves through with keys: focused, then Enter, as a person would.
+    if (el.tabIndex >= 0 && !el.matches('button,a')) {
+      el.focus();
+      for (const t of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+    }
+    return told;
+    """
+
+    /// In a manager's menu frame: the accounts it offers, as the email
+    /// addresses (or phone numbers) in its rows and nothing else, so an
+    /// agent can choose which to ask for. Titles are left out: people keep
+    /// passwords in them.
+    static let menuAccountsScript = """
+    const all = [];
+    const walk = root => { for (const e of root.querySelectorAll('*')) { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+    walk(document);
+    const found = new Set();
+    for (const e of all) {
+      const r = e.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1 || e.children.length) continue;
+      const text = e.textContent || '';
+      for (const m of text.match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g) || []) found.add(m.toLowerCase());
+      const phone = text.trim().match(/^\\+?[0-9][0-9 -]{7,}$/);
+      if (phone) found.add(phone[0].trim());
+    }
+    return [...found].slice(0, 12);
+    """
+
     /// Its menu (and whether its rows could be read), locked, or nothing.
     enum ManagerMenu: Equatable { case menu(String, read: Bool), locked, none }
 
@@ -827,7 +1189,7 @@ extension Bench {
       const pick = all.find(e => /username|email/.test(e.autocomplete || '') || e.type === 'email')
         || all.find(e => e.type === 'text' || e.type === '') || all.find(e => e.type === 'password');
       if (pick) return { pick, doc, path };
-      const frames = [...doc.querySelectorAll('iframe')];
+      const frames = [...doc.querySelectorAll('iframe,frame')];
       for (let i = 0; i < frames.length; i++) {
         let d = null; try { d = frames[i].contentDocument; } catch (e) {}
         const found = d && look(d, path.concat(i));
@@ -842,7 +1204,7 @@ extension Bench {
     found.pick.scrollIntoView({ block: 'center' });
     let x = 0, y = 0, doc = document;
     for (const i of found.path) {
-      const f = doc.querySelectorAll('iframe')[i], b = f.getBoundingClientRect();
+      const f = doc.querySelectorAll('iframe,frame')[i], b = f.getBoundingClientRect();
       x += b.left + f.clientLeft; y += b.top + f.clientTop; doc = f.contentDocument;
     }
     const r = found.pick.getBoundingClientRect();
@@ -856,7 +1218,7 @@ extension Bench {
     const bare = s => String(s || '').split('#')[0];
     const all = [];
     const walk = (doc, x, y) => {
-      for (const f of doc.querySelectorAll('iframe')) {
+      for (const f of doc.querySelectorAll('iframe,frame')) {
         const b = f.getBoundingClientRect(), fx = x + b.left + f.clientLeft, fy = y + b.top + f.clientTop;
         let d = null; try { d = f.contentDocument; } catch (e) {}
         if (d) walk(d, fx, fy); else all.push({ f, x: fx, y: fy });
@@ -874,7 +1236,7 @@ extension Bench {
     /// enough to be its menu.
     static let pageMenuScript = """
     let doc = document;
-    for (const i of path) { const f = doc.querySelectorAll('iframe')[i]; doc = f && f.contentDocument; if (!doc) return null; }
+    for (const i of path) { const f = doc.querySelectorAll('iframe,frame')[i]; doc = f && f.contentDocument; if (!doc) return null; }
     const words = root => {
       let out = '';
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -916,7 +1278,23 @@ extension Bench {
     /// own elements beside the field.
     static func menu(in tab: Tab, origin: URL, manager id: String) async -> ManagerMenu {
         lastMenuText = ""
-        guard let field = await signInField(in: tab) else { return .none }
+        guard let field = await signInField(in: tab) else {
+            // A field out of reach (a frame in another site's frame), and the
+            // manager's own bar already open on the page: that is its menu.
+            let frames = await managerFrames(tab.page, prefix: origin.absoluteString)
+            for frame in frames {
+                for world in [PageWorld.named("yab-agent"), .page] {
+                    if let text = try? await tab.page.call("return document.body ? document.body.textContent.replace(/\\s+/g, ' ').slice(0, 600) : ''",
+                                                            arguments: [:], in: world, frame: frame.info) as? String {
+                        let lower = text.lowercased()
+                        if ["unlock", "locked", "log in to"].contains(where: lower.contains) { return .locked }
+                        if !lower.trimmingCharacters(in: .whitespaces).isEmpty { return .menu("sign-in", read: true) }
+                        break
+                    }
+                }
+            }
+            return .none
+        }
         _ = AgentPage.click(tab.page, x: field.x, y: field.y)
         let clicked = Store.testing ? "field \(Int(field.x)),\(Int(field.y)) in \(field.frame?.url?.absoluteString ?? "the page") \(field.path) | " : ""
         let prefix = origin.absoluteString
@@ -926,8 +1304,7 @@ extension Bench {
         lastMenuText = clicked
         for _ in 0..<5 {
             try? await Task.sleep(for: .milliseconds(200))
-            await withCheckedContinuation { done in AgentPage.discover(tab.page) { done.resume() } }
-            let frames = (AgentPage.frames[ObjectIdentifier(tab.page)] ?? []).filter { $0.href.hasPrefix(prefix) }
+            let frames = await managerFrames(tab.page, prefix: prefix)
             if !frames.isEmpty {
                 seen = true
                 // Its button and its list are frames of their own; the list draws
