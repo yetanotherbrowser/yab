@@ -211,6 +211,24 @@ struct NewSpaceSwipeTests {
         }
     }
 
+    @Test func aClickWhileHoldingSpendsTheSwipe() throws {
+        try world(on: 1, still: true) { w in
+            w.pull(-340)
+            #expect(NewSpacePlus.shared.armed)
+            // A click while the fingers hold, through the app's own monitors.
+            let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 450, y: 300), modifierFlags: [],
+                                                        timestamp: w.clock, windowNumber: w.window.windowNumber, context: nil,
+                                                        eventNumber: 0, clickCount: 1, pressure: 1))
+            NSApp.sendEvent(click)
+            #expect(!NewSpacePlus.shared.armed)
+            // The same fingers, a little further and held: nothing again.
+            w.send(.changed, dx: -5)
+            #expect(!NewSpacePlus.shared.armed)
+            w.send(.ended, after: 0.3)
+            #expect(SpaceTray.shown == nil)
+        }
+    }
+
     @Test func nothingArmsWithoutAColumnToShowItIn() throws {
         try world(on: 1, still: true) { w in
             w.browser.rowsClip = nil

@@ -35,21 +35,23 @@ final class NewSpacePlus {
     private init() {
         // Fingers that went without lifting over the column: Yab left, the
         // desktop changed, a click. A swipe that pages the row hears these
-        // in SpacePager too; one that doesn't has only these.
+        // in SpacePager too; one that doesn't has only these. Each spends
+        // the gesture, as a change of space does: the same fingers moving
+        // on would fill the ring again from the travel they had.
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { NewSpacePlus.shared.drop() }
+            MainActor.assumeIsolated { NewSpacePlus.shared.spend() }
         }
         center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
-                if let window = note.object as? NSWindow, window === NewSpacePlus.shared.owner?.column?.window { NewSpacePlus.shared.drop() }
+                if let window = note.object as? NSWindow, window === NewSpacePlus.shared.owner?.column?.window { NewSpacePlus.shared.spend() }
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { NewSpacePlus.shared.drop() }
+            MainActor.assumeIsolated { NewSpacePlus.shared.spend() }
         }
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { event in
-            MainActor.assumeIsolated { NewSpacePlus.shared.drop() }
+            MainActor.assumeIsolated { NewSpacePlus.shared.spend() }
             return event
         }
     }
