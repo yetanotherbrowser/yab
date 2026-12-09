@@ -2781,6 +2781,13 @@ class App : public CefApp, public CefBrowserProcessHandler {
     // Chromium tab. Off, the v10 key Yab Safe Storage hands over reads them
     // again; they were skipped on load, never deleted.
     disabled += ",KeychainKeyProviderUserDataDirProtection";
+    // Chromium 158 also turned this on by default: browser commands then run
+    // as actions through CommandActionUpdater and never reach
+    // BrowserCommandController::HandleCommandWithDisposition, where CEF calls
+    // OnChromeCommand. F12 skipped Client::OnChromeCommand and opened Chrome's
+    // own DevTools popup, which crashed the helper and reloaded every Chromium
+    // tab (chromiumembedded/cef#4387).
+    disabled += ",UseActionsForBrowserCommands";
     command->AppendSwitchWithValue("disable-features", disabled);
     command->AppendSwitch("disable-component-update");
     command->AppendSwitch("disable-domain-reliability");
