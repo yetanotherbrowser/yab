@@ -9237,7 +9237,19 @@ final class Bench {
             let hung = ExtensionPopup.shared.frames
             let popupView = ExtensionPopup.shared.view
             let popupRect = popupView.flatMap { view in view.window.map { $0.convertToScreen(view.convert(view.bounds, to: nil)) } } ?? .zero
-            answer(["popupWindow": popupView?.window?.windowNumber ?? 0,
+            // ⌘E's door now and where the panel was hung from it, on screen,
+            // and how far the column's drawing is slid from its views (0:
+            // drawn where they are), for the panel's arrow against the
+            // sliders in sight with the column put away (ExtensionPanel.lend).
+            let door = extensions.anchors[Extensions.menuAnchor]?.view
+            let doorRect = door.flatMap { view in view.window.map { $0.convertToScreen(view.convert(view.bounds, to: nil)) } } ?? .zero
+            let from = ExtensionPanel.shared.sourceRect ?? .zero
+            let column = ExtensionPanel.column(of: door)
+            let slid = column?.layer.map { ($0.presentation() ?? $0).sublayerTransform.m41 } ?? 0
+            answer(["doorNow": [doorRect.minX, doorRect.minY, doorRect.width, doorRect.height],
+                    "panelFrom": [from.minX, from.minY, from.width, from.height], "columnSlide": slid,
+                    "columnShown": column?.shown ?? false,
+                    "popupWindow": popupView?.window?.windowNumber ?? 0,
                     "popupKey": popupView?.window?.isKeyWindow ?? false,
                     "popupContentOnScreen": [popupRect.minX, (NSScreen.screens.first?.frame.maxY ?? 0) - popupRect.maxY, popupRect.width, popupRect.height],
                     "busy": extensions.busy ?? "", "panel": ExtensionPanel.shared.isShown, "menuOpen": extensions.menuOpen,
