@@ -2422,6 +2422,9 @@ struct DragStrip: View {
     var contextTail: (@MainActor (NSPoint, NSView, NSEvent) -> Bool)? = nil
     /// An empty sidebar opens New Tab; title-bar strips keep the system action.
     var doubled: (@MainActor () -> Void)? = nil
+    /// Whatever stands over the strip and takes its own clicks there, such
+    /// as the field over an empty window.
+    var yielding: ClickAway? = nil
 
     // Nothing to read or press: under the lights and the tabs, SwiftUI's
     // accessibility hit test stopped here and found neither. In the
@@ -2445,6 +2448,7 @@ struct DragStrip: View {
             view.made = strip.menu
             view.contextTail = strip.contextTail
             view.doubled = strip.doubled
+            view.yielding = strip.yielding
         }
     }
 
@@ -2459,6 +2463,7 @@ struct DragStrip: View {
         var made: (@MainActor () -> NSMenu)?
         var contextTail: (@MainActor (NSPoint, NSView, NSEvent) -> Bool)?
         var doubled: (@MainActor () -> Void)?
+        var yielding: ClickAway?
 
         private var press: NSEvent?
         private var moved = false
@@ -2485,6 +2490,7 @@ struct DragStrip: View {
             let topPoint = CGPoint(x: inside.x, y: bounds.height - inside.y)
             guard !exclusions.contains(where: { $0.contains(topPoint) }) else { return nil }
             guard inside.x >= reserved, inside.x <= bounds.width - trailing else { return nil }
+            if let yielding, let at = superview?.convert(point, to: nil), yielding.covers(at, in: window) { return nil }
             // AppKit measures up from the bottom; the reservation is from the top.
             if bounds.height - inside.y < below {
                 guard bounds.contains(inside), made != nil,
