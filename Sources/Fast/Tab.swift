@@ -3943,9 +3943,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             try? FileManager.default.createDirectory(at: Tab.pictures, withIntermediateDirectories: true)
             let written = (try? data.write(to: file)) != nil
             DispatchQueue.main.async {
-                guard let self, written, picturing == turn else { return }
-                picture = nil
-                pictured = true
+                guard let self, written, self.picturing == turn else { return }
+                self.picture = nil
+                self.pictured = true
             }
         }
     }
