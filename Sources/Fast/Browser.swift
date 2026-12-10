@@ -4853,9 +4853,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// picking click and there is nothing more to do.
     func pick(_ tab: Tab) -> Bool {
         // The keys the click came with, as its own event says: the same as
-        // the keyboard's for a hand, and the only ones for a posted click.
+        // the keyboard's for a hand. Some SwiftUI row taps report a mouse
+        // event without its held Option flag, so keep the live flags too.
         let event = NSApp.currentEvent.flatMap { [.leftMouseDown, .leftMouseUp].contains($0.type) ? $0 : nil }
-        switch Self.rowClick(event?.modifierFlags ?? NSEvent.modifierFlags, groups: prefs.optShiftFolders) {
+        let flags = (event?.modifierFlags ?? []).union(NSEvent.modifierFlags)
+        switch Self.rowClick(flags, groups: prefs.optShiftFolders) {
         case .group:
             return groupClick(tab)
         case .extend:
