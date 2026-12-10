@@ -2,6 +2,7 @@ import AppKit
 import SecurityInterface
 import SwiftUI
 import WebKit
+import YabDesign
 
 // Site Controls, as Arc has them: one button for everything about the page
 // in front, the sliders in a square at the end of the address, in the
@@ -64,6 +65,7 @@ struct SiteControlsView: View {
     /// A Chromium tab's own extensions (ChromiumColumn).
     @ObservedObject private var column = ChromiumColumn.shared
     @ObservedObject private var automaticPiP = AutomaticPiPSites.shared
+    @Environment(\.colorScheme) private var colorScheme
     /// Bumped when something here is forgotten, so the rows are read again.
     @State private var forgets = 0
 
@@ -91,7 +93,8 @@ struct SiteControlsView: View {
         // Its own height, for the panel to follow (ExtensionPanel.follow).
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ExtensionPanel.shared.follow($0, filter: "") }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.ground)
+        .environment(\.colorScheme, LookMode(rawValue: browser.prefs.lookMode)?.scheme ?? colorScheme)
+        .modifier(ActionMenuGlass(corner: Radius.floating))
     }
 
     // MARK: the main page
@@ -614,7 +617,7 @@ struct SiteControlsView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: SiteControlsView.inner - 4, style: .continuous)
-                .fill(hovering && (row.act != nil || row.menu != nil) ? Palette.hover : .clear))
+                .fill(hovering && (row.act != nil || row.menu != nil) ? Omnibox.chosenFill : .clear))
             .contentShape(Rectangle())
         }
     }
@@ -648,7 +651,7 @@ struct SiteControlsView: View {
                 }
                 .frame(width: 14, height: 14)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background { SiteControlsButtonFace(shape: RoundedRectangle(cornerRadius: Radius.control, style: .continuous), hovering: hovering) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -677,7 +680,7 @@ struct SiteControlsView: View {
                 Symbol(symbol, size: 10, weight: .medium)
                     .foregroundStyle(hovering ? Palette.ink : Palette.muted)
                     .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                    .background { SiteControlsButtonFace(shape: RoundedRectangle(cornerRadius: Radius.control, style: .continuous), hovering: hovering) }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -703,7 +706,7 @@ struct SiteControlsView: View {
                 .foregroundStyle(alarm ? Color.red.opacity(0.85) : Palette.ink)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background { SiteControlsButtonFace(shape: RoundedRectangle(cornerRadius: Radius.control, style: .continuous), hovering: hovering) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -724,8 +727,26 @@ struct TileFace: View {
             .foregroundStyle(dim ? Palette.faint : Palette.ink)
             .frame(maxWidth: .infinity)
             .frame(height: SiteControlsView.tile)
-            .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+            .background { SiteControlsButtonFace(shape: RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous), hovering: hovering) }
             .contentShape(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous))
+    }
+}
+
+/// Site Controls buttons use native glass where available;
+/// older macOS versions and Reduce Transparency keep the wash treatment.
+struct SiteControlsButtonFace<S: InsettableShape>: View {
+    let shape: S
+    var hovering = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    var body: some View {
+        if #available(macOS 26.0, *), !reduceTransparency {
+            shape.fill(.regularMaterial)
+                .overlay(Color.clear.glassEffect(.regular.interactive(), in: shape))
+        } else {
+            shape.fill(hovering ? Palette.hover : Palette.wash)
+        }
     }
 }
 
@@ -769,7 +790,7 @@ private struct ExtensionTile: View {
                 .frame(width: 22, height: 22)
                 .frame(maxWidth: .infinity)
                 .frame(height: SiteControlsView.tile)
-                .background(RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous).fill(hovering ? Palette.hover : Palette.wash))
+                .background { SiteControlsButtonFace(shape: RoundedRectangle(cornerRadius: SiteControlsView.inner, style: .continuous), hovering: hovering) }
                 // The pin up in the corner: the badge, a count or "!", is
                 // on the icon's foot, as a Chromium browser's toolbar has it, and sat
                 // over the pin when both were down there.
