@@ -67,6 +67,8 @@ struct LiveFoldersSettings: View {
     /// Read from history once the page is on, never before.
     @State private var visits: [(url: String, count: Int)]?
     @State private var uses: [LiveSuggest.Use] = []
+    /// The followed repositories `uses` was counted without.
+    @State private var counted: Set<String>?
     /// Just added: washed for a moment, as a space just made is.
     @State private var made: UUID?
     @State private var pickingRepo = false
@@ -110,6 +112,9 @@ struct LiveFoldersSettings: View {
         // Repositories this space already follows aren't offered again
         // inside GitHub's pull requests.
         let followed = Set(entries.filter { $0.space == browser.spaceID }.compactMap(\.live.followed))
+        // The visits are read once: only who is followed changes what they say.
+        guard followed != counted else { return }
+        counted = followed
         uses = LiveSuggest.uses(visits ?? [], followed: followed)
     }
 
