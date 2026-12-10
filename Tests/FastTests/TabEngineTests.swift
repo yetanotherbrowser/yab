@@ -629,7 +629,9 @@ struct TabEngineTests {
         #expect(!tab.wake() && factory.choices.count == 1)
     }
 
-    @Test func anOpenedFolderTabWithNoWebKitViewStaysVisibleAfterLeavingIt() {
+    /// A loaded page of either engine stays in its shut folder
+    /// while another tab is on screen.
+    @Test func anOpenedFolderTabWithNoWebKitViewIsHiddenAfterLeavingIt() {
         let factory = Factory(), tab = make(factory, engine: .chromium)
         defer { tab.close() }
         let folder = Nest(name: "资讯", open: false)
@@ -637,22 +639,21 @@ struct TabEngineTests {
         tab.nest = folder
         tab.restore(url: URL(string: "ownership:/folder-1451")!, title: "Saved folder tab")
         let outside = UUID()
-        func visible() -> Bool? {
+        func visible(active: Tab.ID) -> Bool? {
             Folders.lay(Folders.nests(in: [tab]), isOpen: { $0.nest?.open ?? false },
-                        whole: [], folding: [], active: outside,
-                        awake: Folders.awake(in: [tab])).places[tab.id]?.shown
+                        whole: [], folding: [], active: active).places[tab.id]?.shown
         }
-        #expect(Folders.awake(in: [tab]).isEmpty && visible() == false)
+        #expect(visible(active: outside) == false)
 
         // A non-WebKit engine owns an open page while the compatibility
-        // accessor remains nil. Folder visibility must use the shared handle.
+        // accessor remains nil.
         #expect(tab.wake())
         #expect(tab.builtPage != nil && tab.built == nil && !tab.asleep && !tab.unopened)
-        #expect(Folders.awake(in: [tab]) == [tab.id])
-        #expect(visible() == true)
+        #expect(visible(active: outside) == false)
+        #expect(visible(active: tab.id) == true)
         tab.rest()
-        #expect(tab.unopened && Folders.awake(in: [tab]).isEmpty)
-        #expect(visible() == false)
+        #expect(tab.unopened)
+        #expect(visible(active: outside) == false)
     }
 
     @Test func replacementKeepsTabEntryAndViewPositionAndRejectsOldEvents() throws {
