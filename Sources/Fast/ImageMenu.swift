@@ -21,7 +21,55 @@ import WebKit
 // was heard, a picture from a file:, WebKit's own row does it.
 
 /// A row of the picture's menu, done by Yab.
-enum ImageAct: String { case open, copy, download, address, ask, capture }
+enum ImageAct: String {
+    case open, copy, download, address, ask, capture, lens
+
+    /// Google Lens' upload-by-URL flow accepts web addresses. Passing the
+    /// image URL lets Google retrieve just that image, without sending the
+    /// page or its surrounding content.
+    static func googleLensURL(for image: URL) -> URL? {
+        guard ["http", "https"].contains(image.scheme?.lowercased() ?? ""),
+              var components = URLComponents(string: "https://lens.google.com/uploadbyurl") else { return nil }
+        components.queryItems = [URLQueryItem(name: "url", value: image.absoluteString)]
+        return components.url
+    }
+}
+
+extension Tab {
+    /// The recent web image under the pointer when WebKit builds its menu.
+    var recentGoogleLensImage: URL? {
+        guard let pointedImage,
+              pointedImage.at >= ProcessInfo.processInfo.systemUptime - 2,
+              ImageAct.googleLensURL(for: pointedImage.url) != nil else { return nil }
+        return pointedImage.url
+    }
+
+    /// The image from the most recent context menu, available long enough to
+    /// open the Field and choose its matching command.
+    var googleLensImageForCommand: URL? {
+        guard let image = googleLensContextImage,
+              image.at >= ProcessInfo.processInfo.systemUptime - 60,
+              ImageAct.googleLensURL(for: image.url) != nil else { return nil }
+        return image.url
+    }
+
+    /// Records the right-click context, including clearing it when the next
+    /// WebKit menu is for text, a link, or another non-image target.
+    @discardableResult
+    func recordGoogleLensContextMenu(hasImage: Bool) -> URL? {
+        recordGoogleLensContextMenu(hasImage ? recentGoogleLensImage : nil)
+    }
+
+    @discardableResult
+    func recordGoogleLensContextMenu(_ image: URL?) -> URL? {
+        guard let image, ImageAct.googleLensURL(for: image) != nil else {
+            googleLensContextImage = nil
+            return nil
+        }
+        googleLensContextImage = (image, ProcessInfo.processInfo.systemUptime)
+        return image
+    }
+}
 
 final class ImageRelay: NSObject, PageScriptReceiving {
     static let name = "yabImages"
@@ -241,6 +289,9 @@ extension Browser {
             toaster.pop("Image address copied", mark: "link")
         case .ask:
             askAbout(url, on: tab)
+        case .lens:
+            guard let lens = ImageAct.googleLensURL(for: url) else { return }
+            openBeside(lens, from: tab, foreground: foreground)
         }
     }
 

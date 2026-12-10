@@ -26,8 +26,8 @@ struct ChromiumContextMenuTests {
         return try #require(ChromiumMenuContext(p))
     }
     private func ids(_ rows: [ChromiumMenuRow?]) -> [String] { rows.map { $0?.id ?? ($0 == nil ? "-" : $0!.title) } }
-    private func rows(_ c: ChromiumMenuContext, back: Bool = false, askable: Bool = true) -> [ChromiumMenuRow?] {
-        ChromiumMenuRow.rows(for: c, searchName: "Kagi", canGoBack: back, canGoForward: false, askable: askable)
+    private func rows(_ c: ChromiumMenuContext, back: Bool = false, askable: Bool = true, lensEnabled: Bool = false) -> [ChromiumMenuRow?] {
+        ChromiumMenuRow.rows(for: c, searchName: "Kagi", canGoBack: back, canGoForward: false, askable: askable, lensEnabled: lensEnabled)
     }
 
     @Test func pagesOfferInspectAndDevToolsItselfDoesNot() throws {
@@ -77,6 +77,13 @@ struct ChromiumContextMenuTests {
         #expect(menu.compactMap { $0?.action } == [.image(.open, image), .image(.download, image), .image(.copy, image),
                                                    .image(.capture, image), .image(.address, image), .image(.ask, image)])
         #expect(!ids(rows(c, askable: false)).contains("YabAskAboutImage"))
+        #expect(!ids(rows(c)).contains("YabSearchImageWithGoogleLens"))
+        let lensMenu = rows(c, lensEnabled: true)
+        #expect(ids(lensMenu).suffix(3) == ["YabCopyImageAddress", "YabSearchImageWithGoogleLens", "YabAskAboutImage"])
+        #expect(lensMenu.first { $0?.id == "YabSearchImageWithGoogleLens" }??.action == .image(.lens, image))
+        #expect(ImageAct.googleLensURL(for: image)?.host == "lens.google.com")
+        #expect(URLComponents(url: ImageAct.googleLensURL(for: image)!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == image.absoluteString)
+        #expect(ImageAct.googleLensURL(for: URL(string: "blob:https://example.org/id")!) == nil)
     }
 
     /// Row 1611: a picture behind a referrer check came back 403 from a fresh

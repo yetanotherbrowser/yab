@@ -55,6 +55,12 @@ struct SearchPage: View {
                 EngineField(text: $prefs.engineCustom)
             }
         }
+        Section {
+            FieldLine("Search images with Google Lens", mark: { FieldLineMark(symbol: "viewfinder") }, status: { EmptyView() }, end: {
+                FieldSwitch("Search images with Google Lens", isOn: $prefs.googleLensImages)
+            })
+            .settingsAnchor("google-lens-images")
+        }
         FieldSectionSettings(prefs: prefs)
         FieldUnderSettings(prefs: prefs)
         FieldPageSettings()

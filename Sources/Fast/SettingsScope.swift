@@ -27,7 +27,7 @@ enum SettingsScope: Equatable {
             return .globalDefault
         // SearchPage and GeneralPage -> Preferences -> Store.settings.
         // Site aliases use Scopes' shared keywords/templates/off stores.
-        case "search-suggest", "site-search", "warn-quit":
+        case "search-suggest", "google-lens-images", "site-search", "warn-quit":
             return .global
         // SpacePage/SpaceSearchRows -> the selected Space's UUID.
         // Sign-ins chooses shared versus isolated storage for this space;

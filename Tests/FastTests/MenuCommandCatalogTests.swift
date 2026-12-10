@@ -170,6 +170,90 @@ struct MenuCommandCatalogTests {
         }
     }
 
+    @Test func googleLensImageCommandLeadsHistoryAndSuggestionsOnlyForRecentImage() throws {
+        try withPage { browser, tab in
+            let setting = browser.prefs.googleLensImages
+            let saved = Store.settings.object(forKey: "search.googleLensImages")
+            defer {
+                browser.prefs.googleLensImages = setting
+                Store.settings.set(saved, forKey: "search.googleLensImages")
+            }
+
+            let image = URL(string: "https://images.example.test/photo.jpg")!
+            tab.pointedImage = (image, ProcessInfo.processInfo.systemUptime)
+            #expect(tab.recordGoogleLensContextMenu(hasImage: true) == image)
+            #expect(tab.recordGoogleLensContextMenu(hasImage: false) == nil)
+            #expect(tab.googleLensImageForCommand == nil)
+            #expect(tab.recordGoogleLensContextMenu(hasImage: true) == image)
+            browser.prefs.googleLensImages = false
+            #expect(!Command.searchImageWithGoogleLens.available(in: browser))
+            browser.prefs.googleLensImages = true
+            #expect(Command.searchImageWithGoogleLens.available(in: browser))
+            #expect(Command.searchImageWithGoogleLens.opens(in: browser))
+            for name in ["Search Image with Google Lens", "google lens image search", "reverse image search"] {
+                #expect(Command.searchImageWithGoogleLens.matchesExactly(name, in: browser))
+                #expect(Command.searchImageWithGoogleLens.score(name) == 4)
+            }
+
+            let guest = Tab(bench: true)
+            #expect(guest.recordGoogleLensContextMenu(image) == image)
+            tab.recordGoogleLensContextMenu(nil)
+            #expect(!Command.searchImageWithGoogleLens.available(in: browser))
+            #expect(Command.searchImageWithGoogleLens.available(in: browser, contextTab: guest))
+            #expect(guest.googleLensImageForCommand == image)
+            #expect(tab.recordGoogleLensContextMenu(hasImage: true) == image)
+
+            let historyURL = URL(string: "https://history.example.test/search-image-with-google-lens")!
+            browser.history = History([Visit(url: historyURL.absoluteString, key: Address.pretty(historyURL),
+                title: "Search Image with Google Lens", count: 200, last: Date(), typed: 100)])
+            let web = [Suggestion(key: "Search Image with Google Lens online", title: "", url: nil, kind: .suggested)]
+            for actions in [false, true] {
+                browser.query.actionsPage = actions
+                for words in ["Search Image with Google Lens", "google lens image search"] {
+                    browser.replaceTyped(words)
+                    #expect(browser.offers.first?.kind == .command(.searchImageWithGoogleLens))
+                    #expect(browser.offers.contains { $0.url == historyURL })
+                    let merged = SearchSuggestions.merge(web, into: browser.offers, lead: browser.query.lead)
+                    #expect(merged.list.first?.kind == .command(.searchImageWithGoogleLens))
+                    #expect(merged.lead == 0)
+                }
+            }
+            tab.pointedImage = nil
+            tab.recordGoogleLensContextMenu(hasImage: false)
+            #expect(!Command.searchImageWithGoogleLens.available(in: browser))
+        }
+    }
+
+    @Test func changingGoogleLensPreferenceUpdatesOtherOpenWindows() throws {
+        _ = NSApplication.shared
+        let key = "search.googleLensImages"
+        let saved = Store.settings.object(forKey: key)
+        let first = Browser(windowID: UUID()), second = Browser(windowID: UUID())
+        let firstWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        let secondWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                    styleMask: .titled, backing: .buffered, defer: false)
+        firstWindow.isReleasedWhenClosed = false
+        secondWindow.isReleasedWhenClosed = false
+        BrowserWindows.shared.register(firstWindow, for: first)
+        BrowserWindows.shared.register(secondWindow, for: second)
+        let initial = first.prefs.googleLensImages
+        defer {
+            first.prefs.googleLensImages = initial
+            Store.settings.set(saved, forKey: key)
+            firstWindow.close()
+            secondWindow.close()
+            first.letGo()
+            second.letGo()
+        }
+
+        first.prefs.googleLensImages = !initial
+        #expect(first.prefs.googleLensImages == !initial)
+        #expect(second.prefs.googleLensImages == !initial)
+        first.prefs.googleLensImages = initial
+        #expect(second.prefs.googleLensImages == initial)
+    }
+
     @Test func addingExtensionsLeadsHistoryAndSuggestionsAndAppearsInActions() throws {
         try withPage { browser, _ in
             let url = URL(string: "https://extension.example.test/add")!

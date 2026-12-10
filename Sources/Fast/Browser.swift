@@ -6863,6 +6863,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         tab.onPickEnd = { [weak self] _ in self?.veiling = false }
         tab.onImageAct = { [weak self] tab, act, url, foreground in self?.imageAct(act, url, in: tab, foreground: foreground) }
+        tab.onGoogleLensImages = { [weak self] in self?.prefs.googleLensImages == true }
         tab.onCapturePage = { [weak self] tab in
             self?.focus(tab)
             self?.capture.start()
@@ -8125,6 +8126,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 LinkWindow.all.first { $0.tab === guest }?.copyPage(markdown: command == .copyMarkdownLink)
             } else if let guest, command == .duplicate {
                 duplicate(guest)
+            } else if let guest, command == .searchImageWithGoogleLens {
+                command.run(in: self, contextTab: guest)
             } else {
                 command.run(in: self)
                 teachKeys(of: command)
