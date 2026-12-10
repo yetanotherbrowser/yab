@@ -326,14 +326,9 @@ final class ChromiumSwipe {
                     spent = true
                     return
                 }
-                // Pinched in, the fingers are moving around inside what was
-                // magnified, the page itself may be no wider than the window.
-                // Reaching its edge there is not a wish to leave.
-                if (page?.magnification ?? 1) > 1.01 {
-                    note("magnified \(String(format: "%.2f", page?.magnification ?? 1)), left to pan")
-                    spent = true
-                    return
-                }
+                // Zoomed in, the page answers as it does at any scale: room
+                // to pan that way keeps the swipe, its edge lets it go back
+                // or forward (`Swipe.watch`, `pans`).
                 back = sideways > 0
                 readHistory()
                 note(event)

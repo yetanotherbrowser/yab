@@ -557,7 +557,10 @@ struct SwipePageTests {
         #expect(navigations == 0)
     }
 
-    @Test func pinchedInPagePansInsteadOfNavigating() throws {
+    /// Pinched in or Smart Zoomed, and panned to the page's edge: the page
+    /// has nowhere left to go that way and says so, and the swipe goes back,
+    /// as it does in Safari and Arc. It went nowhere while magnified.
+    @Test func pinchedInPageAtItsEdgeSwipesBack() throws {
         let web = PageView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: WKWebViewConfiguration())
         web.swipeTrackingEnabled = { _ in true }
         web.allowsMagnification = true
@@ -571,7 +574,64 @@ struct SwipePageTests {
         web.answer(free: true, gesture: web.swipeGesture)
         web.scrollWheel(with: try wheel(x: 0, phase: 4))
         web.answer(free: true, gesture: web.swipeGesture, finished: true)
+        #expect(navigations == 1)
+    }
+
+    /// Pinched in with room to pan that way: the page takes the swipe and
+    /// the fingers move around inside what was magnified.
+    @Test func pinchedInPageWithRoomPansInsteadOfNavigating() throws {
+        let web = PageView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: WKWebViewConfiguration())
+        web.swipeTrackingEnabled = { true }
+        web.allowsMagnification = true
+        web.magnification = 2
+        var navigations = 0
+        web.fromTitle = { "Previous tab" }
+        web.onFrom = { navigations += 1 }
+        web.scrollWheel(with: try wheel(x: 0, phase: 1))
+        web.scrollWheel(with: try wheel(x: 140, phase: 2))
+        web.answer(free: false, gesture: web.swipeGesture)
+        web.scrollWheel(with: try wheel(x: 0, phase: 4))
+        web.answer(free: false, gesture: web.swipeGesture, finished: true)
         #expect(navigations == 0)
+    }
+
+    /// Magnified, the page sees only what is on screen (`innerWidth` half
+    /// the window at 2x) and where it has been panned to (`scrollX`), so it
+    /// knows when there is room to pan, even on a page no wider than the
+    /// window: room keeps the swipe, the edge lets it go.
+    @Test func magnifiedPageAnswersByWhereItIsPanned() async throws {
+        let body = "<p id=target style='margin:0;font-size:30px'>" + String(repeating: "word ", count: 2000) + "</p>"
+        let (view, replies) = try await page(body)
+        defer { done(view) }
+        let web = try #require(view as? PageView)
+        web.allowsMagnification = true
+        web.magnification = 2
+        var seen: Any?
+        for _ in 0..<200 {
+            seen = try await web.evaluateJavaScript("innerWidth")
+            if seen as? Int == 400 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(seen as? Int == 400, "magnified, the page sees half the window: \(String(describing: seen))")
+        func side(at left: Int, dx: Int, gesture: Int) async throws -> String? {
+            let before = replies.sides.count
+            _ = try await web.evaluateJavaScript("""
+            scrollTo(\(left), 0);
+            window.__yabSwipe.begin(\(gesture));
+            document.getElementById('target').dispatchEvent(new WheelEvent('wheel', {
+                deltaX: \(dx), deltaY: 0, bubbles: true, cancelable: true, composed: true
+            })); true
+            """, in: nil, in: Web.world)
+            for _ in 0..<300 {
+                if replies.sides.count > before { return replies.sides.last }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return nil
+        }
+        #expect(try await side(at: 0, dx: -40, gesture: 2) == "free", "at the left edge, back")
+        #expect(try await side(at: 0, dx: 40, gesture: 3) == "taken", "room to pan right")
+        #expect(try await side(at: 400, dx: -40, gesture: 4) == "taken", "room to pan left")
+        #expect(try await side(at: 400, dx: 40, gesture: 5) == "free", "at the right edge, forward")
     }
 
     @Test func lateDenialAfterFingerLiftPreventsNavigation() throws {

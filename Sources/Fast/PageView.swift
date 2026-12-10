@@ -1596,14 +1596,10 @@ final class PageView: QuietWebView, NSTextContent {
                     spent = true
                     return
                 }
-                // Pinched in, the fingers are moving around inside what was
-                // magnified, the page itself may be no wider than the window.
-                // Reaching its edge there is not a wish to leave.
-                if magnification > 1.01 {
-                    note("magnified \(String(format: "%.2f", magnification)), left to pan")
-                    spent = true
-                    return
-                }
+                // Pinched in, the page answers as it does at any scale: room
+                // to pan that way keeps the swipe, its edge lets it go back
+                // or forward (`Swipe.watch`, `pans`).
+                if magnification > 1.01 { note("magnified \(String(format: "%.2f", magnification)), the page says") }
                 back = sideways > 0
                 (rows, ways) = stops(back: back)
                 if PageView.swipeLog != nil {
