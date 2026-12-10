@@ -58,6 +58,49 @@ private final class ChromiumNowPlayingAdmission: @unchecked Sendable {
     }
 }
 
+/// Cached report for a page with the timestamp when its playback position was
+/// recorded, so handing Now Playing back to a page that kept playing does not
+/// rewind Control Center to an earlier play, pause, or seek position.
+struct ChromiumCachedMediaReport {
+    var report: ChromiumMediaReport
+    var recordedAt: CFTimeInterval
+
+    init(_ report: ChromiumMediaReport, at now: CFTimeInterval) {
+        self.report = report
+        self.recordedAt = now
+    }
+
+    mutating func update(_ incoming: ChromiumMediaReport, at now: CFTimeInterval) {
+        let sameTrack = incoming.session?.title == report.session?.title
+            && incoming.session?.artist == report.session?.artist
+            && incoming.session?.album == report.session?.album
+            && incoming.media?.duration == report.media?.duration
+        let sameStaleTime = report.playing && incoming.playing
+            && sameTrack
+            && incoming.media?.time == report.media?.time
+            && (incoming.media?.time ?? -1) >= 0
+        report = incoming
+        if !sameStaleTime {
+            recordedAt = now
+        }
+    }
+
+    func advanced(at now: CFTimeInterval) -> ChromiumMediaReport {
+        var copy = report
+        guard copy.playing, var media = copy.media, media.time >= 0 else { return copy }
+        let elapsed = max(0, now - recordedAt)
+        guard elapsed > 0 else { return copy }
+        let position = media.time + elapsed
+        if media.duration > 0, media.duration.isFinite {
+            media.time = min(media.duration, position)
+        } else {
+            media.time = position
+        }
+        copy.media = media
+        return copy
+    }
+}
+
 /// The application owns Chromium's system session. Its concealed helper
 /// windows do not become the user's Now Playing application on macOS.
 @MainActor
@@ -77,14 +120,20 @@ final class ChromiumNowPlaying {
     /// away without ending is dropped there.
     private struct Latest {
         weak var page: ChromiumPage?
-        var report: ChromiumMediaReport
+        var cached: ChromiumCachedMediaReport
     }
     private var latest: [ObjectIdentifier: Latest] = [:]
 
     func receive(_ report: ChromiumMediaReport, page: ChromiumPage) {
         guard !Store.unitTests else { return }
+        let now = CACurrentMediaTime()
         let key = ObjectIdentifier(page)
-        latest[key] = Latest(page: page, report: report)
+        var cached = latest[key]?.cached ?? ChromiumCachedMediaReport(report, at: now)
+        if latest[key] != nil {
+            cached.update(report, at: now)
+        }
+        latest[key] = Latest(page: page, cached: cached)
+        let report = cached.advanced(at: now)
         var sessionChanged = false
         if let token = page.media.nativeSession?.token {
             sessionChanged = nativeTokens[key] != token
@@ -152,7 +201,7 @@ final class ChromiumNowPlaying {
         // page happens to report again.
         guard let heir, let next = latest[heir], let nextPage = next.page else { return }
         ownership.take(heir)
-        receive(next.report, page: nextPage)
+        receive(next.cached.advanced(at: CACurrentMediaTime()), page: nextPage)
     }
 
     /// WebKit owns its native system session. Invalidate CEF commands and

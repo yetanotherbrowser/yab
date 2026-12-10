@@ -325,4 +325,67 @@ struct ChromiumNativeMediaSessionTests {
         let inheritedAfterPurge = ownership.end(3)
         #expect(inheritedAfterPurge == 1)
     }
+
+    @Test func handoffAdvancesPlayingPositionAndClampsToDuration() {
+        var report = ChromiumMediaReport()
+        report.playing = true
+        report.heard = true
+        report.media = media(10, 120)
+        var cached = ChromiumCachedMediaReport(report, at: 100)
+
+        // A stale metadata/audible update with the same renderer time keeps the original timestamp.
+        var stale = report
+        stale.audible = true
+        cached.update(stale, at: 112)
+        #expect(cached.recordedAt == 100)
+
+        let handedOff = cached.advanced(at: 120)
+        #expect(handedOff.media?.time == 30)
+
+        // Advancing past duration clamps to duration.
+        let clamped = cached.advanced(at: 260)
+        #expect(clamped.media?.time == 120)
+
+        // Unknown duration advances without clamping.
+        var live = report
+        live.media = media(50, 0)
+        let liveCached = ChromiumCachedMediaReport(live, at: 100)
+        #expect(liveCached.advanced(at: 125).media?.time == 75)
+    }
+
+    @Test func cachedReportResetsTimestampOnPauseSeekOrTrackChangeAndSkipsPausedAdvance() {
+        var report = ChromiumMediaReport()
+        report.playing = true
+        report.session = .init(title: "Track 1", artist: "Artist", album: "")
+        report.media = media(10, 120)
+        var cached = ChromiumCachedMediaReport(report, at: 100)
+
+        // Pausing updates recordedAt and does not advance.
+        var paused = report
+        paused.playing = false
+        paused.media = media(20, 120)
+        cached.update(paused, at: 110)
+        #expect(cached.recordedAt == 110)
+        #expect(cached.advanced(at: 130).media?.time == 20)
+
+        // Resuming starts a fresh timestamp from the paused position.
+        var resumed = paused
+        resumed.playing = true
+        cached.update(resumed, at: 115)
+        #expect(cached.recordedAt == 115)
+        #expect(cached.advanced(at: 125).media?.time == 30)
+
+        // Track change with the same time resets the timestamp.
+        var nextTrack = resumed
+        nextTrack.session = .init(title: "Track 2", artist: "Artist", album: "")
+        cached.update(nextTrack, at: 140)
+        #expect(cached.recordedAt == 140)
+        #expect(cached.advanced(at: 145).media?.time == 25)
+
+        // Unknown time stays -1.
+        var unknownTime = nextTrack
+        unknownTime.media = media(-1, 120)
+        let unknownCached = ChromiumCachedMediaReport(unknownTime, at: 100)
+        #expect(unknownCached.advanced(at: 150).media?.time == -1)
+    }
 }
