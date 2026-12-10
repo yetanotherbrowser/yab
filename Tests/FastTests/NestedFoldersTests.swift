@@ -75,33 +75,17 @@ struct NestedFoldersTests {
         #expect(placed[tabs[2].id]?.shown == false)
     }
 
-    /// Register 1451: opened tabs stay reachable under a shut ancestor,
-    /// including after selecting a tab outside the folder.
-    @Test func aShutFolderKeepsItsOpenedTabsAfterFocusMovesAway() {
+    /// Under a shut ancestor only the tab on screen is out. Once a
+    /// tab outside the folder is picked, nothing of the folder's is.
+    @Test func aShutFolderHidesItsOpenedTabsAfterFocusMovesAway() {
         let (an, _, tabs) = Self.tree(analytics: false)
-        let placed = Folders.lay(Folders.nests(in: tabs), isOpen: { $0.nest?.open ?? false }, whole: [], folding: [],
-                                 active: tabs[1].id, awake: [tabs[0].id, tabs[1].id]).places
-        #expect(placed[tabs[0].id]?.shown == true)
+        let placed = Self.lay(tabs, active: tabs[1].id)
+        #expect(placed[tabs[0].id]?.shown == false)
         #expect(placed[tabs[1].id]?.shown == true && placed[tabs[1].id]?.depth == 1 && placed[tabs[1].id]?.chain == [an.key])
-        #expect(placed[tabs[0].id]?.order == 0 && placed[tabs[1].id]?.order == 1)
+        #expect(placed[tabs[1].id]?.order == 0)
         #expect(placed[tabs[2].id]?.shown == false)
-        // Only links that have not been opened stay inside.
-        let later = Folders.lay(Folders.nests(in: tabs), isOpen: { $0.nest?.open ?? false }, whole: [], folding: [],
-                                active: tabs[3].id, awake: [tabs[0].id, tabs[1].id]).places
-        #expect(later[tabs[0].id]?.shown == true && later[tabs[1].id]?.shown == true)
-        #expect(later[tabs[2].id]?.shown == false)
-    }
-
-    /// Open is Arc's pinned tab's: a kept tab brought back from the last
-    /// session or put down, not opened since, is a link in the folder and
-    /// stays in; so is a tab of today's.
-    @Test func aTabBroughtBackOrPutDownIsNotOpen() {
-        let (_, _, tabs) = Self.tree(analytics: false)
-        tabs[0].restore(url: URL(string: "about:blank#nested-1022-a")!, title: "A")
-        #expect(tabs[0].unopened && tabs[0].asleep)
-        #expect(!Folders.awake(in: tabs).contains(tabs[0].id))
-        // Never loaded and naming nothing: not open either.
-        #expect(Folders.awake(in: tabs).isEmpty)
+        let later = Self.lay(tabs, active: tabs[3].id)
+        #expect(tabs.prefix(3).allSatisfy { later[$0.id]?.shown == false })
     }
 
     @Test func theComingRowLaysThemAsTheColumnDoes() {
