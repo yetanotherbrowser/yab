@@ -461,11 +461,13 @@ struct DarkPagesTests {
     /// #1126: a site learned light whose dark theme shows only on <html> or
     /// <body>, with no dark-scheme rules in its CSS, is left to it once
     /// loaded: x.com's ground inline on a body one viewport tall, which the
-    /// engine's gray showed under once scrolled, YouTube's dark, a data-theme.
+    /// engine's gray showed under once scrolled, YouTube's dark, a data-theme,
+    /// a ground set inline by a variable.
     @MainActor @Test(arguments: [
         #"<html style="height:100%"><style>body{margin:0;height:100%;color:#e7e9ea} p{height:900px}</style><body style="background-color: rgb(0, 0, 0)"><p>Timeline</p></body></html>"#,
         #"<html dark><style>body{background:#fff;color:#0f0f0f} html[dark] body{background:#000;color:#f1f1f1}</style><body><p>Videos</p></body></html>"#,
         #"<html data-theme="dark"><style>body{background:#fff;color:#0f1419} [data-theme=dark] body{background:#000;color:#e7e9ea}</style><body><p>Home</p></body></html>"#,
+        #"<body style="--bg:#000;background-color:var(--bg);color:#eee"><p>A ground by variable</p></body>"#,
     ])
     func aLearnedLightSiteDarkOnItsRootNowUsesIt(html: String) async throws {
         let (web, relay) = try await page("<!doctype html>" + html, decision: "engine")
@@ -480,6 +482,7 @@ struct DarkPagesTests {
     /// switch to (looked at, found light).
     @MainActor @Test(arguments: [
         #"<body style="background-color:#fff;color:#111"><p>Light</p></body>"#,
+        #"<body style="background-color:transparent"><style>html{background:#fff;color:#111}</style><p>Light</p></body>"#,
         #"<html data-color-mode="light" data-dark-theme="dark"><style>body{background:#fff;color:#1f2328}</style><body><p>Light</p></body></html>"#,
     ])
     func aLearnedLightSiteStillLightKeepsTheEngine(html: String) async throws {

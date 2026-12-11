@@ -270,7 +270,8 @@
   // Whether the page hints at a dark theme of its own, read from the
   // attributes of <html> and <body> and the color-scheme <meta>, so nothing
   // is restyled: the word dark (a class, data-theme, YouTube's dark), a dark
-  // color-scheme, or a dark ground in their inline style (x.com). The look
+  // color-scheme, or a dark ground in their inline style (x.com), or one
+  // that can't be read without a restyle, such as var(--bg). The look
   // decides.
   const darkHint = () => {
     const meta = document.querySelector('meta[name="color-scheme" i]');
@@ -282,8 +283,9 @@
         if (/\bdark\b/i.test(attribute.name + ' ' + attribute.value)) return true;
       }
       if (/\bdark\b/i.test(element.style.colorScheme)) return true;
-      const c = rgba(element.style.backgroundColor);
-      if (c && c[3] >= 0.5 && light(c) < 0.5) return true;
+      const inline = element.style.backgroundColor;
+      const c = rgba(inline);
+      if (c ? c[3] >= 0.5 && light(c) < 0.5 : inline && inline !== 'transparent') return true;
     }
     return false;
   };
