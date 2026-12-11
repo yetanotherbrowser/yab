@@ -208,4 +208,25 @@ struct WindowGlassTests {
         #expect(native.cornerRadius == Radius.window)
         window.contentView = nil
     }
+
+    /// The glass and its color reach the window's edge, so they round on
+    /// the window's own curve, whatever macOS makes it: 16 on macOS 27,
+    /// where the design's 18 left the desktop showing in each corner.
+    @MainActor @Test func glassRoundsOnTheWindowsOwnCorner() throws {
+        guard #available(macOS 26.0, *) else { return }
+        _ = NSApplication.shared
+        let view = WindowBackdropView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let window = NSWindow(contentRect: view.frame,
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        let key = "_cornerRadius"
+        guard window.responds(to: NSSelectorFromString(key)),
+              let said = (window.value(forKey: key) as? NSNumber).map({ CGFloat($0.doubleValue) }), said > 0 else { return }
+        window.contentView = view
+        view.applyGlass(style: .clear, dark: true)
+        let native = try #require(view.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        #expect(native.cornerRadius == said)
+        #expect(view.coating.layer?.cornerRadius == said)
+        window.contentView = nil
+    }
 }
