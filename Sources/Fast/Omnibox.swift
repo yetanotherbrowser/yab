@@ -744,6 +744,13 @@ struct Omnibox: View {
         // already as tall as its rows, and changes size in one step.
         .animation(nil, value: compactRoom)
         .animation(nil, value: compactList)
+        // Keep the page's scroll target outside the visible command card.
+        // FieldWheel uses this window-space frame without taking focus from
+        // the address field or changing the query.
+        .overlay {
+            FieldScrollRegion(browser: browser)
+                .allowsHitTesting(false)
+        }
     }
 
     /// The compact card's chosen row and its Actions pill: the space's
