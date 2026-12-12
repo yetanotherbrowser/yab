@@ -1150,6 +1150,13 @@ final class Share: ObservableObject {
     func switchShown(_ session: Session, to tab: Tab) {
         if session.native, let caller = session.caller?.builtPage as? ChromiumPage, let page = tab.builtPage as? ChromiumPage {
             caller.switchDisplaySource(to: page, audio: session.hearing)
+        } else if !session.native, session.hearing {
+            // The sound comes from the new tab now, if it is a WebKit one;
+            // for any other the page's track stays, silent.
+            ExtensionTabAudio.stop(session.id, share: false)
+            if let consumer = session.consumer {
+                ExtensionTabAudio.listen(session.id, to: tab, consumer: consumer, frame: session.frame, loud: true)
+            }
         }
         session.shown = tab
         session.browser?.select(tab)
@@ -1498,7 +1505,10 @@ extension Browser {
                 ready?(false)
             }
             guard let session = Share.shared.sessions[id], session.consumer === web else { return cancelled() }
-            web.call(ShareScript.transport("api.prepare(id, images)"),
+            // With a tab's sound (ExtensionTabAudio), Yab's side may make
+            // its track too: only on Yab's word, never on a page's.
+            let prepare = reply["sound"] as? Bool == true ? "api.prepare(id, images) && api.prepareSound(id)" : "api.prepare(id, images)"
+            web.call(ShareScript.transport(prepare),
                      arguments: ["id": id, "images": (web as? any PageHandle)?.engine == .chromium], in: .yab, frame: frame) { _ in
                 guard Share.shared.sessions[id] === session, session.consumer === web else { return cancelled() }
                 answer()
@@ -1606,14 +1616,16 @@ extension Browser {
         guard let frame = picker.frame else { return }
         shareNative(tab, picker, source) { [weak self] taken in
             guard !taken else { return }
-            self?.shareOwn(tab, frame: frame, token: picker.token, most: picker.most, label: item.title, source: source)
+            self?.shareOwn(tab, frame: frame, token: picker.token, most: picker.most, label: item.title, source: source,
+                           hearing: picker.hears(source))
         }
     }
 
     /// `recorder`: the extension recording, named on the shown tab's pill
-    /// instead of the page that asked.
+    /// instead of the page that asked. `hearing`: the page asked for the
+    /// sound too, and it comes with a tab's.
     func shareOwn(_ tab: Tab?, page: (any PageScriptTarget)? = nil, frame: PageFrame, token: String, most: CGSize?, label: String,
-                  source: Share.Source, recorder: String? = nil) {
+                  source: Share.Source, recorder: String? = nil, hearing: Bool = false) {
         let id = UUID().uuidString
         let session = Share.Session(id: id, caller: tab, browser: self, frame: frame, source: source, token: token, page: page)
         let consumer = page ?? tab?.builtPage
@@ -1640,6 +1652,10 @@ extension Browser {
                 let pixels = ShareFeed.pixels(rect.size, scale: scale, most: most)
                 session.rect = rect
                 session.window = window.windowNumber
+                // A WebKit tab's sound is taken in its page, beside the
+                // picture (ExtensionTabAudio); a Chromium tab Yab takes
+                // the picture of has none to give here.
+                session.hearing = hearing && web.webKit != nil
                 Share.shared.add(session)
                 // A tab playing a video keeps its frames coming; any other
                 // keeps its size, as the system browser's and Chrome's own tab tracks
@@ -1650,9 +1666,12 @@ extension Browser {
                     guard Share.shared.sessions[id] === session else { return }
                     self.shareAnswer(consumer, frame, token,
                                      ["choice": "own", "id": id, "surface": "browser", "label": label, "width": pixels.width, "height": pixels.height,
-                                      "motion": motion]) { ready in
+                                      "motion": motion, "sound": session.hearing]) { ready in
                         guard ready else { return Share.shared.end(id, tellPage: false) }
                         guard Share.shared.sessions[id] === session else { return }
+                        if session.hearing, let consumer = session.consumer {
+                            ExtensionTabAudio.listen(id, to: shown, consumer: consumer, frame: frame, loud: true)
+                        }
                         SCShareableContent.getCurrentProcessShareableContent { content, _ in
                             DispatchQueue.main.async {
                                 guard Share.shared.sessions[id] === session else { return }
