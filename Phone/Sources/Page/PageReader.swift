@@ -134,9 +134,11 @@ enum PageReader {
         if (node.getAttribute('aria-hidden') === 'true' || node.hidden || !visible(node)) return null;
         var tag = allowed.has(node.tagName) ? node.tagName.toLowerCase() : 'div';
         var out = document.createElement(tag);
-        if (tag === 'a') {
+        // Only a link with an address gets one, read as the page reads it
+        // (its <base>); a named anchor keeps just its words.
+        if (tag === 'a' && node.hasAttribute('href')) {
           try {
-            var url = new URL(node.getAttribute('href') || '', location.href);
+            var url = new URL(node.getAttribute('href'), node.baseURI);
             if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === location.origin) out.setAttribute('href', url.href);
           } catch (_) {}
         }
