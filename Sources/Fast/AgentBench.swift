@@ -132,6 +132,7 @@ extension Bench {
         }
         guard allowed() else { guarded(expired); return }
         if let waiting = AgentSecrets.nativeQuestionReply(protectedPages) { guarded(waiting); return }
+        let reach = AgentSecrets.reach(verb, request)
         Task { @MainActor in
             guard allowed() else { guarded(expired); return }
             guard targets.allSatisfy(valid), verb == "snapshot" || resolvesOriginals() else { guarded(stale); return }
@@ -141,7 +142,7 @@ extension Bench {
             for target in inspected {
                 guard allowed() else { guarded(expired); return }
                 guard inspected.allSatisfy(valid), verb == "snapshot" || resolvesOriginals(), let page = target.page else { guarded(stale); return }
-                let safe = await AgentSecrets.check(page)
+                let safe = await AgentSecrets.check(page, reach: reach)
                 guard allowed() else { guarded(expired); return }
                 guard inspected.allSatisfy(valid), verb == "snapshot" || resolvesOriginals() else { guarded(stale); return }
                 guard safe else { guarded(["error": AgentSecrets.refusal(for: page)]); return }
@@ -164,7 +165,7 @@ extension Bench {
                         guard !target.tab.gone, let page = target.page, target.tab.builtPage === page,
                               verb != "snapshot" || target.unchanged() else { guarded(stale); return }
                         let replyTarget = AgentPageTarget(target.tab, page: page)
-                        let safe = await AgentSecrets.check(page)
+                        let safe = await AgentSecrets.check(page, reach: reach)
                         guard allowed() else { guarded(expired); return }
                         guard owned(), currentReply(out), replyTarget.unchanged(),
                               verb != "snapshot" || target.unchanged() else { guarded(stale); return }

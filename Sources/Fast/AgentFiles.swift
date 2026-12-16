@@ -190,7 +190,7 @@ final class AgentFiles {
         if (!node) return;
         if (node.matches && node.matches('input[type=file]')) out.push(node);
         if (node.shadowRoot) visit(node.shadowRoot);
-        if (node.tagName === 'IFRAME') { let d = null; try { d = node.contentDocument; } catch (e) {} if (d) visit(d.documentElement); }
+        if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') { let d = null; try { d = node.contentDocument; } catch (e) {} if (d) visit(d.documentElement); }
         for (const c of node.children || []) visit(c);
       };
       visit(root);
