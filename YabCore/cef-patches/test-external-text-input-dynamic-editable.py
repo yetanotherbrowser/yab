@@ -22,6 +22,7 @@ HEADERS = (
     'content/public/browser/focused_node_details.h',
     'content/public/browser/global_dom_node_id.h',
     'content/public/browser/render_frame_host.h',
+    'content/public/browser/weak_document_ptr.h',
     'content/public/browser/web_contents_observer.h',
     'ui/base/ime/text_input_flags.h',
     'ui/base/ime/text_input_type.h',
@@ -80,17 +81,26 @@ struct RenderWidgetHost {
   RenderWidgetHostViewBase* view;
   RenderWidgetHostViewBase* GetView() const { return view; }
 };
+struct RenderFrameHost;
+// A frame can outlive its document, so a weak pointer captures its generation.
+struct WeakDocumentPtr {
+  RenderFrameHost* frame = nullptr;
+  unsigned generation = 0;
+  RenderFrameHost* AsRenderFrameHostIfValid() const;
+};
 struct RenderFrameHost {
   RenderWidgetHost* widget;
   bool active = true;
+  unsigned document_generation = 0;
   bool IsActive() const { return active; }
   RenderWidgetHost* GetRenderWidgetHost() const { return widget; }
+  WeakDocumentPtr GetWeakDocumentPtr() { return {this, document_generation}; }
 };
+inline RenderFrameHost* WeakDocumentPtr::AsRenderFrameHostIfValid() const {
+  return frame && frame->document_generation == generation ? frame : nullptr;
+}
 struct GlobalDOMNodeId {
-  struct Document {
-    RenderFrameHost* frame = nullptr;
-    RenderFrameHost* AsRenderFrameHostIfValid() const { return frame; }
-  } document;
+  WeakDocumentPtr document;
   struct DomId {
     int id = 0;
     bool is_null() const { return id == 0; }
@@ -202,7 +212,9 @@ struct Fixture {
     input.OnWebContentsFocused(&widget);
   }
 
-  void Focus(int id) { input.OnFocusChangedInPage({{{&frame}, {id}}}); }
+  void Focus(int id) {
+    input.OnFocusChangedInPage({{frame.GetWeakDocumentPtr(), {id}}});
+  }
 
   void SetState(int id, ui::TextInputType type = ui::TEXT_INPUT_TYPE_TEXT) {
     contents.manager.state = {type, id, 0, {}};
@@ -302,29 +314,79 @@ void ImeCancellation() {
         "IME cancellation did not retire the old token");
 }
 
+void AdoptedFrameCallbacks() {
+  Fixture fixture;
+  fixture.Focus(0);
+  fixture.SetState(31);
+  const gfx::Range composition{2, 5};
+  fixture.contents.manager.state->composition = composition;
+  fixture.Update();
+  Check(fixture.Live(31), "renderer-only focus was not adopted");
+  const auto token = fixture.Last().focus_token;
+  fixture.events.clear();
+
+  // An unrelated iframe can disappear while the adopted editor is composing.
+  fixture.input.RenderFrameDeleted(&fixture.other_frame);
+  Check(fixture.events.empty() && fixture.input.MatchesFocus(token),
+        "unrelated frame deletion interrupted the adopted editor");
+  fixture.input.Publish();
+  Check(fixture.Live(31) && fixture.Last().focus_token == token &&
+            fixture.Last().composition == composition,
+        "unrelated frame deletion lost the published editor or composition");
+  fixture.events.clear();
+
+  // Duplicate focus callbacks leave the editor in the same document.
+  fixture.input.OnFrameFocused(&fixture.frame);
+  Check(fixture.events.empty() && fixture.input.MatchesFocus(token),
+        "duplicate frame focus interrupted the adopted editor");
+
+  // Keep the widget and state active to exercise the owning frame check.
+  fixture.input.RenderFrameDeleted(&fixture.frame);
+  Check(fixture.events.size() == 1 && fixture.Last().cancelled &&
+            !fixture.Last().focus_token && !fixture.input.MatchesFocus(token),
+        "owning frame deletion must cancel and clear the adopted target");
+}
+
 void FrameAndPageResets() {
   Fixture fixture;
   fixture.Focus(0);
   fixture.SetState(31);
   fixture.Update();
   Check(fixture.Live(31), "renderer-only focus was not adopted");
-  // Keep the view and state constant so the callback must clear adoption.
-  fixture.input.OnFrameFocused(&fixture.frame);
+
+  // A different focused frame retires the editor before its state changes.
+  fixture.contents.frame = &fixture.other_frame;
+  fixture.input.OnFrameFocused(&fixture.other_frame);
   Check(fixture.Last().cancelled && !fixture.Last().focus_token,
-        "same-frame notification kept the adopted node");
-  fixture.Focus(0);
+        "frame change kept the adopted node");
+  fixture.contents.frame = &fixture.frame;
   fixture.SetState(32);
   fixture.Update();
   Check(fixture.Live(32), "failed to adopt an editor after the frame reset");
-  fixture.input.RenderFrameDeleted(&fixture.other_frame);
-  Check(fixture.Last().cancelled && !fixture.Last().focus_token,
-        "frame teardown kept the renderer-only target");
-  fixture.Update();
-  Check(fixture.Live(32), "failed to adopt an editor after frame deletion");
   content::Page page;
   fixture.input.PrimaryPageChanged(page);
   Check(fixture.Last().cancelled && !fixture.Last().focus_token,
         "page change kept the adopted node");
+}
+
+void DocumentReplacement() {
+  Fixture fixture;
+  fixture.Focus(0);
+  fixture.SetState(33);
+  fixture.Update();
+  Check(fixture.Live(33), "renderer-only focus was not adopted");
+  const auto old_token = fixture.Last().focus_token;
+
+  // A replacement document can reuse the frame, widget, and node ID.
+  ++fixture.frame.document_generation;
+  Check(!fixture.input.MatchesFocus(old_token),
+        "replacement document accepted the old focus token");
+  fixture.input.Publish();
+  Check(!fixture.Last().editable && !fixture.Last().focus_token,
+        "replacement document published the old editor");
+  fixture.Update();
+  Check(fixture.Live(33) && fixture.Last().focus_token != old_token,
+        "replacement document must receive a fresh focus token");
 }
 
 void AdoptionGuards() {
@@ -387,7 +449,9 @@ int main() {
       {"stale departing nodes", StaleUpdate},
       {"state before DOM focus", StateBeforeFocus},
       {"IME cancellation token", ImeCancellation},
+      {"adopted frame callbacks", AdoptedFrameCallbacks},
       {"frame and page resets", FrameAndPageResets},
+      {"adopted document replacement", DocumentReplacement},
       {"adoption guards and destruction", AdoptionGuards},
   };
   for (const auto& [name, run] : cases) {

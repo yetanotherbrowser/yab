@@ -1,13 +1,14 @@
 diff --git a/cef/libcef/browser/views/external_text_input.cc b/cef/libcef/browser/views/external_text_input.cc
-index 7f41da9..ceab1ac 100644
+index 7f41da9..517babf 100644
 --- a/cef/libcef/browser/views/external_text_input.cc
 +++ b/cef/libcef/browser/views/external_text_input.cc
-@@ -19,9 +19,21 @@ void CefExternalTextInput::Detach() {
+@@ -19,9 +19,22 @@ void CefExternalTextInput::Detach() {
    if (manager_) manager_->RemoveObserver(this);
    manager_ = nullptr;
  }
 +void CefExternalTextInput::ResetAdoptedTarget() {
-+  // A retired renderer target must lose its ID and eligibility together.
++  // A retired renderer target loses its document, ID, and eligibility together.
++  adopted_document_ = {};
 +  adopted_node_id_ = 0;
 +  adopted_editable_ = false;
 +}
@@ -25,7 +26,7 @@ index 7f41da9..ceab1ac 100644
    ++focus_token_;
    Detach();
    // Send a final empty state while the receiver is still associated with its
-@@ -31,15 +43,27 @@ void CefExternalTextInput::WebContentsDestroyed() {
+@@ -31,15 +44,28 @@ void CefExternalTextInput::WebContentsDestroyed() {
  void CefExternalTextInput::Publish() { Emit(false); }
  bool CefExternalTextInput::HasNativeTarget() const {
    if (!focused_ || !manager_ || !web_contents()) return false;
@@ -51,16 +52,17 @@ index 7f41da9..ceab1ac 100644
 +        state->node_id == dom_id.value();
 +  }
 +
-+  // A renderer-only ID stays valid while the focused frame and widget still
-+  // report the same editable node.
-+  return adopted_editable_ && adopted_node_id_ > 0 && focused_frame &&
-+      focused_frame->IsActive() &&
++  // A renderer-only ID stays valid while its owning document still backs
++  // the focused frame, active widget, and editable node.
++  auto* adopted_frame = adopted_document_.AsRenderFrameHostIfValid();
++  return adopted_editable_ && adopted_node_id_ > 0 && adopted_frame &&
++      adopted_frame == focused_frame && focused_frame->IsActive() &&
 +      widget == focused_frame->GetRenderWidgetHost() &&
 +      state->node_id == adopted_node_id_;
  }
  bool CefExternalTextInput::MatchesFocus(uint64_t token) const {
    return token && token == focus_token_ && HasNativeTarget();
-@@ -62,26 +86,50 @@ void CefExternalTextInput::OnWebContentsLostFocus(content::RenderWidgetHost*) {
+@@ -62,26 +88,56 @@ void CefExternalTextInput::OnWebContentsLostFocus(content::RenderWidgetHost*) {
  }
  void CefExternalTextInput::OnFocusChangedInPage(
      const content::FocusedNodeDetails& details) {
@@ -91,9 +93,12 @@ index 7f41da9..ceab1ac 100644
  void CefExternalTextInput::OnFrameFocused(content::RenderFrameHost* frame) {
 -  if (focused_node_.document.AsRenderFrameHostIfValid() != frame) {
 -    focused_node_ = {};
-+  // A frame notification can invalidate ownership inferred from renderer state.
-+  if (focused_node_.document.AsRenderFrameHostIfValid() != frame ||
-+      adopted_editable_) {
++  // Preserve ownership on duplicate focus callbacks for the same document;
++  // clear ownership when focus moves to another frame or the document died.
++  auto* current = adopted_editable_
++                      ? adopted_document_.AsRenderFrameHostIfValid()
++                      : focused_node_.document.AsRenderFrameHostIfValid();
++  if (current != frame) {
 +    ResetFocusedTarget();
      ++focus_token_;
      Emit(true);
@@ -107,16 +112,19 @@ index 7f41da9..ceab1ac 100644
    Emit(true);
  }
  void CefExternalTextInput::RenderFrameDeleted(content::RenderFrameHost* frame) {
-+  // An adopted node has no validated document identity for frame teardown.
-   auto* target = focused_node_.document.AsRenderFrameHostIfValid();
--  if (!target || target == frame) {
+-  auto* target = focused_node_.document.AsRenderFrameHostIfValid();
++  // Preserve an active editor when an unrelated subframe is removed; clear
++  // ownership when the owning document is gone or matches the deleted frame.
++  auto* target = adopted_editable_
++                     ? adopted_document_.AsRenderFrameHostIfValid()
++                     : focused_node_.document.AsRenderFrameHostIfValid();
+   if (!target || target == frame) {
 -    focused_node_ = {};
-+  if (!target || target == frame || adopted_editable_) {
 +    ResetFocusedTarget();
      ++focus_token_;
      Emit(true);
    }
-@@ -146,12 +194,55 @@ void CefExternalTextInput::Emit(bool cancelled) {
+@@ -146,12 +202,60 @@ void CefExternalTextInput::Emit(bool cancelled) {
    if (callback) callback.Run(std::move(snapshot));
  }
  void CefExternalTextInput::OnUpdateTextInputStateCalled(
@@ -145,14 +153,19 @@ index 7f41da9..ceab1ac 100644
 +          active_matches_frame && updated_view &&
 +          updated_view == active->GetView();
 +      const int node_id = state->node_id;
++      const bool same_adopted =
++          adopted_editable_ && node_id == adopted_node_id_ &&
++          adopted_document_.AsRenderFrameHostIfValid() == frame;
 +      if (from_active_view && node_id > 0 && node_id != stale_node_id_ &&
-+          (!adopted_editable_ || node_id != adopted_node_id_)) {
++          !same_adopted) {
++        adopted_document_ = frame->GetWeakDocumentPtr();
 +        adopted_node_id_ = node_id;
 +        adopted_editable_ = true;
 +        ++focus_token_;
 +      } else if (adopted_editable_ &&
-+                 (!active_matches_frame || node_id != adopted_node_id_)) {
-+        // Retire the token once the active widget loses the frame or node match.
++                 (!active_matches_frame || !same_adopted)) {
++        // Retire the token once the active widget loses the document, frame,
++        // or node match.
 +        ResetAdoptedTarget();
 +        ++focus_token_;
 +      }
@@ -175,10 +188,18 @@ index 7f41da9..ceab1ac 100644
  void CefExternalTextInput::OnSelectionBoundsChanged(
      content::TextInputManager*, content::RenderWidgetHostViewBase* view) {
 diff --git a/cef/libcef/browser/views/external_text_input.h b/cef/libcef/browser/views/external_text_input.h
-index 456737f..9f902f0 100644
+index 456737f..cd36312 100644
 --- a/cef/libcef/browser/views/external_text_input.h
 +++ b/cef/libcef/browser/views/external_text_input.h
-@@ -63,6 +63,9 @@ class CefExternalTextInput final : public content::WebContentsObserver,
+@@ -9,6 +9,7 @@
+ #include "content/browser/renderer_host/text_input_manager.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/global_dom_node_id.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "ui/base/ime/text_input_type.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/range/range.h"
+@@ -63,6 +64,9 @@ class CefExternalTextInput final : public content::WebContentsObserver,
        content::RenderWidgetHostViewBase*) override;
   private:
    void Detach();
@@ -188,12 +209,13 @@ index 456737f..9f902f0 100644
    void Emit(bool cancelled);
    bool HasNativeTarget() const;
    bool IsActiveView(content::RenderWidgetHostViewBase*) const;
-@@ -72,6 +75,11 @@ class CefExternalTextInput final : public content::WebContentsObserver,
+@@ -72,6 +76,12 @@ class CefExternalTextInput final : public content::WebContentsObserver,
    uint64_t focus_token_ = 1;
    bool focused_ = false;
    content::GlobalDOMNodeId focused_node_;
-+  // The departing ID rejects late updates. The adopted ID validates focus
-+  // when a renderer update supplies the only available node ID.
++  // The departing ID rejects late updates. The adopted document and ID
++  // bind renderer-only ownership to the frame document that produced it.
++  content::WeakDocumentPtr adopted_document_;
 +  int stale_node_id_ = 0;
 +  int adopted_node_id_ = 0;
 +  bool adopted_editable_ = false;
