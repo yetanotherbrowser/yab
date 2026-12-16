@@ -217,11 +217,81 @@ enum SharedPins {
 
     /// The first space's row with the shared pins folded in (`folded`), or
     /// any other space's file as it is: what sync reads and compares.
-    nonisolated static func syncRow(_ space: UUID) -> Session.Shape {
+    /// Folded only while sharing is on (`pinsShown`, `on`). The first
+    /// space is the canonical wire owner even when its local cookie
+    /// profile is isolated and its own row does not show shared pins.
+    /// When sharing is off, residual pins first return to their heir.
+    nonisolated static func syncRow(_ space: UUID, pinsShown: Bool) -> Session.Shape {
         let row = Session.read(space: space)
-        guard space == Space.firstID else { return row }
+        guard space == Space.firstID, pinsShown else { return row }
         let pins = Session.read(space: Space.pinsID)
         return folded(pins.tabs, into: row, pinPairs: pins.pairs)
+    }
+
+    /// Shared pins left in their file while they aren't shared (Pins turned
+    /// off by sync with no window open to turn them) become pins of `home`,
+    /// at its head, as turning them off gives them (`heir`). Only where no
+    /// window holds `home`'s row: at launch, before the row is read, or with
+    /// no window open. Otherwise they lay hidden while sync still sent them,
+    /// and with that stopped (`syncRow`) would be gone from every device.
+    @discardableResult
+    nonisolated static func handBack(to home: UUID) -> Bool {
+        let pins = Session.read(space: Space.pinsID)
+        guard !pins.tabs.isEmpty else { return false }
+        let row = recovered(pins, into: Session.read(space: home))
+        Session.write(now: true, space: home, clearing: Space.pinsID, row)
+        return true
+    }
+
+    /// An old sync delivery, or a quit between copying and clearing, can
+    /// leave the same tab in both files. Its identity is one pin, not two;
+    /// the destination keeps its latest metadata. Different tab identities
+    /// at the same address stay separate. Pairs and selection follow IDs.
+    nonisolated static func recovered(_ pins: Session.Shape, into row: Session.Shape) -> Session.Shape {
+        let joined = folded(pins.tabs, into: row, pinPairs: pins.pairs)
+        let destination = Dictionary(row.tabs.compactMap { tab in tab.id.map { ($0, tab) } }, uniquingKeysWith: { first, _ in first })
+        var tabs: [Session.Entry] = [], indices: [Int: Int] = [:], identities: [String: Int] = [:]
+        for (old, tab) in joined.tabs.enumerated() {
+            if let id = tab.id, let kept = identities[id] { indices[old] = kept; continue }
+            indices[old] = tabs.count
+            if let id = tab.id { identities[id] = tabs.count }
+            // A nil destination pin can be a deliberate newer Unpin.
+            // Session rows keep no field stamps to disprove that choice.
+            tabs.append(tab.id.flatMap { destination[$0] } ?? tab)
+        }
+        // An existing destination pair wins if the stale source paired
+        // one of its tabs differently. A tab can be in only one pair.
+        let pairs = (row.pairs ?? []).filter {
+            row.tabs.indices.contains($0.first) && row.tabs.indices.contains($0.second)
+        }.compactMap {
+            $0.moved { $0 + pins.tabs.count }
+        } + (pins.pairs ?? []).filter {
+            pins.tabs.indices.contains($0.first) && pins.tabs.indices.contains($0.second)
+        }
+        var paired = Set<Int>()
+        let kept = pairs.compactMap { pair -> Session.Pair? in
+            guard let a = indices[pair.first], let b = indices[pair.second], a != b,
+                  !paired.contains(a), !paired.contains(b) else { return nil }
+            // A split's panes past its first two come along, but none another
+            // pair has already taken.
+            guard let moved = pair.moved({ at in indices[at].flatMap { paired.contains($0) ? nil : $0 } }) else { return nil }
+            paired.formUnion([moved.first, moved.second] + (moved.more ?? []))
+            return moved
+        }
+        return Session.Shape(tabs: tabs, front: joined.front.flatMap { indices[$0] }, pairs: kept.isEmpty ? nil : kept)
+    }
+
+    /// Whether sync sends shared pins under their canonical first-space
+    /// owner: while sharing is on, independently of that row's profile.
+    /// With no window open and sharing off, residual pins return to the
+    /// same home as Pins Off (`heir`), without changing its sign-ins.
+    static var sentAsFirst: Bool {
+        if on { return true }
+        if BrowserWindows.shared.normalBrowsers.isEmpty {
+            let spaces = Spaces.read()
+            if let home = spaces.first(where: \.isFirst)?.id ?? spaces.first?.id { handBack(to: home) }
+        }
+        return false
     }
 
     /// What every window's pins have to agree on: which pin, its letter,
@@ -313,11 +383,13 @@ enum SharedPins {
 }
 
 extension Browser {
-    /// Whether a space shows the shared pins: one that signs in where the
-    /// first one does, while they are shared. Never Mail's.
+    /// Whether a space shows the shared pins: one using the canonical
+    /// shared profile, while pins are shared. The synced own-sign-in flag
+    /// alone does not identify the actual store, especially for Personal
+    /// or a linked space. Never Mail's.
     func showsShared(_ id: UUID) -> Bool {
         guard pinsShared, !blank, id != Space.mailID, id != Space.pinsID else { return false }
-        return spaces.first { $0.id == id }.map { !$0.ownSignIns } ?? false
+        return spaces.first { $0.id == id }.map { $0.profileID == Space.firstID } ?? false
     }
 
     /// The shared pins in their order, wherever they are: the head of the
@@ -387,7 +459,7 @@ extension Browser {
     /// A shared pin made here, asleep, for one another window or sync has.
     func madePin(_ entry: Session.Entry, key: UUID) -> Tab? {
         guard let url = URL(string: entry.url) else { return nil }
-        let tab = Tab(id: Tab.returning(entry.id), configuration: Web.configuration(store: Spaces.store(for: Space.pinsID)), engine: entry.engineKind)
+        let tab = Tab(id: Tab.returning(entry.id), configuration: Web.configuration(store: Spaces.store(for: Space.pinsID)), engine: entry.restoredEngine)
         prepare(tab)
         tab.restore(url: url, title: entry.title)
         tab.pin = entry.pin ?? Tab.monogram(for: url)
@@ -503,7 +575,7 @@ extension Browser {
     /// in the spaces' order: live where the row is open, its file's where
     /// it isn't.
     func pinsToShare() -> [[SharedPins.Candidate]] {
-        spaces.filter { !$0.ownSignIns }.map { space in
+        spaces.filter { $0.profileID == Space.firstID }.map { space in
             if let row = space.id == spaceID ? tabs : parked[space.id]?.tabs {
                 return row.filter { $0.pin != nil && Browser.sharable($0) }.compactMap { tab in
                     sessionEntry(tab, id: tab.everywhere ?? tab.id).map { SharedPins.Candidate(entry: $0, busy: travels(tab)) }
@@ -526,7 +598,7 @@ extension Browser {
     func sharePins(_ list: [Session.Entry]) {
         settleNow()
         var pool: [Tab] = []
-        for space in spaces where !space.ownSignIns {
+        for space in spaces where space.profileID == Space.firstID {
             if space.id == spaceID {
                 pool += tabs.filter { $0.pin != nil && Browser.sharable($0) }
             } else if var row = parked[space.id] {

@@ -102,11 +102,21 @@ final class AgentRules: ObservableObject {
 
     // MARK: - money
 
-    /// An amount as a page writes it, "$42.10", read as dollars; nil for
-    /// another currency or none.
+    /// An amount as a page writes it, "$42.10" or "US$42.10", read as
+    /// dollars; nil for another currency or none. The page script keeps the
+    /// letters before the sign, so A$, C$, R$ (reais), HK$ and the other
+    /// dollars and pesos aren't taken for US dollars, and the number is read
+    /// the way it is written, "$1,234.56" or "$1.234,56" (Calc.digits).
     nonisolated static func dollars(_ amount: String) -> Double? {
-        guard amount.contains("$"), !amount.contains("A$"), !amount.contains("C$") else { return nil }
-        let digits = amount.filter { $0.isNumber || $0 == "." }
+        let text = amount.filter { !$0.isWhitespace }
+        guard let sign = text.firstIndex(of: "$"), ["", "US"].contains(text[..<sign].uppercased()) else { return nil }
+        let written = String(text[text.index(after: sign)...])
+        // With one dot, 1–3 leading digits and exactly three trailing digits,
+        // "$1.234" can mean 1.234 or 1,234. Money must ask rather than choose
+        // the smaller reading. Mixed separators and other decimal lengths
+        // keep Calc's existing interpretation; the calculator is unchanged.
+        guard written.range(of: #"^[0-9]{1,3}\.[0-9]{3}$"#, options: .regularExpression) == nil,
+              let digits = Calc.digits(written) else { return nil }
         return Double(digits)
     }
 

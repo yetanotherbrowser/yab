@@ -352,8 +352,9 @@ extension Browser {
     }
 
     /// Kept: the page, as a picture, grows from the panel to the stage, and
-    /// arrives there as a tab beside the one it was opened from.
-    func keepPeek() {
+    /// arrives there as a tab beside the one it was opened from. `then`:
+    /// once a peek outside the row is in it (`cross`).
+    func keepPeek(then: (() -> Void)? = nil) {
         guard let page = peeking else { return }
         // One of the row's own: in front, from the panel, where it is already.
         if isLive(page) {
@@ -379,7 +380,7 @@ extension Browser {
             routePageLink(url, from: source, foreground: true)
             return
         }
-        // Down from the press on, as Chromium's tab strip takes a WebContents
+        // Down from the press on, as a Chromium browser's tab strip takes a WebContents
         // the moment it is moved: the picture's flight only shows it. A peek
         // still up while that picture was coming took a second press, an
         // Escape or a new peek for its own, and the flight's end then put a
@@ -387,10 +388,15 @@ extension Browser {
         peekSource?.peek = nil
         peeking = nil
         peekFrom = nil
-        guard let view = peekView else { return takeIn(page) }
+        guard let view = peekView else {
+            takeIn(page)
+            then?()
+            return
+        }
         view.keep(page) { [weak self] in
             page.page.autoresizingMask = []
             self?.takeIn(page)
+            then?()
         }
     }
 }
@@ -1719,7 +1725,8 @@ struct PeekOrigin {
         if (a) return address(a) ? { el: a, url: address(a) } : null;
         return written(x, y);
       };
-      // ⇧-click on a link ends a selection there (feedback #204): WebKit itself drops the selection on a press on a link, and
+      // ⇧-click on a link ends a selection there, as in a Chromium browser (feedback
+      // #204): WebKit itself drops the selection on a press on a link, and
       // the click would peek. A selection already made, or a caret a click
       // put in the last minute, is where it starts; the click is the
       // selection's, so the link isn't followed and nothing peeks.
