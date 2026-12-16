@@ -30,7 +30,7 @@ enum MenuCommands {
         .pasteAndGo, .muteSite, .unmuteSite, .translatePage, .showOriginalPage, .fillForm,
         .copyPageMarkdown, .savePageMarkdown, .captureFullPage, .keepPeek, .splitPeek,
         .showChat, .hideChat, .takeOverAgent, .stopAgent, .muteCall, .unmuteCall, .joinMeeting,
-        .inspectElement, .measurePage, .hideRulers,
+        .inspectElement, .measurePage, .hideRulers, .splitSideBySide, .splitStacked,
         .lightTheme, .darkTheme, .systemTheme, .shortcuts, .addExtension, .importExtensions,
         .newChatProject, .openChatProject, .moveChatToProject,
     ]

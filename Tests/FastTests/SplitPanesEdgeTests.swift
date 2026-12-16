@@ -190,4 +190,38 @@ struct SplitPanesEdgeTests {
         host.layoutSubtreeIfNeeded()
         #expect(asked > shorter, "narrower")
     }
+
+    // A kept tab let go in place of a pane after the first of three keeps
+    // its place, and the split goes there with it, as two halves do: the
+    // folders' pass that lines a split's panes up with its first leaves it.
+    @Test func aKeptTabInPlaceOfAPaneKeepsItsPlace() async throws {
+        let (browser, id, tabs) = window(4)
+        let folders = Folders(emptiesFile: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json"))
+        folders.browser = browser
+        defer { folders.browser = nil; forget(id) }
+        try await show(browser, Pair(first: tabs[0].id, second: tabs[1].id, more: [tabs[2].id], arrangement: .grid), front: tabs[0])
+        let kept = tabs[3]
+        browser.keepTabs([kept])
+        #expect(kept.kept)
+        browser.replace(tabs[1].id, in: try #require(browser.pair(of: tabs[0].id)), with: kept)
+        folders.refresh()
+        let split = try #require(browser.pair(of: kept.id))
+        #expect(split.ids == [tabs[0].id, kept.id, tabs[2].id])
+        #expect(kept.kept, "the kept tab let go in a split stays kept")
+        let panes = split.ids.compactMap { browser.tab(id: $0) }
+        #expect(panes.count == 3 && panes.allSatisfy { $0.kept })
+    }
+
+    // Side by side and Stacked are in the field with More Commands off:
+    // they have no key and no menu bar item to be found by otherwise.
+    @Test func arrangeIsInTheFieldWithoutMoreCommands() async throws {
+        let (browser, id, tabs) = window(2)
+        let was = browser.prefs.menuCommands
+        defer { browser.prefs.menuCommands = was; forget(id) }
+        try await show(browser, Pair(first: tabs[0].id, second: tabs[1].id), front: tabs[0])
+        browser.prefs.menuCommands = false
+        #expect(Command.splitStacked.available(in: browser))
+        #expect(Command.splitStacked.matchesExactly("Split View Stacked", in: browser))
+        #expect(!Command.splitSideBySide.available(in: browser), "already side by side")
+    }
 }

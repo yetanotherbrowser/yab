@@ -1219,11 +1219,15 @@ extension Browser {
         still.disablesAnimations = true
         withTransaction(still) {
             if floating == tab.id { land(home: true) }
-            // One place for the pair, the kept or filed one's (pairRow).
-            if let mate = tabs.first(where: { $0.id == partner }) {
-                let (anchor, moving) = (tab.kept || tab.nest != nil) && !(mate.kept || mate.nest != nil) ? (tab, mate) : (mate, tab)
-                moving.nest = anchor.nest
-                moving.kept = anchor.kept
+            // One place for the pair, the kept or filed one's (pairRow): every
+            // pane that stays, or the split goes where the incoming tab is.
+            let staying = pair.ids.filter { $0 != id }.compactMap { mate in tabs.first { $0.id == mate } }
+            if let lead = staying.first {
+                let anchor = (tab.kept || tab.nest != nil) && !(lead.kept || lead.nest != nil) ? tab : lead
+                for moving in staying + [tab] where moving !== anchor {
+                    moving.nest = anchor.nest
+                    moving.kept = anchor.kept
+                }
             }
             var row = tabs.filter { $0.id != tab.id && $0.id != id }
             guard let at = row.firstIndex(where: { $0.id == partner }) else { return }
