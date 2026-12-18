@@ -210,4 +210,39 @@ struct ProfileDeletionTests {
             #expect(!Spaces.read().contains { $0.isFirst })
         }
     }
+
+    @Test(.timeLimit(.minutes(1))) func deletingProfileRemovesItsHistoryAndDiaryFiles() async throws {
+        try #require(Store.testing)
+        let profile = Space(id: UUID(), name: "Disposable", icon: "🧪", ownSignIns: true)
+        let erasing = Store.settings.object(forKey: "spaces.erasing")
+        defer {
+            Store.settings.set(erasing, forKey: "spaces.erasing")
+            History.erase(profile.id)
+            Diary.erase(profile.id)
+        }
+        let url = URL(string: "https://disposable-profile.test/page")!
+        let history = History.profile(profile.id)
+        history.record(url, title: "Disposable Visit", space: profile.id)
+        await history.flush()
+        let diary = Diary.profile(profile.id)
+        diary.visit(url, title: "Disposable Visit", tab: UUID(), space: profile.id, quiet: true)
+        await withCheckedContinuation { done in
+            diary.list(before: nil) { _ in done.resume() }
+        }
+        let historyFile = Store.file("history-\(profile.id.uuidString).json")
+        let diaryFile = Store.file("diary-\(profile.id.uuidString).sqlite")
+        #expect(FileManager.default.fileExists(atPath: historyFile.path))
+        #expect(FileManager.default.fileExists(atPath: diaryFile.path))
+
+        Spaces.erase(profile.id)
+        #expect(!FileManager.default.fileExists(atPath: historyFile.path))
+        #expect(!FileManager.default.fileExists(atPath: diaryFile.path))
+        #expect(!FileManager.default.fileExists(atPath: diaryFile.path + "-wal"))
+        #expect(!FileManager.default.fileExists(atPath: diaryFile.path + "-shm"))
+
+        // A retained erased History instance must not recreate the deleted file on later writes.
+        history.record(url, title: "After Erase", space: profile.id)
+        await history.flush()
+        #expect(!FileManager.default.fileExists(atPath: historyFile.path))
+    }
 }

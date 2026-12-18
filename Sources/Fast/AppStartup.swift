@@ -87,10 +87,14 @@ enum AppStartup {
         // Once ever, the first launch with a diary; the whole history is
         // read for it only then.
         Startup.later("diary") { [weak browser] in
-            guard let browser else { return }
-            Diary.shared.seed { browser.history.everything() }
-            // Days from before threads, grouped once, on the diary's queue.
-            Diary.shared.backfillThreads()
+            guard browser != nil else { return }
+            var byProfile: [UUID: Set<String>] = [:]
+            for space in Spaces.read() where space.profileID != Space.firstID {
+                byProfile[space.profileID, default: []].insert(space.id.uuidString)
+            }
+            Diary.shared.splitOtherProfiles(spacesByProfile: byProfile)
+            // Days from before threads, grouped once after seeding, on the diary's queue.
+            Diary.shared.seed({ History.shared.everything() }) { Diary.shared.backfillThreads() }
             // What only grew on disk (#685): the history's pictures past
             // their limit, the caches of sites no longer visited.
             Diary.shared.trimShots()

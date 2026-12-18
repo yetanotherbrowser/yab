@@ -50,16 +50,18 @@ extension Browser {
     /// offers the Undo and its ⌘Z takes it back.
     func forgetThread(_ id: Int64, inSettings: Bool = false, then done: (() -> Void)? = nil) {
         Task { @MainActor in
-            let thread = await Diary.shared.thread(id)
-            let (taken, urls) = await Diary.shared.take(thread: id)
+            let activeDiary = inSettings ? Diary.shared : diary
+            let activeHistory = inSettings ? History.shared : history
+            let thread = await activeDiary.thread(id)
+            let (taken, urls) = await activeDiary.take(thread: id)
             let pretty = urls.compactMap(URL.init(string:)).map(History.key(for:))
-            let gone = history.take(pretty)
+            let gone = activeHistory.take(pretty)
             let words = thread.map { "Forgot \(DayThreads.pages($0.pages.count)) from \($0.when)" } ?? "Forgot the thread"
             NotificationCenter.default.post(name: Diary.threadsChanged, object: nil)
             done?()
-            let back = { [weak self] in
-                self?.history.putBack(gone)
-                Diary.shared.giveBack(taken) {
+            let back = {
+                activeHistory.putBack(gone)
+                activeDiary.giveBack(taken) {
                     NotificationCenter.default.post(name: Diary.threadsChanged, object: nil)
                 }
             }
@@ -76,17 +78,21 @@ extension Browser {
     func renameThread(_ id: Int64, was name: String, place: Question.Place = .page) {
         let field = Question.Field(name, prompt: "Name")
         let question = Question(title: "Rename this thread", glyph: "pencil", yes: "Rename", place: place, field: field)
+        let activeDiary = place == .settings ? Diary.shared : diary
         Task { @MainActor in
             guard await Questions.shared.ask(question), !field.trimmed.isEmpty, field.trimmed != name else { return }
-            Diary.shared.rename(thread: id, to: field.trimmed)
+            activeDiary.rename(thread: id, to: field.trimmed)
         }
     }
 
     /// Open in History: History's By Thread, on this thread.
     func showThreadInHistory(_ id: Int64) {
+        if diary !== Diary.shared, let sharedSpace = spaces.first(where: { $0.profileID == Space.firstID }) {
+            switchSpace(to: sharedSpace.id)
+        }
         openPlace(.history)
         query.placeFilter = FieldPlace.byThread
-        query.stock.threadChosen = id
+        if diary === Diary.shared { query.stock.threadChosen = id }
         askHistory()
     }
 }

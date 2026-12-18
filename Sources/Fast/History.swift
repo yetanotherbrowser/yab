@@ -178,6 +178,19 @@ final class History: ObservableObject {
         return made
     }
 
+    /// Remove a deleted profile's history file and cached instance.
+    static func erase(_ id: UUID) {
+        guard id != Space.firstID else { return }
+        let file = Store.file("history-" + id.uuidString + ".json")
+        if let kept = profiles.removeValue(forKey: file.path) {
+            kept.erased = true
+            kept.pendingSave?.cancel()
+            kept.pendingSave = nil
+        }
+        History.writes.sync {}
+        try? FileManager.default.removeItem(at: file)
+    }
+
     static var current: History { BrowserWindows.shared.activeBrowser?.history ?? shared }
     static let anyIndexReady = PassthroughSubject<History, Never>()
     private static let writes = DispatchQueue(label: "yab.history", qos: .utility)
@@ -606,6 +619,7 @@ final class History: ObservableObject {
     /// take its place rather than let it land later over newer rows.
     private var pendingSave: DispatchWorkItem?
     private let storage: URL?
+    private var erased = false
 
     convenience init() { self.init(file: History.file) }
 
@@ -1674,7 +1688,7 @@ final class History: ObservableObject {
     /// Coalesced writes keep every imported visit. Encoding and disk work
     /// run on one background queue, so a later deletion always wins.
     private func save() {
-        guard storage != nil, pendingSave == nil else { return }
+        guard !erased, storage != nil, pendingSave == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             pendingSave = nil
@@ -1685,7 +1699,7 @@ final class History: ObservableObject {
     }
 
     private func persist(then done: @escaping () -> Void = {}) {
-        guard let storage else { done(); return }
+        guard !erased, let storage else { done(); return }
         let snapshot = visits
         let disk = disk ?? HistoryDisk(base: storage)
         self.disk = disk
