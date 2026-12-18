@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Two fingers or a wheel over a field of many lines that holds more words
 /// than it shows (the chat's composer, a task's line, Mail's asks: SwiftUI's
@@ -19,12 +20,28 @@ enum FieldWheel {
     private static var monitor: Any?
     /// The field's clip view a gesture began over.
     private static weak var held: NSClipView?
+    /// A page a trackpad gesture began over while the command field was up.
+    private static weak var heldPage: NSView?
+    private final class Region {
+        weak var window: NSWindow?
+        var bounds: NSRect
+        init(window: NSWindow, bounds: NSRect) { self.window = window; self.bounds = bounds }
+    }
+    private static var regions: [ObjectIdentifier: Region] = [:]
 
     static func start() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             MainActor.assumeIsolated { route(event) }
         }
+    }
+
+    static func region(_ browser: Browser, in window: NSWindow, bounds: NSRect) {
+        regions[ObjectIdentifier(browser)] = Region(window: window, bounds: bounds)
+    }
+
+    static func clearRegion(_ browser: Browser) {
+        regions.removeValue(forKey: ObjectIdentifier(browser))
     }
 
     /// The field being typed in in `window`: its editor, the clip view the
@@ -62,29 +79,71 @@ enum FieldWheel {
         let gesture = event.phase != [] || event.momentumPhase != []
         if gesture, event.phase != .began, event.phase != .mayBegin {
             // A gesture's moves and glide: only one that began over a field.
-            guard let clip = held else { return event }
-            guard clip.window === event.window, let editor = clip.documentView as? NSTextView else {
-                held = nil
-                return event
+            if let clip = held, clip.window === event.window, let editor = clip.documentView as? NSTextView {
+                move(editor, clip, event)
+                if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled { held = nil }
+                return nil
             }
-            move(editor, clip, event)
-            if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled { held = nil }
-            return nil
+            if held != nil {
+                held = nil
+            }
+            return routePage(event)
         }
         // A gesture's start or a wheel's line: over a field with more words
         // than it shows?
         held = nil
-        guard let (editor, clip, field) = editing(event.window),
-              field.bounds.contains(field.convert(event.locationInWindow, from: nil))
-        else { return event }
-        fit(editor)
-        guard room(editor, clip) > 0.5 else { return event }
-        if gesture {
-            held = clip
-            move(editor, clip, event)
+        if let (editor, clip, field) = editing(event.window),
+           field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
+            fit(editor)
+            if room(editor, clip) > 0.5 {
+                if gesture {
+                    held = clip
+                    move(editor, clip, event)
+                    return nil
+                }
+                if move(editor, clip, event) { return nil }
+            }
+        }
+        return routePage(event)
+    }
+
+    /// While the command field is open, wheels outside its card belong to
+    /// the active page. A trackpad gesture stays with the page it began on,
+    /// even if the pointer passes over the field while the page scrolls.
+    private static func routePage(_ event: NSEvent) -> NSEvent? {
+        let gesture = event.phase != [] || event.momentumPhase != []
+        let startsGesture = event.phase == .began || event.phase == .mayBegin
+        if startsGesture { heldPage = nil }
+        if gesture, !startsGesture, let page = heldPage {
+            guard page.window === event.window else {
+                heldPage = nil
+                return event
+            }
+            page.scrollWheel(with: event)
+            if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled { heldPage = nil }
             return nil
         }
-        return move(editor, clip, event) ? nil : event
+        if !gesture { heldPage = nil }
+        guard let window = event.window,
+              let browser = BrowserWindows.shared.browser(for: window),
+              browser.fieldShowing, browser.fieldGuest == nil else { return event }
+        // The sidebar has its own scroll view. Preserve its normal hit-test
+        // path before routing an outside-card scroll to the webpage.
+        if let pages = ColumnPages.of(browser), pages.window === window,
+           let parent = pages.superview,
+           pages.bounds.contains(pages.convert(event.locationInWindow, from: nil)),
+           pages.hitTest(parent.convert(event.locationInWindow, from: nil)) != nil {
+            return event
+        }
+        guard let region = regions[ObjectIdentifier(browser)], region.window === window,
+              !region.bounds.contains(event.locationInWindow) else { return event }
+        if gesture, !startsGesture { return event }
+        guard let tab = browser.active ?? browser.underTab,
+              let page = tab.builtPage as? NSView, page.window === window else { return event }
+        if gesture { heldPage = page }
+        page.scrollWheel(with: event)
+        if event.momentumPhase == .ended || event.momentumPhase == .cancelled || event.phase == .cancelled { heldPage = nil }
+        return nil
     }
 
     /// Moves the words by the event's distance; false if they were at that end.
@@ -104,5 +163,54 @@ enum FieldWheel {
         guard abs(y - origin.y) > 0.01 else { return false }
         clip.scroll(to: NSPoint(x: origin.x, y: y))
         return true
+    }
+}
+
+/// The command card's real window-space bounds, so page scrolls can be
+/// forwarded only when the pointer is outside the field and its results.
+@MainActor
+struct FieldScrollRegion: NSViewRepresentable {
+    let browser: Browser
+
+    func makeNSView(context: Context) -> FieldScrollRegionView {
+        FieldScrollRegionView(browser: browser)
+    }
+
+    func updateNSView(_ view: FieldScrollRegionView, context: Context) {
+        view.browser = browser
+        view.report()
+    }
+
+    static func dismantleNSView(_ view: FieldScrollRegionView, coordinator: ()) {
+        if let browser = view.browser { FieldWheel.clearRegion(browser) }
+    }
+}
+
+@MainActor
+final class FieldScrollRegionView: NSView {
+    weak var browser: Browser?
+
+    init(browser: Browser) {
+        self.browser = browser
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        report()
+    }
+
+    override func layout() {
+        super.layout()
+        report()
+    }
+
+    func report() {
+        guard let browser, let window else { return }
+        FieldWheel.region(browser, in: window, bounds: convert(bounds, to: nil))
     }
 }
