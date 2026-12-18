@@ -1548,6 +1548,9 @@ final class Brim {
         // the page put the column away and the popup with it, though only a
         // click outside closes it.
         if #available(macOS 15.4, *), ExtensionPopup.shared.isShown { return "extension" }
+        // ⌘E's list on its way to hang from it, the column brought out for
+        // it (ExtensionPanel.lend): up, its own window holds it, below.
+        if #available(macOS 15.4, *), ExtensionPanel.shared.lending(browser) { return "panel" }
         if ChromiumPopupHost.shared.isShown { return "extension" }
         let hanging = window?.childWindows?.first { child in
             child.isVisible && (child is Tray || child is HoardStack || String(describing: type(of: child)).contains("Popover"))
@@ -1587,6 +1590,16 @@ final class Brim {
     private func bringOut() {
         guard let browser else { return }
         Self.bring(browser, out: true)
+    }
+
+    /// The column put away brought out for something to hang from it, ⌘E's
+    /// panel from the sliders on its plate (ExtensionPanel). Taken as
+    /// visited, so it goes back as the pointer's card goes: once nothing
+    /// hangs from it and the pointer is not over it. Not visited, it stayed
+    /// out after the panel closed, until a hand came over it and left.
+    static func lend(_ browser: Browser, in window: NSWindow) {
+        kept[ObjectIdentifier(window)]?.visited = true
+        bring(browser, out: true)
     }
 
     /// The card brought out, or let go back past the edge, as the pointer
