@@ -137,6 +137,9 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     private var inputSubmission: Task<Void, Never>?
     private var inputReplies: [UUID: Task<Void, Never>] = [:]
     @MainActor private final class InputReply { var task: Task<Void, Never>? }
+    // A supplied endpoint can exercise the page's actual queue without CEF.
+    typealias TabRequest = @MainActor (String, [String: JSONValue]) async throws -> JSONValue
+    private let tabRequestOverride: TabRequest?
     private let remoteParent = CALayer()
     private var remoteLayer: CALayer?
     private var extensionPageOffset: CGPoint = .zero
@@ -223,19 +226,28 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         didSet { syncNativeInputContext() }
     }
     private lazy var nativeInputContext = NSTextInputContext(client: self)
-    private var nativeInputContextActive = false
+    private(set) var nativeInputContextActive = false
     var nativeTextChecking: NSTextCheckingController?
     var nativeTextCheckingSnapshot: ChromiumTextCheckingSnapshot?
     override var inputContext: NSTextInputContext? {
         nativeInputEligible ? nativeInputContext : nil
     }
+    // A key can reclaim AppKit's context before the next focus notification.
+    func activateNativeInputContext(_ context: NSTextInputContext) {
+        context.activate()
+        nativeInputContextActive = true
+    }
     /// Keep the context we activated: the getter intentionally becomes nil on blur.
-    func syncNativeInputContext(resigning: Bool = false) {
+    func syncNativeInputContext(resigning: Bool = false,
+                                current: () -> NSTextInputContext? = { NSTextInputContext.current },
+                                activate: (NSTextInputContext) -> Void = { $0.activate() }) {
         let active = !resigning && nativeInputEligible
         syncNativeTextChecking(active: active)
         if active {
-            nativeInputContext.invalidateCharacterCoordinates()
-            if !nativeInputContextActive { nativeInputContext.activate() }
+            let context = nativeInputContext
+            context.invalidateCharacterCoordinates()
+            // AppKit can give another client the current context while this view remains eligible.
+            if !nativeInputContextActive || current() !== context { activate(context) }
         } else if nativeInputContextActive {
             nativeInputContext.invalidateCharacterCoordinates()
             nativeInputContext.deactivate()
@@ -249,7 +261,18 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             if contentType != oldValue { inputContext?.invalidateCharacterCoordinates() }
         }
     }
-    var remoteFocused: Bool?
+    // A visibility reply can clear applied focus while a later focus change waits on the queue.
+    private var appliedRemoteFocus: Bool?
+    private var pendingRemoteFocus: (id: UUID, focused: Bool)?
+    private var remoteFocusWrite: UUID?
+    var remoteFocused: Bool? {
+        get { pendingRemoteFocus?.focused ?? appliedRemoteFocus }
+        set {
+            pendingRemoteFocus = nil
+            remoteFocusWrite = nil
+            appliedRemoteFocus = newValue
+        }
+    }
     /// The page holds the pointer (ChromiumPointerLock).
     var pointerLocked = false
     var keyWatch: [NSObjectProtocol] = []
@@ -268,13 +291,16 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     var onExtensionTabCreated: (@MainActor (ExtensionTabRequest) -> Void)?
     private var desiredAudioMuted: Bool
 
-    init(tab: Tab, profile: String? = nil) {
+    // A supplied tab endpoint carries a remote ID so focus and geometry use their normal admission checks.
+    init(tab: Tab, profile: String? = nil, remote: (id: String, request: TabRequest)? = nil) {
         navigationTab = tab
         self.profile = profile ?? tab.chromiumProfile
         privateMode = tab.shy || !tab.pageStore.isPersistent
         extensionTab = tab
         desiredAudioMuted = tab.muted
+        tabRequestOverride = remote?.request
         super.init(frame: .zero)
+        remoteID = remote?.id
         // Ask for the second pressure stage before the first mouse-down,
         // as a WebKit link view does. A generic one-stage press cannot Peek.
         pressureConfiguration = NSPressureConfiguration(pressureBehavior: .primaryDeepClick)
@@ -321,6 +347,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { window is DocumentPiPPanel }
 
     func endpoint() async throws -> (YabCoreClient, String) {
+        // A supplied request endpoint has no helper for tasks that require a concrete client.
+        guard tabRequestOverride == nil else { throw YabCoreError.disconnected }
         guard let owner = navigationTab, owner.chromiumProfile == profile else { throw SiteEngineError.profileChanged }
         try ChromiumPrivateProfiles.authorize(profile, store: owner.pageStore, privateMode: privateMode)
         // Geometry, snapshots and script refreshes cannot replace a lost
@@ -375,7 +403,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             // (scripts.inc ScriptWithAgent): nothing here waits on a document.
             OpenTrace.mark("chromium.scripts")
             if desiredAudioMuted { _ = try await core.request("media.mute", params: ["tab": .string(id), "muted": .bool(true)]) }
-            try await self.sendGeometry(core, id, self.currentGeometry)
+            // The pending endpoint already owns its tab and can send the initial geometry directly.
+            try await self.sendGeometry({ try await core.request($0, params: $1) }, id, self.currentGeometry)
             placeProducer()
             OpenTrace.mark("chromium.geometry")
             guard !Task.isCancelled, !retired, operationEpoch == epoch,
@@ -449,7 +478,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     /// Serialize accepted user operations, especially down/text/up and resize.
     private func enqueue(navigation: Bool = false, request: String = "page.feature",
-                         _ operation: @escaping @MainActor (YabCoreClient, String) async throws -> Void) {
+                         _ operation: @escaping @MainActor (ChromiumPage) async throws -> Void) {
         let previous = tail
         // Non-streaming operations remain completion barriers, including resize,
         // navigation and keys. Later pointer/wheel input must wait for them.
@@ -458,11 +487,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         tail = Task { @MainActor [weak self] in
             await previous?.value
             guard let self, !self.retired, !Task.isCancelled, self.operationEpoch == epoch else { return }
-            do {
-                let (core, id) = try await self.endpoint()
-                guard !Task.isCancelled, self.operationEpoch == epoch, ChromiumProcess.shared.isCurrent(core) else { return }
-                try await operation(core, id)
-            }
+            do { try await operation(self) }
             catch {
                 if !self.retired, self.operationEpoch == epoch {
                     self.queuedOperationFailed(error, navigation: navigation, request: request)
@@ -470,10 +495,57 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             }
         }
     }
+    // Resolve the endpoint inside the queue so an operation stays bound to its helper lifetime.
+    private func withEndpoint<Result>(_ operation: @MainActor (YabCoreClient, String) async throws -> Result) async throws -> Result {
+        let epoch = operationEpoch
+        let (core, id) = try await endpoint()
+        guard !Task.isCancelled, operationEpoch == epoch, ChromiumProcess.shared.isCurrent(core) else { throw CancellationError() }
+        return try await operation(core, id)
+    }
+    private func enqueue(navigation: Bool = false, request: String = "page.feature",
+                         _ operation: @escaping @MainActor (YabCoreClient, String) async throws -> Void) {
+        enqueue(navigation: navigation, request: request) { page in try await page.withEndpoint(operation) }
+    }
+    private func withTabRequest<Result>(_ operation: @MainActor (TabRequest, String) async throws -> Result) async throws -> Result {
+        if let tabRequestOverride, let remoteID { return try await operation(tabRequestOverride, remoteID) }
+        return try await withEndpoint { core, id in
+            try await operation({ try await core.request($0, params: $1) }, id)
+        }
+    }
+    // Plain commands and focus share the completion barrier used by keyboard input.
+    private func tabRequest(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+        try await withTabRequest { request, id in
+            var fields = params; fields["tab"] = .string(id)
+            return try await request(method, fields)
+        }
+    }
     func command(_ method: String, _ params: [String: JSONValue] = [:]) {
-        enqueue(navigation: ["tab.reload", "tab.back", "tab.forward", "history.go", "tab.restore"].contains(method), request: method) { core, id in
-            var p = params; p["tab"] = .string(id)
-            _ = try await core.request(method, params: p)
+        enqueue(navigation: ["tab.reload", "tab.back", "tab.forward", "history.go", "tab.restore"].contains(method), request: method) { page in
+            _ = try await page.tabRequest(method, params)
+        }
+    }
+    func enqueueRemoteFocus(_ focused: Bool) {
+        let id = UUID()
+        pendingRemoteFocus = (id, focused)
+        enqueue(request: "tab.focus") { page in
+            // Earlier focus changes still reach Chromium in order with their input. Only the latest owns the pending value.
+            defer { if page.pendingRemoteFocus?.id == id { page.pendingRemoteFocus = nil } }
+            _ = try await page.sendRemoteFocus(focused) {
+                try await page.tabRequest("tab.focus", ["focused": .bool(focused)])
+            }
+        }
+    }
+    private func sendRemoteFocus(_ focused: Bool, _ send: @MainActor () async throws -> JSONValue) async throws -> JSONValue {
+        // The extension runner can focus outside the queue. Only the latest write owns the applied value.
+        let write = UUID()
+        remoteFocusWrite = write
+        do {
+            let reply = try await send()
+            if remoteFocusWrite == write { appliedRemoteFocus = reply["focused"] == .bool(focused) ? focused : nil }
+            return reply
+        } catch {
+            if remoteFocusWrite == write { appliedRemoteFocus = nil }
+            throw error
         }
     }
     private func enqueueStreamingInput(_ fields: [String: JSONValue]) {
@@ -1378,16 +1450,12 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         let anchor: JSONValue = .object(["x": .number(max(0, Double(bounds.width) - 40)), "y": .number(0),
                                          "width": .number(32), "height": .number(32)])
         do {
-            // A button press hands focus back from Yab's chrome to this exact
-            // native owner. The local cache records the desired focus, not an
-            // acknowledgement: its first request can fail while the producer
-            // is starting, or Chrome can clear focus when its widget hides.
-            // Reassert it and await acceptance for every action, including the
-            // first one, before asking Chrome's runner to dispatch the press.
-            let focus = try await core.request("tab.focus", params: ["tab": .string(id), "focused": .bool(true)])
+            // Chrome's runner requires accepted focus on the exact native owner before dispatching the press.
+            let focus = try await sendRemoteFocus(true) {
+                try await core.request("tab.focus", params: ["tab": .string(id), "focused": .bool(true)])
+            }
             guard focus["focused"] == .bool(true), !retired, operationEpoch == epoch,
                   remoteID == id, ChromiumProcess.shared.isCurrent(core) else { return false }
-            remoteFocused = true
             let reply = try await core.request("extension.action.open",
                                                params: ["tab": .string(id), "extension": .string(extensionID), "anchor": anchor])
             guard !retired, operationEpoch == epoch, remoteID == id,
@@ -1652,13 +1720,13 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             } catch { DebugLog.note("chromium.surface", ["error": error.localizedDescription]) }
         }
     }
-    private func sendGeometry(_ core: YabCoreClient, _ id: String, _ geometry: ChromiumResize.Geometry) async throws {
+    private func sendGeometry(_ request: TabRequest, _ id: String, _ geometry: ChromiumResize.Geometry) async throws {
         // A page only shown or hidden keeps its size: showing it is one trip.
         if geometry.size != sentGeometry?.size || geometry.scale != sentGeometry?.scale {
             let token = resizeState.request(geometry)
             if Store.testing { StageView.mark("fullscreen.resizeSend", ["tab": id, "serial": token,
                 "size": [Double(geometry.size.width), Double(geometry.size.height)]]) }
-            let result = try await core.request("tab.resize", params: ["tab": .string(id), "serial": .string(token),
+            let result = try await request("tab.resize", ["tab": .string(id), "serial": .string(token),
                 "width": .number(geometry.size.width), "height": .number(geometry.size.height), "scale": .number(geometry.scale)])
             if Store.testing { StageView.mark("fullscreen.resizeReply", ["tab": id, "serial": token]) }
             if result["resizeAck"] != .bool(true) {
@@ -1670,21 +1738,33 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
                 firstPaintMayHaveCome()
             }
         }
-        if visibilityUnknown || geometry.changesVisibility(from: sentGeometry) {
+        let visibilityChanged = visibilityUnknown || geometry.changesVisibility(from: sentGeometry)
+        let visible = geometry.visible && !geometry.covered
+        if visibilityChanged {
             OpenTrace.mark("chromium.visible.send")
             // `keep`: a covered page stays drawn and comes back at once, as a Chromium browser's
             // occluded page does. Only a page the stage took away gives up its layers.
+            // Chromium clears external focus on hide. A refused visibility change leaves the applied focus uncertain.
+            if !visible { remoteFocusWrite = UUID() }
+            let focusWrite = remoteFocusWrite
+            let epoch = operationEpoch
             do {
-                _ = try await core.request("tab.visible", params: ["tab": .string(id), "visible": .bool(geometry.visible && !geometry.covered),
-                                                                   "keep": .bool(geometry.visible)])
+                _ = try await request("tab.visible", ["tab": .string(id), "visible": .bool(visible), "keep": .bool(geometry.visible)])
+                guard !retired, remoteID == id, operationEpoch == epoch else { throw CancellationError() }
                 visibilityUnknown = false
+                if !visible, remoteFocusWrite == focusWrite { appliedRemoteFocus = false }
             } catch {
-                visibilityUnknown = true
+                if !retired, remoteID == id, operationEpoch == epoch {
+                    visibilityUnknown = true
+                    if remoteFocusWrite == focusWrite { appliedRemoteFocus = nil }
+                }
                 throw error
             }
             OpenTrace.mark("chromium.visible.done")
         }
         sentGeometry = geometry
+        // The helper can take focus again after a show. Check the current responder and visibility.
+        if visibilityChanged, visible { syncRemoteFocus() }
         if geometry.visible { let waiters = shownWaiters; shownWaiters = []; waiters.forEach { $0() } }
     }
     private func syncGeometry() {
@@ -1699,13 +1779,14 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         geometryTurn &+= 1
         let turn = geometryTurn
         let ran = GeometryRun()
-        enqueue { [weak self] core, id in
-            ran.started = true
-            guard let self else { return }
-            defer { self.geometryFinished(turn) }
-            // A throw ends the loop; with visibilityUnknown set, the next sync sends again.
-            while self.remoteID == id, let geometry = self.desiredGeometry, self.geometryNeedsSend(geometry) {
-                try await self.sendGeometry(core, id, geometry)
+        enqueue { page in
+            try await page.withTabRequest { request, id in
+                ran.started = true
+                defer { page.geometryFinished(turn) }
+                // A throw ends the loop; with visibilityUnknown set, the next sync sends again.
+                while page.remoteID == id, let geometry = page.desiredGeometry, page.geometryNeedsSend(geometry) {
+                    try await page.sendGeometry(request, id, geometry)
+                }
             }
         }
         // enqueue can return without running the operation (endpoint failed,
