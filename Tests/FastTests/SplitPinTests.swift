@@ -220,4 +220,53 @@ struct SplitPinTests {
         #expect(browser.pairs.isEmpty)
         #expect(browser.tabs.contains { $0 === left } && browser.tabs.contains { $0 === right })
     }
+
+    /// ⌥-clicking either half of an inactive pair takes that page out and
+    /// brings it in front of an unrelated page.
+    @Test(arguments: [false, true]) func optionClickingEitherHalfOfAnInactivePairSeparatesAndKeepsIt(_ chooseRight: Bool) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let left = browser.open(page, foreground: true)
+        let right = browser.open(docs, foreground: false)
+        browser.split(right, with: left)
+        browser.settleNow()
+        let unrelated = browser.open(URL(string: "https://example.test/unrelated")!, foreground: true)
+        browser.settleNow()
+        #expect(browser.active === unrelated)
+        #expect(browser.stagePair == nil)
+
+        browser.splitClick(chooseRight ? right : left)
+        try await settle(browser)
+
+        #expect(browser.pairs.isEmpty)
+        #expect(browser.active === (chooseRight ? right : left))
+        #expect(browser.tabs.contains { $0 === left } && browser.tabs.contains { $0 === right })
+    }
+
+    /// ⌥-clicking an on-screen half keeps leave's scheduled transition
+    /// cleanup intact while focusing the chosen page.
+    @Test(arguments: [false, true]) func optionClickingEitherHalfOfAnActivePairFinishesLeavingIt(_ chooseRight: Bool) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let left = browser.open(page, foreground: true)
+        let right = browser.open(docs, foreground: false)
+        browser.split(right, with: left)
+        browser.settleNow()
+
+        browser.splitClick(chooseRight ? right : left)
+        // Let leave's dispatched change and cleanup run on their own. Calling
+        // settleNow here would clear a stale wide/frozen state and hide a
+        // missing cleanup. Its scheduled checks finish within two seconds.
+        for _ in 0..<80 {
+            if browser.pairs.isEmpty, browser.stagePair == nil, browser.wide == nil,
+               !browser.splitting, !browser.splitBook.frozen { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        #expect(browser.pairs.isEmpty)
+        #expect(browser.active === (chooseRight ? right : left))
+        #expect(browser.stagePair == nil)
+        #expect(browser.wide == nil)
+        #expect(!browser.splitting && !browser.splitBook.frozen)
+    }
 }

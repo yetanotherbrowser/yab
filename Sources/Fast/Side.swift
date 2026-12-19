@@ -3603,6 +3603,7 @@ private struct PairChip: View {
         .contentShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
         .onTapGesture {
             browser.glance.drop()
+            guard !browser.pick(tab) else { return }
             browser.select(tab)
         }
         // Each half remains individually selectable and closable through
