@@ -63,6 +63,14 @@ static void HandActivationBackSoon(const char* why) {
 }
 - (void)sendEvent:(NSEvent*)event { CefScopedSendingEvent scope; [super sendEvent:event]; }
 - (void)terminate:(id)sender { yc::Shutdown(); }
+// A web field belongs to this process, so window managers such as Magnet
+// ask us for AXFocusedWindow. Keep real helper panels local, but never
+// give a window manager the concealed window that draws a page.
+- (id)accessibilityFocusedWindow {
+  NSWindow* key = self.keyWindow;
+  if (key && !Concealed(key)) return [super accessibilityFocusedWindow];
+  return yc::AccessibilityFocusedWindow();
+}
 // Assistive apps' focus queries arrive here from Yab's page view.
 - (id)accessibilityFocusedUIElement { return yc::AccessibilityFocusedElement() ?: [super accessibilityFocusedUIElement]; }
 @end

@@ -1476,6 +1476,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if remoteAccessibility.element != nil { remoteAccessibility.request(self) }
         if window != nil { recoverPage(); ChromiumDRMCookies.session(of: tab)?.pageChanged() }
         if window == nil { hoverLeft(); receiveTooltip("") }
         updateSurface()
