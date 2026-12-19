@@ -1453,6 +1453,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The picture a right-click last landed on, and when: its menu's Copy
     /// Image, Download Image and Open Image are Yab's (ImageMenu.swift).
     @ObservationIgnored var pointedImage: (url: URL, at: CFTimeInterval)?
+    /// Image from the last image context menu, retained briefly so the Field
+    /// command can perform the same action after that menu closes.
+    @ObservationIgnored var googleLensContextImage: (url: URL, at: CFTimeInterval)?
     @ObservationIgnored var pointedImageFrame: WKFrameInfo?
     @ObservationIgnored var pointedImagePolicy = ""
     /// Where that picture stood in the page's CSS pixels, when it was in the
@@ -1480,6 +1483,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     }
     /// One of those rows picked, for the picture.
     @ObservationIgnored var onImageAct: ((Tab, ImageAct, URL, Bool) -> Void)?
+    @ObservationIgnored var onGoogleLensImages: (() -> Bool)?
     @ObservationIgnored var onCapturePage: ((Tab) -> Void)?
     /// A picture's words put on the pasteboard from its menu.
     @ObservationIgnored var onPictureCopied: ((Tab) -> Void)?
@@ -2374,6 +2378,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             guard let self, let pointed = self.pointedImage, pointed.at >= since - 1 else { return false }
             self.onImageAct?(self, act, pointed.url, foreground)
             return true
+        }
+        web.pictureLensSearchable = { [weak self] hasImage in
+            guard let self else { return false }
+            let image = self.recordGoogleLensContextMenu(hasImage: hasImage)
+            return self.onGoogleLensImages?() == true && image != nil
         }
         // The right-click's video, or the tab's own address where the tab
         // is the video itself (a video opened in its own tab) and its page
