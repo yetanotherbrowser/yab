@@ -41,6 +41,11 @@ final class ClickAway {
         }
     }
 
+    /// The point, in `window`'s coordinates, falls on one of the zones.
+    func covers(_ point: NSPoint, in window: NSWindow?) -> Bool {
+        zones.allObjects.contains { $0.window === window && $0.convert($0.bounds, to: nil).contains(point) }
+    }
+
     private func clicked(_ event: NSEvent) {
         if event.type == .leftMouseDown { pressedOutside = false }
         if event.type == .leftMouseUp {
@@ -48,9 +53,7 @@ final class ClickAway {
             pressedOutside = false
         }
         if let within, event.window == nil || event.window !== within() { return }
-        for zone in zones.allObjects where zone.window === event.window {
-            if zone.convert(zone.bounds, to: nil).contains(event.locationInWindow) { return }
-        }
+        if covers(event.locationInWindow, in: event.window) { return }
         if event.type == .leftMouseDown, events.contains(.leftMouseUp) {
             pressedOutside = true
             if !events.contains(.leftMouseDown) { return }
