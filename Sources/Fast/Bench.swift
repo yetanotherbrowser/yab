@@ -2963,6 +2963,7 @@ final class Bench {
                 switch Meetings.shared.badge(inCall: { browser.inCall($0) }) {
                 case .minutes(let n): badge = "\(n)m"
                 case .join: badge = "join"
+                case .now: badge = "now"
                 case nil: break
                 }
                 let pids = browser.everyTab.filter(\.onCall).compactMap { tab -> Int? in

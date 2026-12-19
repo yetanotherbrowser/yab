@@ -549,6 +549,18 @@ struct TabsPage: View {
                 .controlSize(.small)
             }
             .settingsAnchor("meetings")
+            if meetings.wanted {
+                SettingsRow("Click a pinned calendar to join", detail: "When a meeting starts, clicking the pin joins the call. Off, the pin says Now and opens your calendar.") {
+                    Toggle("Click a pinned calendar to join", isOn: Binding(
+                        get: { meetings.pinJoins },
+                        set: { meetings.pinJoins = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                .settingsAnchor("meetings-pin-joins")
+            }
         }
     }
 }
