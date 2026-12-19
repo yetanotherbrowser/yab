@@ -15,6 +15,7 @@ import Observation
 @MainActor
 final class ChangeRelay<Root: AnyObject> {
     private var subjects: [PartialKeyPath<Root>: Any] = [:]
+    private var publishers: [PartialKeyPath<Root>: Any] = [:]
     /// Any watched property about to change, the way objectWillChange told
     /// of every @Published one.
     let any = PassthroughSubject<Void, Never>()
@@ -25,19 +26,20 @@ final class ChangeRelay<Root: AnyObject> {
     }
 
     /// The value now, as the subscription starts, and every new one after:
-    /// `$name` without the property wrapper.
+    /// `$name` without the property wrapper. One publisher a property, as
+    /// `$name` was: `onReceive` subscribes again to a publisher it has not
+    /// seen, and a new one each body would hand the value now to a view
+    /// every time it drew.
     func publisher<Value>(_ path: KeyPath<Root, Value>, of root: Root) -> AnyPublisher<Value, Never> {
-        let subject: PassthroughSubject<Value, Never>
-        if let kept = subjects[path] as? PassthroughSubject<Value, Never> {
-            subject = kept
-        } else {
-            subject = PassthroughSubject<Value, Never>()
-            subjects[path] = subject
-        }
-        return Deferred { [weak root] in
+        if let kept = publishers[path] as? AnyPublisher<Value, Never> { return kept }
+        let subject = PassthroughSubject<Value, Never>()
+        subjects[path] = subject
+        let made = Deferred { [weak root] in
             subject.prepend(root.map { [$0[keyPath: path]] } ?? [])
         }
         .eraseToAnyPublisher()
+        publishers[path] = made
+        return made
     }
 }
 
