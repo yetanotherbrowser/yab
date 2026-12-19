@@ -546,10 +546,7 @@ final class Extensions: NSObject, ObservableObject {
             tabsWait(for: item.id)
             if holdingFirstPages.isEmpty { releaseFirstPages() }
             actionsChanged += 1
-            if pressWhenLoaded == item.id {
-                pressWhenLoaded = nil
-                if contexts[item.id] != nil { press(item.id) }
-            }
+            pressIfWaiting(item.id)
             if contexts[item.id]?.webExtension.hasBackgroundContent == true {
                 try? await Task.sleep(for: .milliseconds(400))
             }
@@ -602,12 +599,33 @@ final class Extensions: NSObject, ObservableObject {
             await load(item)
             starting.remove(id)
             actionsChanged += 1
-            if pressWhenLoaded == id {
-                pressWhenLoaded = nil
-                if contexts[id] != nil { press(id) }
-            }
+            pressIfWaiting(id)
             then?()
         }
+    }
+
+    /// The press that waited for this extension to load, now it has.
+    private func pressIfWaiting(_ id: String) {
+        guard pressWhenLoaded == id else { return }
+        pressWhenLoaded = nil
+        if contexts[id] != nil { press(id, in: pressedIn ?? Extensions.targetWindow(for: nil)) }
+    }
+
+    /// An unloaded extension pressed in `home`, then loaded after `meanwhile`.
+    func pressAsleepForTests(_ context: WKWebExtensionContext, in home: NSWindow, meanwhile: () async -> Void) async {
+        guard Store.testing else { return }
+        let id = context.uniqueIdentifier
+        starting.insert(id)
+        press(id, in: home)
+        await meanwhile()
+        contexts[id] = context
+        starting.remove(id)
+        pressIfWaiting(id)
+    }
+
+    func forgetLoadedForTests(_ context: WKWebExtensionContext) {
+        guard Store.testing else { return }
+        contexts[context.uniqueIdentifier] = nil
     }
 
     /// What its worker said it listens for, at the version kept.
@@ -1062,6 +1080,15 @@ final class Extensions: NSObject, ObservableObject {
     var window: ExtensionWindow? {
         if let link = LinkWindow.inFront, let own = windows[link.extensionKey] { return own }
         return front.flatMap { windows[Self.key(of: $0)] }
+    }
+
+    /// The window WebKit knows `home` as, nil when this sign-in has none
+    /// for it: never the one in front.
+    func extensionWindow(for home: NSWindow?) -> ExtensionWindow? {
+        if let link = LinkWindow.owning(home) { return windows[link.extensionKey] }
+        guard let browser = BrowserWindows.shared.browser(for: home),
+              let known = windows[Self.key(of: browser)], known.browser === browser else { return nil }
+        return known
     }
 
     /// The tab in front in the window in front: what a button acts on.
@@ -2058,6 +2085,8 @@ final class Extensions: NSObject, ObservableObject {
     private var facesDirty = false
     /// One of those pressed before its turn came.
     private var pressWhenLoaded: String?
+    /// The window that press was in.
+    private weak var pressedIn: NSWindow?
 
     func revive(_ id: String, because reason: String) {
         guard let item = installed.first(where: { $0.id == id }), item.enabled,
@@ -2066,11 +2095,11 @@ final class Extensions: NSObject, ObservableObject {
         noteError("had to restart: \(reason)", for: id)
         // Its popup goes with it; it is opened again once the extension is back.
         let popup = ExtensionPopup.shared.extensionID == id ? ExtensionPopup.shared.view?.url : nil
-        let anchor = anchors[id]?.view?.window != nil ? anchors[id]?.view : anchors[Extensions.menuAnchor]?.view
+        let (anchor, home) = ExtensionPopup.shared.place
         unload(id)
         Task {
             guard await load(item), let popup, let context = contexts[id] else { return }
-            ExtensionPopup.shared.show(popup, for: context, from: anchor)
+            ExtensionPopup.shared.show(popup, for: context, from: anchor, in: home)
         }
     }
 
@@ -3612,6 +3641,45 @@ final class Extensions: NSObject, ObservableObject {
     }
     /// Where a popup hangs: the puzzle button.
     static let menuAnchor = "__menu"
+    /// The browser or small window `window` is, or hangs from.
+    static func home(of window: NSWindow) -> NSWindow? {
+        for node in sequence(first: window, next: \.parent) {
+            if let owner = DevFloating.owner(of: node) { return BrowserWindows.shared.window(for: owner) }
+            if LinkWindow.owning(node) != nil || BrowserWindows.shared.browser(for: node) != nil { return node }
+        }
+        return nil
+    }
+
+    static func browser(in home: NSWindow?) -> Browser? {
+        BrowserWindows.shared.browser(for: home) ?? LinkWindow.owning(home)?.browser
+    }
+
+    /// Whether someone can see `window` now.
+    static func onScreen(_ window: NSWindow) -> Bool {
+        window.isVisible && !window.isMiniaturized && window.isOnActiveSpace
+    }
+
+    /// The window an extension's UI goes in. Pass nil with no click behind the call.
+    static func targetWindow(for event: NSEvent? = NSApp.currentEvent) -> NSWindow? {
+        let ordered = NSApp.orderedWindows.filter { home(of: $0) === $0 }
+        let homes = ordered.enumerated().map { index, window in
+            ExtensionAnchorChoice.Home(number: window.windowNumber, usable: onScreen(window),
+                                       isSmall: LinkWindow.owning(window) != nil, isInFront: index == 0)
+        }
+        // Between events, the current one can be AppKit's own, from any window.
+        let presses: [NSEvent.EventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                            .otherMouseDown, .otherMouseUp, .keyDown, .keyUp]
+        let clicked = event.flatMap { presses.contains($0.type) ? $0.window : nil }.flatMap(home)
+        let keys = sequence(first: NSApp.keyWindow, next: { $0?.parent }).prefix { $0 != nil }
+            .compactMap { $0.flatMap(home)?.windowNumber }
+        let number = ExtensionAnchorChoice.targetWindow(event: clicked?.windowNumber, keyChain: Array(keys), homes: homes)
+        return clicked ?? ordered.first { $0.windowNumber == number }
+    }
+
+    static func anchor(for id: String, in home: NSWindow?) -> AnchorView? {
+        home.flatMap { AnchorView.anchor(for: id, in: $0) }
+    }
+
     /// Which side of the puzzle button the list opens toward: below it in
     /// the top row, out to the right of it in the sidebar.
     var menuEdge: NSRectEdge {
@@ -3671,7 +3739,9 @@ final class Extensions: NSObject, ObservableObject {
 
     /// `panel`: the extensions list's popover, when it was pressed from
     /// there, a popup takes it over; anything else closes it.
-    func press(_ id: String, from panel: NSPopover? = nil) {
+    /// `window`: the one pressed in; nil takes the event's, else the one in front.
+    func press(_ id: String, from panel: NSPopover? = nil, in window: NSWindow? = nil) {
+        let home = window.flatMap(Extensions.home) ?? Extensions.targetWindow()
         if ApplePasswordExtensionRoute.matches(id) {
             panel?.performClose(nil)
             ApplePasswordExtensionRoute.intercept(id, browser: browser)
@@ -3681,6 +3751,7 @@ final class Extensions: NSObject, ObservableObject {
             panel?.performClose(nil)
             // Pressed while it waits its turn at launch, or asleep until
             // used: pressed again as soon as it is loaded.
+            if starting.contains(id) || asleep.contains(id) { pressedIn = home }
             if starting.contains(id) { pressWhenLoaded = id }
             if asleep.contains(id) {
                 pressWhenLoaded = id
@@ -3689,20 +3760,24 @@ final class Extensions: NSObject, ObservableObject {
             return
         }
         // Its own button again, with its popup up: closed, as in Chrome.
-        if panel == nil, ExtensionPopup.shared.closes(id) { return }
-        if let tab = activeAdapter { context.userGesturePerformed(in: tab) }
+        if panel == nil, ExtensionPopup.shared.closes(id, in: home) { return }
+        // The window pressed in, not the one in front by now: a press that
+        // waited for the extension to load may be answered after a focus change.
+        let target = extensionWindow(for: home)
+        let tab = target?.activeAdapter
+        if let tab { context.userGesturePerformed(in: tab) }
         // The shim records the extension's current setPopup path for this
         // tab. WebKit's presentsPopup can still describe the manifest's
         // default, so it must not gate that authoritative dynamic choice.
-        let currentPopup = popupURL(for: context)
+        let currentPopup = popupURL(for: context, in: target?.link?.tab ?? target?.browser?.active)
         // An extension that asked for its button to open its side panel.
         if ExtensionShims.panelOnClick.contains(id), currentPopup == nil {
             panel?.performClose(nil)
-            if let browser = BrowserWindows.shared.activeBrowser ?? self.browser,
-               browser.panelExtension == id, browser.chatOpen {
+            let target = Extensions.browser(in: home)
+            if let browser = target ?? self.browser, browser.panelExtension == id, browser.chatOpen {
                 browser.moveChat(open: false)
             } else {
-                ExtensionShims.openPanel(context, owner: self)
+                ExtensionShims.openPanel(context, owner: self, in: target)
             }
             return
         }
@@ -3718,20 +3793,18 @@ final class Extensions: NSObject, ObservableObject {
                 trace(id, "its button woke the worker")
                 context.loadBackgroundContent { _ in }
             }
-            let own = anchors[id]?.view
-            ExtensionPopup.shared.show(url, for: context, from: own?.window != nil ? own : anchors[Extensions.menuAnchor]?.view, reusing: panel)
+            ExtensionPopup.shared.show(url, for: context, from: Extensions.anchor(for: id, in: home), in: home, reusing: panel)
             return
         }
         panel?.performClose(nil)
-        context.performAction(for: activeAdapter)
+        context.performAction(for: tab)
     }
 
     /// The popup kept back (ExtensionDetail.iCloudWaiting): Yab's own
     /// popover where the popup would hang, from the button, or from the
     /// puzzle with the button unpinned, or over the list it was pressed in.
-    private func withheld(_ id: String, reusing panel: NSPopover? = nil) {
-        let own = anchors[id]?.view
-        ExtensionWithheld.shared.show(id, from: own?.window != nil ? own : anchors[Extensions.menuAnchor]?.view, reusing: panel)
+    private func withheld(_ id: String, in home: NSWindow?, reusing panel: NSPopover? = nil) {
+        ExtensionWithheld.shared.show(id, from: Extensions.anchor(for: id, in: home), in: home, reusing: panel)
     }
 
     /// A press the worker held while it started, given back because the
@@ -3739,16 +3812,17 @@ final class Extensions: NSObject, ObservableObject {
     /// after a relaunch): its popup opens, as the press would have opened
     /// it had the popup been set already. Nothing else is pressed again.
     func pressHeld(_ id: String) {
-        guard let context = contexts[id], popupURL(for: context) != nil,
+        guard let context = contexts[id], popupURL(for: context, in: window?.link?.tab ?? browser?.active) != nil,
               ExtensionPopup.shared.extensionID != id else { return }
-        press(id)
+        // No click of its own: the last event may be another window's.
+        press(id, in: Extensions.targetWindow(for: nil))
     }
 
-    /// The page the button's popup is now: one the extension set for this
-    /// tab or for all of them, else its manifest's.
-    private func popupURL(for context: WKWebExtensionContext) -> URL? {
+    /// The page the button's popup is now: one the extension set for `tab`
+    /// or for all of them, else its manifest's.
+    private func popupURL(for context: WKWebExtensionContext, in tab: Tab?) -> URL? {
         let set = popupPaths[context.uniqueIdentifier] ?? [:]
-        let path = (window?.link?.tab ?? browser?.active).flatMap { set[$0.id.uuidString] } ?? set["*"]
+        let path = tab.flatMap { set[$0.id.uuidString] } ?? set["*"]
         guard let path else { return Extensions.popupURL(for: context) }
         guard !path.isEmpty else { return nil }
         return URL(string: path, relativeTo: context.baseURL)?.absoluteURL
@@ -4014,12 +4088,12 @@ extension Extensions: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action, for context: WKWebExtensionContext) async throws {
         let url = action.popupWebView?.url ?? Extensions.popupURL(for: context)
         action.closePopup()
+        // Always the window in front: it must not take anyone to another.
+        let home = Extensions.targetWindow(for: nil)
         // Its own action.openPopup(): the same answer as its button's.
-        if ExtensionDetail.iCloudWaiting(context.uniqueIdentifier) { return withheld(context.uniqueIdentifier) }
+        if ExtensionDetail.iCloudWaiting(context.uniqueIdentifier) { return withheld(context.uniqueIdentifier, in: home) }
         guard let url else { return }
-        let own = anchors[context.uniqueIdentifier]?.view
-        let anchor = own?.window != nil ? own : anchors[Extensions.menuAnchor]?.view
-        ExtensionPopup.shared.show(url, for: context, from: anchor)
+        ExtensionPopup.shared.show(url, for: context, from: Extensions.anchor(for: context.uniqueIdentifier, in: home), in: home)
     }
 
     /// `runtime.sendNativeMessage`. To "yab", the APIs WebKit doesn't
@@ -4434,9 +4508,8 @@ final class ExtensionWindow: NSObject, WKWebExtensionWindow {
 
 /// Where Site Controls is (SiteControls.swift), or an extension pinned in
 /// the plate. There can be more than one of it: the plate's, a band's, a
-/// small window's. The anchor is the one on screen in the window in front,
-/// else the last to get there, never a small window behind; one leaving
-/// hands it to the other.
+/// small window's. A popup takes the one in its own window; `anchors` holds
+/// the one in the window in front.
 @available(macOS 15.4, *)
 final class AnchorView: NSView {
     let id: String
@@ -4450,12 +4523,25 @@ final class AnchorView: NSView {
         self.edge = edge
         super.init(frame: .zero)
         AnchorView.live.add(self)
-        _ = AnchorView.keyWatch
+        _ = AnchorView.windowWatch
     }
 
-    private static let keyWatch: NSObjectProtocol = NotificationCenter.default.addObserver(
-        forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
-    ) { _ in MainActor.assumeIsolated { AnchorView.resettle() } }
+    private static let windowWatch: [NSObjectProtocol] = {
+        let center = NotificationCenter.default
+        let key = center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AnchorView.resettle() }
+        }
+        // A turn later: a closing window still counts as visible when it says so.
+        let later: @Sendable (Notification) -> Void = { _ in
+            DispatchQueue.main.async { AnchorView.resettle() }
+        }
+        let others = [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                      NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification]
+            .map { center.addObserver(forName: $0, object: nil, queue: .main, using: later) }
+        let space = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: later)
+        return [key, space] + others
+    }()
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
@@ -4493,23 +4579,22 @@ final class AnchorView: NSView {
         Set(live.allObjects.map(\.id)).forEach(settle)
     }
 
-    /// The key window and the windows it hangs from.
+    /// The button for `id` showing in `window`, else the sliders there.
     @MainActor
-    private static var frontChain: [NSWindow] {
-        Array(sequence(first: NSApp.keyWindow, next: { $0?.parent }).prefix { $0 != nil }.compactMap { $0 })
+    static func anchor(for id: String, in window: NSWindow) -> AnchorView? {
+        let views = live.allObjects.filter { $0.window === window }
+        let candidates = views.map { view in
+            ExtensionAnchorChoice.Candidate(id: view.id, window: window.windowNumber,
+                                            visible: ExtensionWindowFrame.shows(view) && !view.visibleRect.isEmpty,
+                                            arrived: view.arrived, isDoor: view.id == Extensions.menuAnchor)
+        }
+        guard let pick = ExtensionAnchorChoice.anchor(for: id, in: window.windowNumber, among: candidates) else { return nil }
+        return candidates.firstIndex(of: pick).map { views[$0] }
     }
 
     @MainActor
     static func settle(_ id: String) {
-        let here = live.allObjects.filter { $0.id == id && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }
-        // The window in front's own anchors first; a small window's only while it is in front.
-        let chain = frontChain
-        let inFront = here.filter { view in chain.contains { $0 === view.window } }
-        let frontHasDoor = live.allObjects.contains { view in
-            view.id == Extensions.menuAnchor && !view.isHiddenOrHasHiddenAncestor && chain.contains { $0 === view.window }
-        }
-        let pool = !inFront.isEmpty ? inFront : frontHasDoor ? [] : here.filter { LinkWindow.owning($0.window) == nil }
-        let pick = pool.max { $0.arrived < $1.arrived }
+        let pick = Extensions.targetWindow(for: nil).flatMap { anchor(for: id, in: $0) }.flatMap { $0.id == id ? $0 : nil }
         let extensions = Extensions.shared
         extensions.anchors[id] = pick.map(WeakView.init)
         if id == Extensions.menuAnchor, let pick { extensions.menuEdge = pick.edge }
