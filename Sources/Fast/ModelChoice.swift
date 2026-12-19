@@ -434,6 +434,7 @@ struct ModelField: View {
     /// hairline round them under the pointer (TableCell), as Commands'
     /// rows and Raycast's have it.
     var cell: String?
+    @Environment(\.controlSize) private var controlSize
     @State private var open = false
     @State private var hovering = false
 
@@ -461,7 +462,7 @@ struct ModelField: View {
                         ModelMark(cli: choice.cli)
                     }
                 }
-                .buttonStyle(.yab(.secondary, .small))
+                .buttonStyle(.yab(.secondary, controlSize == .large ? .large : .small))
             }
         }
         .fixedSize()
@@ -550,6 +551,7 @@ struct ChoiceDrop<Value: Hashable, Mark: View>: View {
     /// The face's words, when not the chosen answer's own.
     var face: String? = nil
     @ViewBuilder var mark: () -> Mark
+    @Environment(\.controlSize) private var controlSize
     @State private var place = DropAnchor.Place()
 
     private var chosen: String { options.first { $0.value == selection }?.title ?? "" }
@@ -558,7 +560,7 @@ struct ChoiceDrop<Value: Hashable, Mark: View>: View {
         Button(action: open) {
             ChoiceFace(title: face ?? chosen, width: width, mark: mark)
         }
-        .buttonStyle(.yab(.secondary, .small))
+        .buttonStyle(.yab(.secondary, controlSize == .large ? .large : .small))
         // Under the button: where the list hangs from, never the press.
         .background(DropAnchor(place: place, title: title, value: chosen, press: open, hover: { _ in }))
         .fixedSize()

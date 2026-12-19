@@ -172,6 +172,8 @@ final class SplitBook {
     var pending: (() -> Void)?
     /// The half that stays when it is done, for the tab in front.
     var keep: Tab.ID?
+    /// The half removed before the remaining stage starts expanding.
+    var departing: Tab.ID?
     /// Keeping the pairs right is under way: what it assigns itself is not
     /// to start it again.
     var keeping = false
@@ -291,7 +293,11 @@ extension Browser {
         let url = Browser.page(address)
         let copy = Tab(configuration: configuration(for: url))
         prepare(copy)
-        copy.go(to: url)
+        if let note = tab.note {
+            installNote(TabNote(text: note.saved), on: copy)
+        } else {
+            copy.go(to: url)
+        }
         // It goes with the pair (`carriedHome`), and closed on its own it
         // goes back to the tab it is a copy of.
         copy.carriedFrom = tab.id
@@ -409,7 +415,7 @@ extension Browser {
         let shown: [Tab.ID] = stagePair.map { pair in
             // Leaving, one of them may be closed already.
             [pair.first, pair.second]
-                .filter { id in tabs.contains { $0.id == id } }
+                .filter { id in id != splitBook.departing && tabs.contains { $0.id == id } }
                 .sorted { a, _ in a == activeID }
         } ?? activeID.map { [$0] } ?? []
         var next = stages
@@ -477,7 +483,7 @@ extension Browser {
     /// size there, unseen. Then that page is held and draws its edge in to
     /// its half, in Core Animation, uncovering the other; and once it has
     /// stopped it is given its new size, once.
-    func split(_ given: Tab, with page: Tab, leading: Bool = false) {
+    func split(_ given: Tab, with page: Tab, leading: Bool = false, initialShare: CGFloat = 0.5) {
         guard canCarry(given, beside: page) else { return }
         let other = carried(given)
         // A pin or a kept page in front stays where it is too: a copy of it
@@ -486,7 +492,7 @@ extension Browser {
         let copied = current !== page
         // Let go into room already made: the page in front is in its half.
         if !copied, current.id == activeID, splitRoom == (leading ? .left : .right) {
-            return splitIntoRoom(other, with: current, leading: leading)
+            return splitIntoRoom(other, with: current, leading: leading, initialShare: initialShare)
         }
         previewSplit(nil, quick: true)
         Teach.shared.used(.split)
@@ -506,7 +512,7 @@ extension Browser {
         // The row first: a copy carried in (`carried`) has to be among the
         // tabs before its pair is, or keeping the pairs right drops it.
         lay(pairRow(other, with: current, leading: leading))
-        pairs.append(leading ? Pair(first: other.id, second: current.id) : Pair(first: current.id, second: other.id))
+        pairs.append(leading ? Pair(first: other.id, second: current.id, share: initialShare) : Pair(first: current.id, second: other.id, share: initialShare))
         // The copy in front, whole for a frame, then it makes room.
         if copied { activeID = current.id }
         splitBook.frozen = false
@@ -605,7 +611,7 @@ extension Browser {
     /// The pair made where the room for it already is: the page in front
     /// stays in the half it was shown in, at the width it has, and the
     /// other is put in beside it under the deck's card, which lands there.
-    private func splitIntoRoom(_ other: Tab, with current: Tab, leading: Bool) {
+    private func splitIntoRoom(_ other: Tab, with current: Tab, leading: Bool, initialShare: CGFloat) {
         Teach.shared.used(.split)
         cancelTabEdit()
         editing = false
@@ -619,7 +625,7 @@ extension Browser {
             // The row first: a copy carried in (`carried`) has to be among the
             // tabs before its pair is, or keeping the pairs right drops it.
             lay(pairRow(other, with: current, leading: leading))
-            pairs.append(leading ? Pair(first: other.id, second: current.id) : Pair(first: current.id, second: other.id))
+            pairs.append(leading ? Pair(first: other.id, second: current.id, share: initialShare) : Pair(first: current.id, second: other.id, share: initialShare))
             splitBook.frozen = false
             // The room is the pair's now; a curve still running goes on to
             // the same place, held until it has (`previewSplit`).
@@ -693,6 +699,10 @@ extension Browser {
         splitBook.turns += 1
         let turn = splitBook.turns
         splitBook.frozen = true
+        splitBook.departing = pair.other(than: keep)
+        var removal = Transaction()
+        removal.disablesAnimations = true
+        withTransaction(removal) { restage() }
         splitting = true
         splitBook.pending = change
         splitBook.keep = keep
@@ -709,6 +719,7 @@ extension Browser {
             rememberSplit()
             settleSplit(turn) { [self] in
                 splitBook.frozen = false
+                splitBook.departing = nil
                 wide = nil
                 restage()
             }
@@ -730,6 +741,7 @@ extension Browser {
             let keep = splitBook.keep
             splitBook.pending = nil
             splitBook.keep = nil
+            splitBook.departing = nil
             change?()
             // The half closed was the one in front: the one staying is,
             // as the unhurried way has it.
@@ -953,6 +965,44 @@ extension Browser {
     /// that is over.
     func swapHalves(_ pair: Pair) {
         settleNow()
+        // Move the live card as one surface. Moving only the WebKit layer
+        // leaves its SwiftUI band at the destination while the page travels.
+        if let window = BrowserWindows.shared.window(for: self),
+           let a = tabs.firstIndex(where: { $0.id == pair.first }),
+           let b = tabs.firstIndex(where: { $0.id == pair.second }) {
+            let cards = PeekSurfaceView.inWindow(window)
+            let origins = cards.mapValues { $0.convert($0.bounds.origin, to: nil) }
+            if origins[pair.first] != nil, origins[pair.second] != nil {
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    var row = tabs
+                    row.swapAt(a, b)
+                    lay(row)
+                }
+                rememberSplit()
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    let current = PeekSurfaceView.inWindow(window)
+                    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+                    for id in [pair.first, pair.second] {
+                        guard let card = current[id], let parent = card.superview,
+                              let layer = card.layer, let old = origins[id] else { continue }
+                        let from = parent.convert(old, from: nil)
+                        let to = card.frame.origin
+                        let p = parent.convertToLayer(from)
+                        let q = parent.convertToLayer(to)
+                        let offset = CGPoint(x: p.x - q.x, y: p.y - q.y)
+                        if abs(offset.x) > 0.5 || abs(offset.y) > 0.5 {
+                            Reshape.carry(layer, by: offset)
+                        }
+                    }
+                    _ = self
+                }
+                return
+            }
+        }
         // Carried by the deck, pictures of the two over pages laid out at
         // once: no hold, no pass to hold them and none to let go.
         if SplitDeck.shared.canCarrySwap, let a = tabs.firstIndex(where: { $0.id == pair.first }),
@@ -1046,13 +1096,6 @@ extension Browser {
             splitHint.leaving = nil
             if !putDownPinHalf(half) { close(half) }
             return
-        }
-        // Its picture flies into its row, where it now lives, as the other
-        // grows over the place it had.
-        // A pin's copy goes with the pair (`dropCarried`): into the pin.
-        if splitShown, let page = SplitDeck.pageFrame(of: id) {
-            let home = tabs.first { $0.id == id }.flatMap(carriedHome)
-            SplitDeck.shared.flyHome(home?.id ?? id, from: page, in: self)
         }
         splitHint.leaving = nil
         separate(pair, keeping: pair.other(than: id))
@@ -1266,9 +1309,21 @@ extension Browser {
               let content = window.contentView,
               let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)) else { return }
         var view: NSView? = hit
-        while let here = view, !(here is StageView) { view = here.superview }
-        guard let stage = view as? StageView, let id = stage.shows, id != activeID,
-              stagePair?.contains(id) == true, let tab = tabs.first(where: { $0.id == id }) else { return }
+        var id: Tab.ID?
+        var nativeCard = false
+        while let here = view {
+            if let stage = here as? StageView { id = stage.shows; break }
+            // Notes are native content inside the card, without a web stage.
+            if let card = here as? PeekCardView, let carrier = card.superview as? PeekSurfaceView {
+                id = carrier.tabID
+                nativeCard = true
+                break
+            }
+            view = here.superview
+        }
+        guard let id, id != activeID,
+              stagePair?.contains(id) == true, let tab = tabs.first(where: { $0.id == id }),
+              !nativeCard || tab.note != nil else { return }
         focus(tab)
     }
 

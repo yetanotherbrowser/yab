@@ -96,6 +96,13 @@ final class SplitDeck {
     private(set) var tab: Tab?
     private weak var browser: Browser?
     private var sky: Sky?
+    private var holdsCursor = false
+
+    private func releaseCursor() {
+        guard holdsCursor else { return }
+        holdsCursor = false
+        NSCursor.pop()
+    }
     private var targets: [Target] = []
     private var aim: Int?
     /// Where the tab stood in its list, in the window from its top left.
@@ -194,6 +201,8 @@ final class SplitDeck {
         sky = Sky.over(content)
         sky?.take()
         guard let sky else { return false }
+        NSCursor.closedHand.push()
+        holdsCursor = true
         let point = at ?? sky.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         // The row as it stood, and the hand on it where it is now: out past
         // its end, it is held by its end.
@@ -268,6 +277,7 @@ final class SplitDeck {
     /// lands as that half (`land`, once the browser has made it); over
     /// nothing, it goes back into its row.
     func end() -> Drop? {
+        releaseCursor()
         guard active else { return nil }
         let drop = cancelled ? nil : aim.map { targets[$0].drop }
         if let keys { NSEvent.removeMonitor(keys) }
@@ -294,6 +304,7 @@ final class SplitDeck {
     /// Brought back over the list: the deck goes, the drag goes on there,
     /// the page takes its width back.
     func leave() {
+        releaseCursor()
         guard active else { return }
         if let keys { NSEvent.removeMonitor(keys) }
         keys = nil
@@ -309,6 +320,7 @@ final class SplitDeck {
     func cancelNow() { cancel() }
 
     private func cancel() {
+        releaseCursor()
         guard active, !cancelled else { return }
         cancelled = true
         aim = nil
@@ -738,7 +750,7 @@ final class SplitDeck {
             badge.masksToBounds = true
             badge.contentsGravity = .resizeAspect
             badge.contentsScale = scale
-            let icon = tab.icon?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let icon = Self.dragIcon(tab, appearance: sky.effectiveAppearance)
             badge.contents = icon
             badge.backgroundColor = tab.icon == nil ? Palette.NS.ink.withAlphaComponent(0.08).cgColor : nil
             badge.opacity = 0.45
@@ -860,16 +872,11 @@ final class SplitDeck {
             fadeOut(after: Beat.dim)
             return
         case .swap:
-            // The card and the zone step aside, and the two pictures travel
-            // from where each half was to where it is now, over pages laid
-            // out there at once; they go once both have drawn.
+            // The live cards carry their bands and pages together.
             dim(nil, of: landing.tab?.id ?? UUID())
             showZone(nil)
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(Beat.dim)
-            card.opacity = 0
-            CATransaction.commit()
-            carrySwap(in: sky)
+            ownVeil(false)
+            fadeOut(after: 0)
             return
         case .instead(let id):
             fly(id, from: landing.card, in: sky)
@@ -1093,8 +1100,45 @@ final class SplitDeck {
 
     // MARK: - a half going back to its row
 
+    /// Template marks need their foreground baked in before being placed in
+    /// a layer. A raw CGImage otherwise draws the note's black template ink.
+    private static func dragIcon(_ tab: Tab, appearance: NSAppearance) -> CGImage? {
+        guard let icon = tab.displayIcon else { return nil }
+        var result: CGImage?
+        appearance.performAsCurrentDrawingAppearance {
+            let image: NSImage
+            if icon.isTemplate || tab.note != nil {
+                let size = NSSize(width: 20, height: 20)
+                let ink = NSColor.labelColor
+                image = NSImage(size: size, flipped: false) { rect in
+                    icon.draw(in: rect)
+                    ink.set()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+            } else {
+                image = icon
+            }
+            result = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        return result
+    }
+
     /// A picture of a half on screen, kept for its flight home.
     private func picture(of id: Tab.ID) {
+        // Notes have their own WebKit editor rather than a browser page.
+        // Capture it for the same carry and return animation as a web tab.
+        if shots[id] == nil, let web = browser?.tabs.first(where: { $0.id == id })?.note?.editor?.web,
+           web.window != nil, web.bounds.width > 0 {
+            let shot = WKSnapshotConfiguration()
+            shot.afterScreenUpdates = false
+            shot.snapshotWidth = NSNumber(value: Double(web.bounds.width))
+            web.takeSnapshot(with: shot) { [weak self] image, _ in
+                guard let self, let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+                self.shots[id] = picture
+            }
+            return
+        }
         // Chromium's page is a picture of its own compositor frame, whichever
         // engine draws it (PageHandle.snapshot).
         if shots[id] == nil, let page = browser?.tabs.first(where: { $0.id == id })?.builtPage, page.engine == .chromium,
@@ -1138,7 +1182,7 @@ final class SplitDeck {
         flyer.contents = shots[id]
         shots[id] = nil
         if flyer.contents == nil, let tab = browser.tabs.first(where: { $0.id == id }) {
-            flyer.contents = tab.icon?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            flyer.contents = Self.dragIcon(tab, appearance: sky.effectiveAppearance)
             flyer.contentsGravity = .center
         }
         // Under the card landing in its place, over the zone.

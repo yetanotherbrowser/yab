@@ -6,6 +6,7 @@ import WebKit
 /// Peek opens: only Core Animation moves its existing composited surface.
 struct PeekSurface<Content: View>: NSViewRepresentable {
     let browser: Browser
+    let tabID: Tab.ID
     let front: Bool
     let corner: CGFloat
     let padding: EdgeInsets
@@ -19,7 +20,7 @@ struct PeekSurface<Content: View>: NSViewRepresentable {
         // A separate native host must retain the surrounding card's full
         // environment (tone, typography, accessibility and color scheme).
         view.host.rootView = AnyView(content.hosted(in: context.environment).ignoresSafeArea())
-        view.configure(browser: browser, front: front, corner: corner, padding: padding)
+        view.configure(browser: browser, tabID: tabID, front: front, corner: corner, padding: padding)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PeekSurfaceView, context: Context) -> CGSize? {
@@ -32,12 +33,28 @@ struct PeekSurface<Content: View>: NSViewRepresentable {
 }
 
 final class PeekSurfaceView: NSView {
+    private(set) var tabID: Tab.ID?
     let card = PeekCardView(frame: .zero)
     let host = NSHostingView(rootView: AnyView(EmptyView()))
     let shade = PeekShadeView(frame: .zero)
     let peek = PeekView()
     private weak var browser: Browser?
     private var front = false
+
+    /// The full card, including its band, is the unit that moves in a swap.
+    static func inWindow(_ window: NSWindow?) -> [Tab.ID: PeekSurfaceView] {
+        guard let root = window?.contentView else { return [:] }
+        var found: [Tab.ID: PeekSurfaceView] = [:]
+        var queue = [root]
+        while let view = queue.popLast() {
+            if let card = view as? PeekSurfaceView, let id = card.tabID {
+                found[id] = card
+            } else {
+                queue.append(contentsOf: view.subviews)
+            }
+        }
+        return found
+    }
 
     init() {
         super.init(frame: .zero)
@@ -64,8 +81,9 @@ final class PeekSurfaceView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(browser: Browser, front: Bool, corner: CGFloat, padding: EdgeInsets) {
+    func configure(browser: Browser, tabID: Tab.ID, front: Bool, corner: CGFloat, padding: EdgeInsets) {
         self.browser = browser
+        self.tabID = tabID
         self.front = front
         let margins = [padding.leading, padding.top, padding.trailing, padding.bottom]
         if peek.depth.padding != margins {

@@ -420,6 +420,7 @@ final class ColumnCell: NSHostingView<AnyView> {
                     .allowsHitTesting(false)
             case .newTab:
                 Quiet(icon: "plus", title: "New tab", height: SideBar.row, news: true, lit: browser.newTabLit, prefs: prefs, browser: browser) { browser.newTab() }
+                    .steadyMenu(actions: true) { KeptFolderItems(browser: browser) }
                     // It raises the field: not away and back (Browser.fieldAway).
                     .background(ClickZone(away: browser.fieldAway))
             case .gap:

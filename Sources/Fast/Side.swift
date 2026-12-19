@@ -2621,6 +2621,7 @@ struct SideBar: View {
 
     private func newTab(lit: Bool) -> some View {
         Quiet(icon: "plus", title: "New tab", height: SideBar.row, news: true, lit: lit, prefs: browser.prefs, browser: browser) { browser.newTab() }
+            .steadyMenu(actions: true) { KeptFolderItems(browser: browser) }
             // It raises the field: not away and back (Browser.fieldAway).
             .background(ClickZone(away: browser.fieldAway))
             .padding(.bottom, SideBar.gap)

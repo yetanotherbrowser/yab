@@ -1062,8 +1062,10 @@ struct ContentView: View {
                         let devHere = (!Narrow.dev || browser.devOpen || browser.devMoving) && browser.toolsFront != nil
                         DevRoom(open: devHere && browser.devOpen && !browser.devDetached, side: browser.devSide, rim: devRim, height: devSize.height, width: devSize.width) {
                         SplitRoom(drag: browser.splitDrag, preview: browser.splitPreview, share: browser.stagePair?.share ?? 0.5, book: browser.splitBook, measured: { browser.floorWindow() }) {
-                            ForEach(0..<2, id: \.self) { slot in
-                                if let id = browser.stages[slot], let tab = browser.tabs.first(where: { $0.id == id }) {
+                            // Keep each native card and note editor with its tab
+                            // when the two slots exchange places.
+                            ForEach(browser.stages.compactMap { $0 }, id: \.self) { id in
+                                if let tab = browser.tabs.first(where: { $0.id == id }) {
                                     half(tab)
                                         .layoutValue(key: SplitLayout.Place.self, value: browser.side(of: id))
                                         .zIndex(browser.wide == id ? 1 : 0)
@@ -1296,7 +1298,7 @@ struct ContentView: View {
         let placed = browser.side(of: tab.id)
         let split = placed != .whole
         let front = tab.id == browser.activeID
-        PeekSurface(browser: browser, front: front, corner: corner, padding: margins) {
+        PeekSurface(browser: browser, tabID: tab.id, front: front, corner: corner, padding: margins) {
         // Room made beside the lone page in front (SplitPreview) is watched
         // in here, not by the window: its band takes the half it will have.
         Sided(preview: browser.splitPreview, laid: placed, alone: front && browser.stagePair == nil) { side, warm in
@@ -1306,7 +1308,7 @@ struct ContentView: View {
             // The address, when asked for: the card's own top edge, the page
             // under it. Built ahead, out of sight, while a tab is carried
             // over the page (SplitPreview.warm).
-            if showBar || warm {
+            if (showBar || warm), !tab.hasNativePage {
                 Toned(tab: tab) { tone in
                     let worn = barTone(tab, tone)
                     AddressBar(
@@ -1359,11 +1361,12 @@ struct ContentView: View {
             // band goes to its half on SwiftUI's curve, the page and its
             // paper are laid out there at once and drawn there by Core
             // Animation on the same one, WebKit following.
-            PageContent(browser: browser, preview: browser.splitPreview, tab: tab, corner: corner, showBar: showBar, front: front)
+            PageContent(browser: browser, preview: browser.splitPreview, tab: tab, corner: corner, showBar: showBar && !tab.hasNativePage, front: front,
+                        noteBandHeight: AddressBar.height(sidebar: browser.prefs.sidebar, carded: laid))
                 .transaction { if browser.splitRooming { $0.animation = nil } }
                 // No bar to hold reading mode's book and Aa: they stand in
                 // the page's corner while it is read (ReadingPlate).
-                .overlay { if !showBar && front { ReadingPlateHost(browser: browser, tab: tab) } }
+                .overlay { if !showBar && front && !tab.hasNativePage { ReadingPlateHost(browser: browser, tab: tab) } }
         }
         }
         // ⌘L's field is the front half's: a click on it puts the field away.
@@ -1514,7 +1517,7 @@ struct ContentView: View {
     /// corner.
     @ViewBuilder
     private func pagePaper(_ tab: Tab) -> some View {
-        if carded {
+        if carded, !tab.hasNativePage {
             Shaded(tab: tab) { shade in
                 // Under a hand on the divider the paper follows it as laid
                 // out, with nothing drawn from where it was.
@@ -2322,6 +2325,25 @@ struct ContentView: View {
     }
 
     func take(_ event: NSEvent) -> Bool {
+        // The note editor owns text input and its formatting shortcuts.
+        // Let its WebKit responder receive them before browser key bindings.
+        if event.type == .keyDown, let responder = event.window?.firstResponder as? NSView,
+           let note = NoteWebView.containing(responder) {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if flags == .command, key == "b" || key == "i" {
+                note.bridge?.run(key == "b" ? "bold" : "italic")
+                return true
+            }
+            if flags == [.command, .shift], key == "x" {
+                note.bridge?.run("strike")
+                return true
+            }
+            if !flags.contains(.command) && !flags.contains(.control) ||
+                flags.contains(.command) && ["a", "b", "i", "x", "c", "v", "z", "k", "0", "1", "2", "3", "4", "5", "6", "9"].contains(key) {
+                return false
+            }
+        }
         // Words an input method is still composing, in a field or on a
         // page: Return, Escape, Space, Tab and the arrows are its, to
         // commit or pick a candidate (Find's Escape would close the bar).

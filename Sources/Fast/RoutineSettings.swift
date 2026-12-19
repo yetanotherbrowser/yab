@@ -1,5 +1,39 @@
 import SwiftUI
 
+/// The shared text entry face for the routine and split website editors.
+struct EditorInputStyle: ViewModifier {
+    @FocusState private var focused: Bool
+    private let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .font(.system(size: 15))
+            .focused($focused)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background { FieldGlass(shape: shape) }
+            .overlay {
+                if focused { shape.strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1.5).allowsHitTesting(false) }
+            }
+    }
+}
+
+/// The routine editor uses the same quiet ground as its prompt.
+private struct RoutineInputStyle: ViewModifier {
+    private let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(Color.primary.opacity(0.04), in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1).allowsHitTesting(false))
+    }
+}
+
 private func routineNewTabPlace(_ key: Hotkey?, plates: Bool = false) -> String {
     key.map { "New Tab (\(plates ? $0.settingsHint : $0.text))" } ?? "New Tab"
 }
@@ -338,23 +372,42 @@ final class RoutineEditing: ObservableObject {
 /// The routine as Commands' editor has a command: its prompt down the left,
 /// with the tabs it works in over it, and down the right its name, when it
 /// runs, what runs it, what it may do and how it says what it found.
-private struct RoutineEditor: View {
+@MainActor
+final class RoutineDraft: ObservableObject {
+    @Published var draft: Routine
+    @Published var parts: RoutineWhen.Parts
+
+    init(_ routine: Routine) {
+        draft = routine
+        parts = RoutineWhen.split(routine.when)
+    }
+}
+
+struct RoutineEditor: View {
     let browser: Browser
     let isNew: Bool
+    var onClose: (() -> Void)?
     /// Its when as it was kept: unchanged, its runs keep their count.
     private let saved: String
     @ObservedObject private var newTabKey = Keymap.shared.slot(.newTab)
-    @State private var draft: Routine
-    @State private var parts: RoutineWhen.Parts
+    @StateObject private var editor: RoutineDraft
+    private var draft: Routine {
+        get { editor.draft }
+        nonmutating set { editor.draft = newValue }
+    }
+    private var parts: RoutineWhen.Parts {
+        get { editor.parts }
+        nonmutating set { editor.parts = newValue }
+    }
     @State private var trying: String?
     @ObservedObject private var agents = Agents.shared
     @Environment(\.dismiss) private var dismiss
 
-    init(browser: Browser, sheet: RoutineEditing.Sheet) {
+    init(browser: Browser, sheet: RoutineEditing.Sheet, editor: RoutineDraft? = nil, onClose: (() -> Void)? = nil) {
         self.browser = browser
+        self.onClose = onClose
         isNew = sheet.isNew
-        _draft = State(initialValue: sheet.routine)
-        _parts = State(initialValue: RoutineWhen.split(sheet.routine.when))
+        _editor = StateObject(wrappedValue: editor ?? RoutineDraft(sheet.routine))
         saved = sheet.routine.when
     }
 
@@ -372,104 +425,173 @@ private struct RoutineEditor: View {
         (!draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || command != nil) && Routines.schedule(when) != nil
     }
 
+    private func finish() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
-                    caption("Tabs it works in")
-                    RoutineTabs(browser: browser, tabs: Binding(get: { draft.tabs ?? [] }, set: { draft.tabs = $0.isEmpty ? nil : $0 }))
-                        .padding(.bottom, 10)
-                    caption(command == nil ? "Prompt" : "Also tell it")
-                    ThreadTextEditor(text: $draft.prompt)
-                        .font(.system(size: 13))
-                        .scrollContentBackground(.hidden)
-                        .padding(6)
-                        .background(Color.primary.opacity(0.04), in: RoutineEditor.box)
-                        .overlay(RoutineEditor.box.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
-                        .frame(maxHeight: .infinity)
-                        .accessibilityLabel("Prompt")
-                    Text(command.map { "Runs \(SelectionCommand.menuTitle($0.name)) on each tab. Use {since}, {date} and {memory}" }
-                         ?? "Use {since}, {date}, {tabs} and {memory}")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                VStack(alignment: .leading, spacing: 16) {
-                    field("Name") {
-                        TextField(Routine.name(from: draft.prompt).isEmpty ? "Morning check" : Routine.name(from: draft.prompt),
-                                  text: Binding(get: { draft.title ?? "" }, set: { draft.title = $0.isEmpty ? nil : $0 }))
-                            .textFieldStyle(.roundedBorder)
-                            .labelsHidden()
-                    }
-                    field("Repeats") {
-                        RoutineWhenFields(parts: $parts, next: nextWords, column: Self.column)
-                    }
-                    if !browser.selectionCommands.commands.filter(\.runsOnPages).isEmpty {
-                        field("Command") {
-                            ChoiceMenu(title: "Command", options: [("None, the Prompt", String?.none)]
-                                       + browser.selectionCommands.commands.filter(\.runsOnPages).map { (SelectionCommand.menuTitle($0.name), Optional($0.id)) },
-                                       selection: $draft.command, width: Self.face)
-                        }
-                    }
-                    field("Model") {
-                        ModelField(choice: modelChoice, automatic: ("Default", ModelDefaults.shared.name(.tasks)), follows: .tasks, width: Self.face)
-                    }
-                    field("Reasoning effort") {
-                        if AgentPlan.isPlan(draft.cli) {
-                            EffortField(choice: modelChoice, width: Self.face)
-                        } else {
-                            Text("As the Tasks default").foregroundStyle(.secondary)
-                        }
-                    }
-                    field("May") {
-                        ChoiceMenu(title: "May", options: [("Only Read", "read"), ("Ask Before Acting", "ask"), ("As Agents Settings Say", "agents")],
-                                   selection: Binding(get: { draft.may ?? "read" }, set: { draft.may = $0 == "read" ? nil : $0 }), width: Self.face)
-                    }
-                    field("Tell me") {
-                        ChoiceMenu(title: "Tell me", options: [("Quietly, in \(routineNewTabPlace(newTabKey.keys))", "quiet"), ("When It Finds Something", "found"), ("Every Time", "always")],
-                                   selection: Binding(get: { draft.tell ?? "quiet" }, set: { draft.tell = $0 == "quiet" ? nil : $0 }), width: Self.face)
-                    }
-                    // What it finds as a folder it keeps, rather than an answer
-                    // (LiveFolders, the `routine` source).
-                    VStack(alignment: .leading, spacing: 2) {
-                        Toggle("Keep what it finds in a folder", isOn: Binding(get: { draft.folder == true }, set: { draft.folder = $0 ? true : nil }))
-                            .toggleStyle(.checkbox)
-                        Text("New ones come in, ones that no longer fit go")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 20)
+        Group {
+            if onClose != nil {
+                GeometryReader { geometry in
+                    ScrollView {
+                        content(available: max(180, geometry.size.width - 32))
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(width: Self.column, alignment: .topLeading)
-            }
-            HStack(spacing: 8) {
-                if !isNew {
-                    Button("Delete", role: .destructive) {
-                        _ = Routines.shared.remove(draft.id)
-                        dismiss()
-                    }
-                    .buttonStyle(.yab(.quiet, .regular, tint: ButtonCSS.danger))
-                }
-                Button("Try Now") { try_() }
-                    .buttonStyle(.yab(.secondary, .regular))
-                    .disabled(!ready || trialLive)
-                Text(trialWords)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.yab(.secondary, .regular))
-                Button("Save") { save() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.yab(.primary, .regular))
-                    .disabled(!ready)
+            } else {
+                content(available: 672)
+                    .padding(24)
+                    .frame(width: 720, height: 640)
             }
         }
-        .padding(24)
-        .frame(width: 720, height: 640)
-        .onDisappear { Routines.shared.cancelDraft(draft.id) }
+        .onDisappear { if onClose == nil { Routines.shared.cancelDraft(draft.id) } }
+    }
+
+    private func content(available: CGFloat) -> some View {
+        let embedded = onClose != nil
+        let twoColumns = embedded && available >= 560
+        let column = embedded ? (twoColumns ? (available - 20) / 2 : available) : Self.column
+        return VStack(alignment: .leading, spacing: 20) {
+            if embedded {
+                promptFields
+                optionsGrid(column: column, twoColumns: twoColumns)
+            } else {
+                HStack(alignment: .top, spacing: 24) {
+                    promptFields
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    optionsGrid(column: column, twoColumns: false)
+                        .frame(width: column, alignment: .topLeading)
+                }
+            }
+            if embedded && available < 480 {
+                VStack(alignment: .leading, spacing: 10) {
+                    footerButtons
+                    Text(trialWords).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if !isNew {
+                        Button("Delete", role: .destructive) {
+                            _ = Routines.shared.remove(draft.id)
+                            finish()
+                        }
+                        .buttonStyle(.yab(.quiet, .regular, tint: ButtonCSS.danger))
+                    }
+                    Button("Try Now") { try_() }
+                        .buttonStyle(.yab(.secondary, .regular))
+                        .disabled(!ready || trialLive)
+                    Text(trialWords)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    finishButtons
+                }
+            }
+        }
+    }
+
+    private var footerButtons: some View {
+        HStack(spacing: 8) {
+            if !isNew {
+                Button("Delete", role: .destructive) {
+                    _ = Routines.shared.remove(draft.id)
+                    finish()
+                }
+                .buttonStyle(.yab(.quiet, .regular, tint: ButtonCSS.danger))
+            }
+            Button("Try Now") { try_() }
+                .buttonStyle(.yab(.secondary, .regular))
+                .disabled(!ready || trialLive)
+            Spacer(minLength: 0)
+            finishButtons
+        }
+    }
+
+    private var finishButtons: some View {
+        Group {
+            Button("Cancel") { finish() }
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.yab(.secondary, .regular))
+            Button("Save") { save() }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.yab(.primary, .regular))
+                .disabled(!ready)
+        }
+    }
+
+    private var promptFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            caption("Tabs it works in")
+            RoutineTabs(browser: browser, tabs: Binding(get: { draft.tabs ?? [] }, set: { draft.tabs = $0.isEmpty ? nil : $0 }))
+                .padding(.bottom, 10)
+            caption(command == nil ? "Prompt" : "Also tell it")
+            ThreadTextEditor(text: $editor.draft.prompt)
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(Color.primary.opacity(0.04), in: RoutineEditor.box)
+                .overlay(RoutineEditor.box.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1))
+                .frame(minHeight: onClose == nil ? 0 : 140, maxHeight: onClose == nil ? .infinity : 200)
+                .accessibilityLabel("Prompt")
+            Text(command.map { "Runs \(SelectionCommand.menuTitle($0.name)) on each tab. Use {since}, {date} and {memory}" }
+                 ?? "Use {since}, {date}, {tabs} and {memory}")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func optionsGrid(column: CGFloat, twoColumns: Bool) -> some View {
+        let face = max(1, column - 2 * ButtonSize.large.padding)
+        let columns = Array(repeating: GridItem(.fixed(column), spacing: 20, alignment: .topLeading), count: twoColumns ? 2 : 1)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+            field("Name") {
+                TextField(Routine.name(from: draft.prompt).isEmpty ? "Morning check" : Routine.name(from: draft.prompt),
+                          text: Binding(get: { draft.title ?? "" }, set: { draft.title = $0.isEmpty ? nil : $0 }))
+                    .modifier(RoutineInputStyle())
+                    .labelsHidden()
+            }
+            field("Repeats") {
+                RoutineWhenFields(parts: $editor.parts, next: nextWords, column: column, roomy: true)
+            }
+            if !browser.selectionCommands.commands.filter(\.runsOnPages).isEmpty {
+                field("Command") {
+                    ChoiceMenu(title: "Command", options: [("None, the Prompt", String?.none)]
+                               + browser.selectionCommands.commands.filter(\.runsOnPages).map { (SelectionCommand.menuTitle($0.name), Optional($0.id)) },
+                               selection: $editor.draft.command, width: face)
+                }
+            }
+            field("Model") {
+                ModelField(choice: modelChoice, automatic: ("Default", ModelDefaults.shared.name(.tasks)), follows: .tasks, width: face)
+            }
+            field("Reasoning effort") {
+                if AgentPlan.isPlan(draft.cli) {
+                    EffortField(choice: modelChoice, width: face)
+                } else {
+                    Text("As the Tasks default").foregroundStyle(.secondary)
+                }
+            }
+            field("May") {
+                ChoiceMenu(title: "May", options: [("Only Read", "read"), ("Ask Before Acting", "ask"), ("As Agents Settings Say", "agents")],
+                           selection: Binding(get: { draft.may ?? "read" }, set: { draft.may = $0 == "read" ? nil : $0 }), width: face)
+            }
+            field("Tell me") {
+                ChoiceMenu(title: "Tell me", options: [("Quietly, in \(routineNewTabPlace(newTabKey.keys))", "quiet"), ("When It Finds Something", "found"), ("Every Time", "always")],
+                           selection: Binding(get: { draft.tell ?? "quiet" }, set: { draft.tell = $0 == "quiet" ? nil : $0 }), width: face)
+            }
+            // What it finds as a folder it keeps, rather than an answer
+            // (LiveFolders, the `routine` source).
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Keep what it finds in a folder", isOn: Binding(get: { draft.folder == true }, set: { draft.folder = $0 ? true : nil }))
+                    .toggleStyle(.checkbox)
+                Text("New ones come in, ones that no longer fit go")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 20)
+            }
+        }
+        .controlSize(.large)
     }
 
     private static let box = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
@@ -518,7 +640,7 @@ private struct RoutineEditor: View {
         let routine = made()
         if case .success = Routines.shared.put(routine) {
             if routine.folder == true { browser.prefs.usesLiveFolders = true }
-            dismiss()
+            finish()
         }
     }
 
@@ -660,10 +782,13 @@ private struct RoutineWhenFields: View {
     @Binding var parts: RoutineWhen.Parts
     let next: String?
     let column: CGFloat
+    var roomy = false
+
+    private var inset: CGFloat { 2 * (roomy ? ButtonSize.large.padding : ButtonSize.small.padding) }
 
     /// A menu's face across the column, and two side by side.
-    private var whole: CGFloat { column - 2 * ButtonSize.small.padding }
-    private var half: CGFloat { (column - 8) / 2 - 2 * ButtonSize.small.padding }
+    private var whole: CGFloat { max(1, column - inset) }
+    private var half: CGFloat { max(1, (column - 8) / 2 - inset) }
     private static let time: CGFloat = 72
 
     var body: some View {

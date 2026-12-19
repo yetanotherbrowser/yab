@@ -63,6 +63,12 @@ enum Session {
         /// Missing in older sessions means WebKit. Unknown future names are
         /// retained as text and resolve to WebKit in this version.
         var engine: String? = nil
+        /// Local note content. Nil for ordinary web tabs.
+        var note: String? = nil
+        var attachedNote: String? = nil
+        var attachedNoteShown: Bool? = nil
+        var attachedNoteLeading: Bool? = nil
+        var attachedNoteShare: Double? = nil
         var engineKind: PageEngineKind { engine.flatMap(PageEngineKind.init(rawValue:)) ?? .webKit }
         /// The engine this entry's tab comes back on.
         @MainActor var restoredEngine: PageEngineKind {
@@ -109,6 +115,7 @@ enum Session {
     /// every other tab with no such page is, deleted it at the next
     /// relaunch, and with sync on, on every device.
     @MainActor static func address(of tab: Tab) -> URL? {
+        if tab.note != nil, let url = tab.address, NotePage.matches(url) { return url }
         if let url = tab.pending ?? tab.address, writes(url, pinned: tab.pin != nil) { return url }
         guard tab.pin != nil || tab.kept, let home = tab.home, writes(home, pinned: true) else { return nil }
         return home

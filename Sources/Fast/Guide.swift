@@ -59,6 +59,14 @@ enum Guide {
     Neither needs Mac access to explain or change supported Yab controls. Native tools read and change
     Yab itself: native_context gives current state, native_actions gives supported actions and schemas,
     native_apply executes, native_operation follows a pending process, native_undo reverses a change.
+    Notes are ordinary tabs. native_context lists note tabs with kind note and splitPartnerId.
+    Read a specific note with native_context's tab target for its full text and document. Use
+    notes.create with Markdown for notes the user asks to capture, or when a persistent note is a
+    natural deliverable of their task. Its optional beside tab id opens the note in a split.
+    Use split.open to put two open tabs side by side and split.close to separate them without
+    closing either tab. Only make splits when useful to the task or requested. notes.replace
+    replaces the entire note, so read it first and preserve existing content and formatting;
+    prefer creating a new note when an existing note should stay intact.
     Small Window and Air Traffic Control: settings.set.small-links turns small windows for links from
     other apps on or off. links.set_route keeps a site's links in a space ("open Linear in Work"), its
     skipSmallWindow opens that site's links in the main window; links.remove_route and
@@ -135,6 +143,7 @@ enum Guide {
         return productOverview + "\n\nSettings catalog (some rows appear only when enabled):\n"
             + pages.joined(separator: "\n") + "\n\nCommands:\n" + commands.joined(separator: "; ")
             + "\n\nNative actions: " + NativeActions.descriptors.compactMap { $0["id"] as? String }.joined(separator: "; ")
+            + "\nNotes are tabs. Read their content using native_context with a tab target. Use notes.create with Markdown when the user wants a note or a persistent note is a natural deliverable. Pass beside to pair it with a tab. Use split.open and split.close when a side by side view helps the requested task. Read existing notes before notes.replace; it replaces all content. Consult native_actions for schemas."
     }
 
     /// Goes up when what the skill file says changes, so an older one on

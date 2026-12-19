@@ -120,6 +120,9 @@ struct AddressBar: View {
                 // Appearance › Back and forward), as Arc's toolbar has them.
                 if helmed || doorLeads {
                     HStack(spacing: Door.Size.band.gap) {
+                        if half {
+                            SplitGrip()
+                        }
                         if doorLeads {
                             ColumnDoor(browser: browser, prefs: browser.prefs)
                                 .environment(\.doorSize, .header)
@@ -201,10 +204,9 @@ struct AddressBar: View {
                         .opacity(quiet ? 0 : 1)
                         .allowsHitTesting(!quiet)
                 }
-                // Split View, last at the band's end, as Arc keeps its own:
-                // in a half that place is the half's way out below.
+                // Add a page, note, or chat from the end of the band.
                 if leave == nil, !half, !browser.inMail, !tab.isBlank, browser.canHost(tab) {
-                    Door(icon: "split.view", help: "Split View", shortcut: "Split View") { browser.focus(tab); browser.splitView() }
+                    SplitAddDoor(browser: browser, tab: tab, inBand: true)
                         .bandControl()
                 }
                 if let leave {
@@ -243,7 +245,7 @@ struct AddressBar: View {
         // A half's band is its handle: carried over the other half, the two
         // change places (SplitDeck, as a pair's chip carried there does).
         .contentShape(Rectangle())
-        .gesture(carry, including: half ? .all : .subviews)
+        .modifier(SplitBandCarry(tab: half ? tab : nil, browser: browser))
         .background {
             UnevenRoundedRectangle(
                 topLeadingRadius: corner, bottomLeadingRadius: 0,
@@ -281,30 +283,6 @@ struct AddressBar: View {
         // its menu. SteadyMenu lets ordinary clicks and window drags through.
         .steadyMenu(actions: true) { AddressMenu(browser: browser, tab: tab) }
     }
-
-    /// The band taken by the hand: the deck has the half from the first
-    /// move, and every move after is its alone, nothing here changes until
-    /// it is let go.
-    private var carry: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .onChanged { value in
-                if !carryTried {
-                    carryTried = true
-                    let start = value.startLocation
-                    carrying = SplitDeck.shared.begin(tab, in: browser, at: start,
-                                                      home: CGRect(x: start.x - 90, y: start.y - 14, width: 180, height: 28))
-                }
-                if carrying { SplitDeck.shared.move(to: value.location) }
-            }
-            .onEnded { _ in
-                if carrying, let drop = SplitDeck.shared.end() { browser.dropSplit(tab, drop) }
-                carrying = false
-                carryTried = false
-            }
-    }
-
-    @State private var carrying = false
-    @State private var carryTried = false
 
     /// The bookmarks' row keeps the doors' old air at its ends.
     static let shelfRim: CGFloat = 6
