@@ -170,6 +170,30 @@ struct MenuCommandCatalogTests {
         }
     }
 
+    @Test func sleepingTheSpaceLeadsHistoryAndSuggestions() throws {
+        try withPage { browser, _ in
+            let spaces = browser.prefs.usesSpaces
+            browser.prefs.usesSpaces = true
+            let loaded = browser.open(URL(string: "about:blank#space-sleep")!, foreground: false)
+            defer {
+                browser.prefs.usesSpaces = spaces
+                loaded.close()
+            }
+            let url = URL(string: "https://sleep.example.test/space")!
+            browser.history = History([Visit(url: url.absoluteString, key: Address.pretty(url),
+                title: "Put Space to Sleep", count: 200, last: Date(), typed: 100)])
+            #expect(Command.sleepSpace.available(in: browser))
+            for words in ["Put Space to Sleep", "sleep space"] {
+                browser.replaceTyped(words)
+                #expect(browser.offers.first?.kind == .command(.sleepSpace), "\(words)")
+                let merged = SearchSuggestions.merge([
+                    Suggestion(key: words + " chrome", title: "", url: nil, kind: .suggested)
+                ], into: browser.offers, lead: browser.query.lead)
+                #expect(merged.list.first?.kind == .command(.sleepSpace), "\(words)")
+            }
+        }
+    }
+
     @Test func addingExtensionsLeadsHistoryAndSuggestionsAndAppearsInActions() throws {
         try withPage { browser, _ in
             let url = URL(string: "https://extension.example.test/add")!

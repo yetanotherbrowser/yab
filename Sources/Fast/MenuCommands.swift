@@ -25,7 +25,7 @@ enum MenuCommands {
         .sharePage, .back, .forward, .nextTab, .previousTab, .renameTab, .pickAllTabs, .keepTab, .releaseTab,
         .sleepTabs, .muteTab, .unmuteTab, .editPinnedURL, .clearToday, .tidyTabs,
         .moveTabToWindow, .smallWindow, .reopenWindow, .fullScreen, .exitFullScreen, .undoBrowserAction,
-        .newSpace, .switchSpace, .moveToSpace, .renameSpace, .deleteSpace,
+        .newSpace, .switchSpace, .moveToSpace, .renameSpace, .sleepSpace, .deleteSpace,
         .moveToFolder, .moveOutOfFolder, .renameFolder, .newFolderInside, .ungroupFolder, .newLiveFolder,
         .pasteAndGo, .muteSite, .unmuteSite, .translatePage, .showOriginalPage, .fillForm,
         .copyPageMarkdown, .savePageMarkdown, .captureFullPage, .keepPeek, .splitPeek,
@@ -175,6 +175,8 @@ enum MenuCommands {
                 SpaceTray.changeEmoji(of: space, browser: browser)
             }
         }
+        add(.sleepSpace, "Put Space to Sleep", ["sleep space", "suspend space", "unload space"], symbol: "yab.sleepa",
+            when: { spaces($0) && $0.canSleepSpace($0.spaceID) }) { $0.sleepSpace($0.spaceID) }
         add(.deleteSpace, "Delete Space…", ["delete space"], symbol: "trash",
             when: { spaces($0) && $0.canDeleteSpace($0.spaceID) && $0.spaceID != Space.mailID }) { browser in
             if let space = browser.spaces.first(where: { $0.id == browser.spaceID }) {
