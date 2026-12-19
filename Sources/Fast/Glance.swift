@@ -1063,6 +1063,7 @@ struct GlanceLayer: View {
     /// window's are read.
     @ObservedObject private var watched = Folders.shared
     private var folders: Folders { browser.folderBook }
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var height: CGFloat = 0
     @State private var folderHeight: CGFloat = 0
@@ -1071,6 +1072,7 @@ struct GlanceLayer: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let appearance = LookMode(rawValue: browser.prefs.lookMode)?.scheme ?? colorScheme
             let window = proxy.size
             let origin = proxy.frame(in: .global).origin
             ZStack(alignment: .topLeading) {
@@ -1158,6 +1160,7 @@ struct GlanceLayer: View {
                 }
             }
             .frame(width: window.width, height: window.height, alignment: .topLeading)
+            .environment(\.colorScheme, appearance)
         }
         // Nothing here takes the pointer but a folder's preview.
         .allowsHitTesting(glance.taking)
@@ -1391,7 +1394,6 @@ private struct GlanceBody<Extra: View>: View {
     @ViewBuilder let extra: () -> Extra
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: TabGlance.corner, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
             // The page's picture only when the card has nothing to say of
             // it: a pull request's picture says less than its line does.
@@ -1420,16 +1422,7 @@ private struct GlanceBody<Extra: View>: View {
             extra()
         }
         .frame(width: TabGlance.width)
-        // No clip over the whole card, which would be a mask every frame it
-        // moves, and a shadow from a path rather than worked out from what
-        // is drawn, which would be another.
-        .background {
-            ZStack {
-                CardShadow()
-                shape.fill(Palette.ground)
-            }
-        }
-        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 1))
+        .modifier(ActionMenuGlass(corner: TabGlance.corner))
         .onAppear { holding(gist.action != nil) }
         .onChange(of: gist.action != nil) { _, has in holding(has) }
     }
