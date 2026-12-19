@@ -189,6 +189,50 @@ import Testing
         #expect(try boolean(context, "bridgeWindow[Symbol.for('yab.share.worker')].sound('sound-id', 'f.1', 48000, 'AQID')") == false)
     }
 
+    /// A shared WebKit tab's sound (ExtensionTabAudio): on Yab's word, the
+    /// page's stream has the tab's sound beside its picture, as a Chromium
+    /// browser gives it, and both end with the share.
+    @Test func aSharedTabsSoundComesWithItsPicture() throws {
+        let context = try page()
+        try evaluate(context, Self.sound)
+        try evaluate(context, """
+        begin(); prepareOwn('own-id');
+        (function (window, id) { \(ShareScript.transport("api.prepareSound(id)")) })(bridgeWindow, 'own-id');
+        api.answer(requestToken, { choice: 'own', id: 'own-id', surface: 'browser', label: 'Shared tab', width: 1200, height: 800, sound: true });
+        sendFormat(); sendChunk(true, 1); decoders[0].emit(new Frame());
+        """)
+        #expect(try word(context, "settled") == "resolved")
+        #expect(try number(context, "result.getTracks().length") == 2)
+        #expect(try boolean(context, "result.getTracks()[0] === canvasStreams[0].tracks[0]"))
+        #expect(try boolean(context, "result.getTracks()[1] === audioContexts[0].out.stream.tracks[0]"))
+        #expect(try word(context, "result.getTracks()[1].label") == "Tab audio")
+        #expect(try boolean(context, "bridgeWindow[Symbol.for('yab.share.worker')].sound('own-id', 'f.1', 48000, 'AQID')"))
+
+        // Yab ends it, its side first as Share.end does: the sound's
+        // context is closed, and both of the page's tracks end.
+        #expect(try boolean(context, "(function (window, id) { \(ShareScript.transport("api.end(id)")) })(bridgeWindow, 'own-id')"))
+        #expect(try boolean(context, "api.end('own-id', requestToken)"))
+        #expect(try boolean(context, "result.getTracks().every(function (track) { return track.events.indexOf('ended') >= 0; })"))
+        #expect(try boolean(context, "audioContexts[0].closed"))
+    }
+
+    /// The page saying its share has sound makes no sound track: Yab's side
+    /// makes one only for an id Yab prepared, and the picture goes alone.
+    @Test func thePageCantGiveItsShareASound() throws {
+        let context = try page()
+        try evaluate(context, Self.sound)
+        try evaluate(context, """
+        begin(); prepareOwn('own-id');
+        api.answer(requestToken, { choice: 'own', id: 'own-id', surface: 'browser', label: 'Shared tab', width: 1200, height: 800, sound: true });
+        sendFormat(); sendChunk(true, 1); decoders[0].emit(new Frame());
+        """)
+        #expect(try word(context, "settled") == "resolved")
+        #expect(try number(context, "result.getTracks().length") == 1)
+        #expect(try number(context, "audioContexts.length") == 0)
+        // Only the picture's listener is left: the sound's asked and let go.
+        #expect(try number(context, "eventListeners['yab-share-track'].length") == 1)
+    }
+
     private static let sound = #"""
     var audioContexts = [];
     function AudioContext() {
