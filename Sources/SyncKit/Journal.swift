@@ -81,15 +81,25 @@ public final class Journal: @unchecked Sendable {
     }
 
     /// Changes made here that the server hasn't taken, with the version of
-    /// each that this device last had from it.
+    /// each that this device last had from it. A row that can't be read
+    /// doesn't count toward `limit`: enough of them first in the order hid
+    /// every change after them, and none of those ever went up.
     public func pending(limit: Int = 500, excluding collections: Set<String> = []) -> [(record: Record, version: Int64)] {
         queue.sync {
             let excluded = collections.sorted()
             let clause = excluded.isEmpty ? "" : " AND collection NOT IN (" + excluded.map { _ in "?" }.joined(separator: ",") + ")"
-            let values: [Any] = excluded.map { $0 as Any } + [Int64(limit)]
-            return rows("SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ?", values).compactMap { row in
-                decode(row[0]).map { ($0, (row[1] as? Int64) ?? 0) }
+            var out: [(record: Record, version: Int64)] = []
+            var passed = 0
+            while out.count < limit {
+                let values: [Any] = excluded.map { $0 as Any } + [Int64(limit), Int64(passed)]
+                let page = rows("SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ? OFFSET ?", values)
+                for row in page where out.count < limit {
+                    if let record = decode(row[0]) { out.append((record, (row[1] as? Int64) ?? 0)) }
+                }
+                passed += page.count
+                if page.count < limit { break }
             }
+            return out
         }
     }
 
