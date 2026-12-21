@@ -31,6 +31,52 @@ import WebKit
 /// search, ↑↓ and Return to pick one, which comes out under the shut
 /// folder as the tab in front. It takes the pointer, and holds while the
 /// pointer is on its way from the folder to it or over it.
+/// Geometric safe corridor from a previous pointer position toward an open
+/// preview's near edge. Sidebar previews use horizontal travel toward the
+/// left or right edge; top-strip and bookmark previews use vertical travel.
+enum GlanceAim {
+    enum Axis { case horizontal, vertical }
+
+    static let pad: CGFloat = 8
+
+    static func contains(origin: CGPoint, point: CGPoint, preview: CGRect, axis: Axis) -> Bool {
+        switch axis {
+        case .horizontal:
+            let edge: CGFloat
+            if origin.x < preview.minX {
+                edge = preview.minX
+            } else if origin.x > preview.maxX {
+                edge = preview.maxX
+            } else {
+                return false
+            }
+            let distance = edge - origin.x
+            guard abs(distance) > 0.5 else { return false }
+            let progress = (point.x - origin.x) / distance
+            guard progress > 0, progress <= 1 else { return false }
+            let low = origin.y + (preview.minY - pad - origin.y) * progress
+            let high = origin.y + (preview.maxY + pad - origin.y) * progress
+            return point.y >= min(low, high) && point.y <= max(low, high)
+        case .vertical:
+            let edge: CGFloat
+            if origin.y < preview.minY {
+                edge = preview.minY
+            } else if origin.y > preview.maxY {
+                edge = preview.maxY
+            } else {
+                return false
+            }
+            let distance = edge - origin.y
+            guard abs(distance) > 0.5 else { return false }
+            let progress = (point.y - origin.y) / distance
+            guard progress > 0, progress <= 1 else { return false }
+            let low = origin.x + (preview.minX - pad - origin.x) * progress
+            let high = origin.x + (preview.maxX + pad - origin.x) * progress
+            return point.x >= min(low, high) && point.x <= max(low, high)
+        }
+    }
+}
+
 @MainActor
 final class TabGlance: ObservableObject {
     /// The tab whose card is up.
@@ -113,6 +159,9 @@ final class TabGlance: ObservableObject {
     var pinLoader: PinLoader = PinList.items
     /// A pointer supplied by an isolated test world, in the tabs' space.
     var pointerLocation: (() -> CGPoint?)?
+    /// Optional aim axis override for isolated tests that verify horizontal or
+    /// vertical corridors without mutating shared `Prefs.shared.sidebar`.
+    var aimAxisOverride: GlanceAim.Axis?
     /// Where the preview is in the window, counted from its top left as
     /// the folders' shapes are.
     var previewFrame: CGRect?
@@ -183,6 +232,15 @@ final class TabGlance: ObservableObject {
     /// Where the pointer last was in the window, and when it last moved
     /// faster than a hand resting on a tab moves it.
     private var last: (spot: CGPoint, at: TimeInterval)?
+    /// Deduplicates `.mouseMoved` events seen by both `TabGlance`'s local
+    /// monitor and `EdgeHandle`'s pre-swallow callback so velocity tracking
+    /// is never skewed by double delivery.
+    private var lastEvent: (timestamp: TimeInterval, location: NSPoint)?
+    /// Bounded diagonal-travel corridor toward the active interactive preview.
+    /// Keeps an adjacent folder or tab from stealing the preview while the
+    /// pointer crosses it diagonally, without extending past its deadline.
+    private var aim: (origin: CGPoint, deadline: TimeInterval)?
+    private var aimDeferred = false
     private var brisk: TimeInterval = 0
     /// When the tab in front came to the front.
     private var since = CACurrentMediaTime()
@@ -203,6 +261,9 @@ final class TabGlance: ObservableObject {
     /// Off a folder with its preview up: long enough for the pointer to
     /// get from the folder across to the preview beside or under it.
     private static let corridor: TimeInterval = 0.35
+    /// Maximum time a diagonal aim corridor can defer switching onto an
+    /// intervening row before normal transfer runs.
+    private static let aimGrace: TimeInterval = 0.35
     private static let grace: TimeInterval = 0.7
     /// A tab in front for less than this was passed through, ⌃Tab going
     /// by it, not looked at: the picture it already has stays.
@@ -289,7 +350,7 @@ final class TabGlance: ObservableObject {
         // says: that can come again for a tab the pointer never left, as the
         // tab is drawn anew, and a leaving can go unheard.
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            AppKitMainThread.sync { self?.moved(event) }
+            AppKitMainThread.sync { self?.observeMouseMoved(event) }
             return event
         } as Any)
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
@@ -333,12 +394,17 @@ final class TabGlance: ObservableObject {
             under = id
             agreed = pointer().map { spot in frame(id)?.contains(spot) ?? false } ?? false
             going?.cancel()
-            // With a card up or just gone, the next one as soon as the
-            // pointer stops on it; the card up stays where it is meanwhile.
-            arm(id, after: shown != nil || shownFolder != nil || Date() < warm ? 0 : Self.dwell)
+            // Defer switching onto a crossed tab while the pointer is moving
+            // diagonally toward an open interactive preview so normal tabs
+            // below a shut folder do not dismiss the folder preview mid-travel.
+            let base = shown != nil || shownFolder != nil || Date() < warm ? 0 : Self.dwell
+            let deferFor = base == 0 && taking && shown != id ? aimRemaining() : 0
+            aimDeferred = deferFor > 0
+            arm(id, after: deferFor > 0 ? deferFor : base)
         } else if under == id {
             under = nil
             if onFace == id { onFace = nil }
+            aimDeferred = false
             coming?.cancel()
             leave()
         }
@@ -363,10 +429,16 @@ final class TabGlance: ObservableObject {
             if underFolder != id { pinRequest = nil }
             underFolder = id
             going?.cancel()
-            armFolder(id, after: shown != nil || shownFolder != nil || Date() < warm ? 0 : Self.dwell)
+            // Defer replacing the open folder preview when crossing a neighbor
+            // folder diagonally toward the preview's near edge.
+            let base = shown != nil || shownFolder != nil || Date() < warm ? 0 : Self.dwell
+            let deferFor = base == 0 && taking && shownFolder != id ? aimRemaining() : 0
+            aimDeferred = deferFor > 0
+            armFolder(id, after: deferFor > 0 ? deferFor : base)
         } else if underFolder == id {
             underFolder = nil
             if shownFolder != id { pinRequest = nil }
+            aimDeferred = false
             coming?.cancel()
             leave()
         }
@@ -436,6 +508,7 @@ final class TabGlance: ObservableObject {
         if bookmarkChips[id] != nil {
             if shownFolder != id { closePreview() }
             shownFolder = id
+            ensureMouseMovedTracking()
             return
         }
         let folders = browser?.folderBook ?? .shared
@@ -447,6 +520,8 @@ final class TabGlance: ObservableObject {
             query = ""
             lit = 0
             inside = false
+            aim = nil
+            aimDeferred = false
             at = nil
             if let frame = folderFrames[id], let room = home?.contentView?.bounds.size {
                 let tall = FolderPreview.height(items(id).count, foot: folder?.nest.flatMap { LiveFolders.foot($0) } != nil)
@@ -456,6 +531,7 @@ final class TabGlance: ObservableObject {
         }
         if searching != search { searching = search }
         if shownFolder != id { shownFolder = id }
+        ensureMouseMovedTracking()
     }
 
     private func closePreview() {
@@ -467,6 +543,8 @@ final class TabGlance: ObservableObject {
         searchWindow = nil
         beforeSearch = nil
         through = nil
+        aim = nil
+        aimDeferred = false
         if searching { searching = false }
         if holds { holds = false }
         if !query.isEmpty { query = "" }
@@ -610,6 +688,7 @@ final class TabGlance: ObservableObject {
             if opening {
                 self.searching = true
                 self.shownFolder = key
+                self.ensureMouseMovedTracking()
             }
         }
     }
@@ -727,11 +806,18 @@ final class TabGlance: ObservableObject {
             if let hush, hush.contains(spot) { return }
             if !frame.contains(spot) { return }
         }
-        let calm = ProcessInfo.processInfo.systemUptime - brisk
+        let now = ProcessInfo.processInfo.systemUptime
+        if taking, shownFolder != id, let active = aim, now < active.deadline {
+            aimDeferred = true
+            later(active.deadline - now, into: &coming) { [weak self] in self?.readyFolder(id) }
+            return
+        }
+        let calm = now - brisk
         if calm < Self.settle {
             later(Self.settle - calm, into: &coming) { [weak self] in self?.readyFolder(id) }
             return
         }
+        aimDeferred = false
         shown = nil
         agent = false
         open(id)
@@ -749,11 +835,18 @@ final class TabGlance: ObservableObject {
                 if frame.contains(spot) { agreed = true } else if agreed { return }
             }
         }
-        let calm = ProcessInfo.processInfo.systemUptime - brisk
+        let now = ProcessInfo.processInfo.systemUptime
+        if taking, shown != id, let active = aim, now < active.deadline {
+            aimDeferred = true
+            later(active.deadline - now, into: &coming) { [weak self] in self?.ready(id) }
+            return
+        }
+        let calm = now - brisk
         if calm < Self.settle {
             later(Self.settle - calm, into: &coming) { [weak self] in self?.ready(id) }
             return
         }
+        aimDeferred = false
         show(id, agent: onFace == id)
     }
 
@@ -771,6 +864,81 @@ final class TabGlance: ObservableObject {
         }
     }
 
+    /// Processes a window-local `.mouseMoved` event once even when both the
+    /// local monitor and `EdgeHandle`'s pre-swallow hook observe the same event.
+    func observeMouseMoved(_ event: NSEvent) {
+        if let prev = lastEvent,
+           prev.timestamp == event.timestamp,
+           prev.location == event.locationInWindow {
+            return
+        }
+        lastEvent = (event.timestamp, event.locationInWindow)
+        moved(event)
+    }
+
+    /// Mirrors SwiftUI `.onHover` on interactive previews (`FolderPreview` and
+    /// `PinPreview`) so entering the panel holds it open even if a `.mouseMoved`
+    /// event was missed, while leaving only clears `inside` outside `previewFrame`.
+    func previewHover(_ on: Bool) {
+        guard taking else { return }
+        if on {
+            inside = true
+            aim = nil
+            aimDeferred = false
+            going?.cancel()
+            coming?.cancel()
+        } else {
+            if let spot = pointer(), covers(spot) { return }
+            guard inside else { return }
+            inside = false
+            if under == nil, underFolder == nil { leave() }
+        }
+    }
+
+    private var aimAxis: GlanceAim.Axis {
+        if let aimAxisOverride { return aimAxisOverride }
+        let isBookmark = shownFolder.map { bookmarkChips[$0] != nil } ?? false
+        return browser?.prefs.sidebar == true && !isBookmark ? .horizontal : .vertical
+    }
+
+    /// Ensures the hosting window delivers `.mouseMoved` events before any web
+    /// page commits so hover previews in fresh windows track pointer entry and
+    /// exit through the local `.mouseMoved` monitor.
+    func ensureMouseMovedTracking(in window: NSWindow? = nil) {
+        guard let target = window ?? home, !target.acceptsMouseMovedEvents else { return }
+        target.acceptsMouseMovedEvents = true
+    }
+
+    private func onShownAnchor(_ spot: CGPoint) -> Bool {
+        if let id = shownFolder, let frame = folderFrames[id]?.insetBy(dx: -1, dy: -1), frame.contains(spot) {
+            return true
+        }
+        if let id = shown, let frame = frame(id), frame.contains(spot) {
+            return true
+        }
+        return false
+    }
+
+    private func aimRemaining(at spot: CGPoint? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        guard taking, let box = previewFrame else {
+            aim = nil
+            return 0
+        }
+        if let active = aim {
+            if now < active.deadline { return active.deadline - now }
+            aim = nil
+            return 0
+        }
+        guard let prev = last?.spot, let point = spot ?? pointer(),
+              !onShownAnchor(point), !covers(point),
+              hypot(point.x - prev.x, point.y - prev.y) > 0.5,
+              GlanceAim.contains(origin: prev, point: point, preview: box, axis: aimAxis) else {
+            return 0
+        }
+        aim = (origin: prev, deadline: now + Self.aimGrace)
+        return Self.aimGrace
+    }
+
     private func moved(_ event: NSEvent) {
         guard let window = event.window, window === home, let spot = spot(event.locationInWindow, in: window) else { return }
         moved(to: spot)
@@ -778,6 +946,7 @@ final class TabGlance: ObservableObject {
 
     func moved(to spot: CGPoint) {
         let now = ProcessInfo.processInfo.systemUptime
+        let previous = last?.spot
         if let last {
             let travel = hypot(spot.x - last.spot.x, spot.y - last.spot.y)
             if travel / max(now - last.at, 1.0 / 120) > Self.rest { brisk = now }
@@ -790,7 +959,37 @@ final class TabGlance: ObservableObject {
            NSEvent.pressedMouseButtons == 0, !covered {
             inside = false
             through = nil
+            aim = nil
+            aimDeferred = false
             hover(tab.id, true)
+        }
+        // Update the diagonal aim corridor before row exits/entries run so
+        // crossing an adjacent folder or tab toward `previewFrame` holds the
+        // open preview, while turning off-corridor releases any deferred switch.
+        if !taking || previewFrame == nil || covers(spot) || onShownAnchor(spot) || favorite(at: spot) != nil {
+            aim = nil
+            aimDeferred = false
+        } else if let box = previewFrame {
+            if let prev = previous, hypot(spot.x - prev.x, spot.y - prev.y) > 0.5 {
+                if GlanceAim.contains(origin: prev, point: spot, preview: box, axis: aimAxis) {
+                    if aim == nil {
+                        aim = (origin: prev, deadline: now + Self.aimGrace)
+                    }
+                } else {
+                    aim = nil
+                    if aimDeferred {
+                        aimDeferred = false
+                        if let id = underFolder {
+                            armFolder(id, after: 0)
+                        } else if let id = under {
+                            arm(id, after: 0)
+                        }
+                    }
+                }
+            }
+            if let active = aim, now >= active.deadline {
+                aim = nil
+            }
         }
         // Off the tab whether or not its hovering said so, once where it is
         // said to be has held the pointer: until then the tab's own word.
@@ -811,7 +1010,10 @@ final class TabGlance: ObservableObject {
             let over = covers(spot)
             if over, !inside {
                 inside = true
+                aim = nil
+                aimDeferred = false
                 going?.cancel()
+                coming?.cancel()
             } else if !over, inside {
                 inside = false
                 // Off it onto a row heard through it: that row now.
@@ -927,8 +1129,11 @@ final class TabGlance: ObservableObject {
             // The next card says for itself whether it has a button.
             if holds { holds = false }
             inside = false
+            aim = nil
+            aimDeferred = false
             shown = id
         }
+        ensureMouseMovedTracking()
     }
 
     /// The tab's card up has a button, or no longer has one.
@@ -1132,6 +1337,7 @@ struct GlanceLayer: View {
                         let spot = preview(local, in: window, height: halves ? nil : PinPreview.height(glance.pinItems.count))
                         PinPreview(browser: browser, glance: glance, heading: folder.title,
                                    halves: halves)
+                            .onHover { glance.previewHover($0) }
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box in
                                 folderHeight = box.height
                                 glance.previewFrame = box
@@ -1139,8 +1345,14 @@ struct GlanceLayer: View {
                             .padding(.leading, spot.x)
                             .padding(.top, spot.y)
                     } else if glance.searching {
-                        let spot = preview(local, in: window)
+                        // Compute the initial height from the folder's known rows and
+                        // optional live footer so bottom-edge or upward-opening cards
+                        // do not jump from a stale `folderHeight` after the first frame.
+                        let foot = folders.folder(id)?.nest.flatMap { LiveFolders.foot($0) } != nil
+                        let expectedHeight = FolderPreview.height(glance.items(id).count, foot: foot)
+                        let spot = preview(local, in: window, height: expectedHeight)
                         FolderPreview(browser: browser, glance: glance, id: id, title: folder.title)
+                            .onHover { glance.previewHover($0) }
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { box in
                                 folderHeight = box.height
                                 glance.previewFrame = box
@@ -1199,19 +1411,37 @@ struct GlanceLayer: View {
     /// A folder's preview: its search level with the folder, beside the
     /// column; under the folder, lined up with it, on the strip.
     private func preview(_ folder: CGRect, in window: CGSize, height: CGFloat? = nil) -> CGPoint {
+        let pin = glance.shownFolder.map(TabGlance.isPin) == true
+        return Self.previewOrigin(
+            for: folder,
+            in: window,
+            height: height ?? folderHeight,
+            side: side,
+            onRight: onRight,
+            falls: pin || glance.previewFalls
+        )
+    }
+
+    /// Computes the preview card origin from a deterministic height so layout
+    /// tests and first-frame rendering share the same placement math.
+    static func previewOrigin(
+        for folder: CGRect,
+        in window: CGSize,
+        height folderHeight: CGFloat,
+        side: Bool,
+        onRight: Bool,
+        falls: Bool
+    ) -> CGPoint {
         let margin: CGFloat = 8
         let width = TabGlance.folderPreviewWidth
-        let folderHeight = height ?? self.folderHeight
         if side {
-            let pin = glance.shownFolder.map(TabGlance.isPin) == true
             let field = FolderPreview.field / 2
-            let top = pin || glance.previewFalls ? folder.midY - field : folder.midY + field - folderHeight
+            let top = falls ? folder.midY - field : folder.midY + field - folderHeight
             let y = max(margin, min(top, window.height - folderHeight - margin))
             let x = onRight ? folder.minX - 4 - width : folder.maxX + 4
             return CGPoint(x: min(max(margin, x), window.width - width - margin), y: y)
         }
         let x = min(max(margin, folder.minX), window.width - width - margin)
-        let falls = glance.shownFolder.map(TabGlance.isPin) == true || glance.previewFalls
         let top = falls ? folder.maxY + 6 : folder.minY - 6 - folderHeight
         return CGPoint(x: x, y: max(margin, min(top, window.height - folderHeight - margin)))
     }
