@@ -236,10 +236,11 @@ final class TabGlance: ObservableObject {
     /// monitor and `EdgeHandle`'s pre-swallow callback so velocity tracking
     /// is never skewed by double delivery.
     private var lastEvent: (timestamp: TimeInterval, location: NSPoint)?
-    /// Bounded diagonal-travel corridor toward the active interactive preview.
+    /// Bounded diagonal-travel deadline toward the active interactive preview.
     /// Keeps an adjacent folder or tab from stealing the preview while the
-    /// pointer crosses it diagonally, without extending past its deadline.
-    private var aim: (origin: CGPoint, deadline: TimeInterval)?
+    /// pointer crosses it diagonally; retained past expiry until this transfer
+    /// ends so continued motion cannot arm a second grace window.
+    private var aimDeadline: TimeInterval?
     private var aimDeferred = false
     private var brisk: TimeInterval = 0
     /// When the tab in front came to the front.
@@ -520,7 +521,7 @@ final class TabGlance: ObservableObject {
             query = ""
             lit = 0
             inside = false
-            aim = nil
+            aimDeadline = nil
             aimDeferred = false
             at = nil
             if let frame = folderFrames[id], let room = home?.contentView?.bounds.size {
@@ -543,7 +544,7 @@ final class TabGlance: ObservableObject {
         searchWindow = nil
         beforeSearch = nil
         through = nil
-        aim = nil
+        aimDeadline = nil
         aimDeferred = false
         if searching { searching = false }
         if holds { holds = false }
@@ -807,9 +808,9 @@ final class TabGlance: ObservableObject {
             if !frame.contains(spot) { return }
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if taking, shownFolder != id, let active = aim, now < active.deadline {
+        if taking, shownFolder != id, let deadline = aimDeadline, now < deadline {
             aimDeferred = true
-            later(active.deadline - now, into: &coming) { [weak self] in self?.readyFolder(id) }
+            later(deadline - now, into: &coming) { [weak self] in self?.readyFolder(id) }
             return
         }
         let calm = now - brisk
@@ -836,9 +837,9 @@ final class TabGlance: ObservableObject {
             }
         }
         let now = ProcessInfo.processInfo.systemUptime
-        if taking, shown != id, let active = aim, now < active.deadline {
+        if taking, shown != id, let deadline = aimDeadline, now < deadline {
             aimDeferred = true
-            later(active.deadline - now, into: &coming) { [weak self] in self?.ready(id) }
+            later(deadline - now, into: &coming) { [weak self] in self?.ready(id) }
             return
         }
         let calm = now - brisk
@@ -883,7 +884,7 @@ final class TabGlance: ObservableObject {
         guard taking else { return }
         if on {
             inside = true
-            aim = nil
+            aimDeadline = nil
             aimDeferred = false
             going?.cancel()
             coming?.cancel()
@@ -921,13 +922,11 @@ final class TabGlance: ObservableObject {
 
     private func aimRemaining(at spot: CGPoint? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
         guard taking, let box = previewFrame else {
-            aim = nil
+            aimDeadline = nil
             return 0
         }
-        if let active = aim {
-            if now < active.deadline { return active.deadline - now }
-            aim = nil
-            return 0
+        if let deadline = aimDeadline {
+            return max(0, deadline - now)
         }
         guard let prev = last?.spot, let point = spot ?? pointer(),
               !onShownAnchor(point), !covers(point),
@@ -935,7 +934,7 @@ final class TabGlance: ObservableObject {
               GlanceAim.contains(origin: prev, point: point, preview: box, axis: aimAxis) else {
             return 0
         }
-        aim = (origin: prev, deadline: now + Self.aimGrace)
+        aimDeadline = now + Self.aimGrace
         return Self.aimGrace
     }
 
@@ -959,24 +958,26 @@ final class TabGlance: ObservableObject {
            NSEvent.pressedMouseButtons == 0, !covered {
             inside = false
             through = nil
-            aim = nil
+            aimDeadline = nil
             aimDeferred = false
             hover(tab.id, true)
         }
         // Update the diagonal aim corridor before row exits/entries run so
         // crossing an adjacent folder or tab toward `previewFrame` holds the
-        // open preview, while turning off-corridor releases any deferred switch.
+        // open preview. Keep an expired deadline until this transfer ends
+        // (returning to the anchor, entering the preview, or switching/closing)
+        // so continued motion past expiry cannot start a second grace window.
         if !taking || previewFrame == nil || covers(spot) || onShownAnchor(spot) || favorite(at: spot) != nil {
-            aim = nil
+            aimDeadline = nil
             aimDeferred = false
         } else if let box = previewFrame {
             if let prev = previous, hypot(spot.x - prev.x, spot.y - prev.y) > 0.5 {
                 if GlanceAim.contains(origin: prev, point: spot, preview: box, axis: aimAxis) {
-                    if aim == nil {
-                        aim = (origin: prev, deadline: now + Self.aimGrace)
+                    if aimDeadline == nil {
+                        aimDeadline = now + Self.aimGrace
                     }
                 } else {
-                    aim = nil
+                    aimDeadline = 0
                     if aimDeferred {
                         aimDeferred = false
                         if let id = underFolder {
@@ -987,8 +988,8 @@ final class TabGlance: ObservableObject {
                     }
                 }
             }
-            if let active = aim, now >= active.deadline {
-                aim = nil
+            if let deadline = aimDeadline, now >= deadline {
+                aimDeferred = false
             }
         }
         // Off the tab whether or not its hovering said so, once where it is
@@ -1010,7 +1011,7 @@ final class TabGlance: ObservableObject {
             let over = covers(spot)
             if over, !inside {
                 inside = true
-                aim = nil
+                aimDeadline = nil
                 aimDeferred = false
                 going?.cancel()
                 coming?.cancel()
@@ -1129,7 +1130,7 @@ final class TabGlance: ObservableObject {
             // The next card says for itself whether it has a button.
             if holds { holds = false }
             inside = false
-            aim = nil
+            aimDeadline = nil
             aimDeferred = false
             shown = id
         }
