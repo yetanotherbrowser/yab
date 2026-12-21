@@ -192,6 +192,43 @@ struct FolderHoverTransferTests {
         }
     }
 
+    @Test func leavingFolderVerticallyIntoGapBeforeTurningDiagonallyHoldsPreview() async throws {
+        try await withWorld(axis: .horizontal) { world in
+            let frameA = CGRect(x: 8, y: 60, width: 212, height: 36)
+            let frameB = CGRect(x: 8, y: 101, width: 212, height: 36)
+            let preview = CGRect(x: 224, y: 54, width: 350, height: 315)
+
+            world.glance.folderFrames[world.folderA.key] = frameA
+            world.glance.folderFrames[world.folderB.key] = frameB
+
+            world.pointer.spot = CGPoint(x: 70, y: 78)
+            world.glance.pretendFolder(world.folderA.key, true)
+            world.glance.previewFrame = preview
+            world.glance.moved(to: world.pointer.spot)
+
+            // Step straight down off folderA into the 5pt gap between rows.
+            // No grace window has started yet, so this step leaves grace available.
+            world.pointer.spot = CGPoint(x: 70, y: 98)
+            world.glance.moved(to: world.pointer.spot)
+            #expect(world.glance.shownFolder == world.folderA.key)
+
+            // Turn diagonally across folderB toward the preview list.
+            world.pointer.spot = CGPoint(x: 115, y: 118)
+            world.glance.moved(to: world.pointer.spot)
+            world.glance.hoverFolder(world.folderB.key, true)
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(world.glance.shownFolder == world.folderA.key)
+            #expect(world.glance.searching)
+
+            // Reach the preview panel and verify it stays open.
+            world.pointer.spot = CGPoint(x: 260, y: 220)
+            world.glance.moved(to: world.pointer.spot)
+            try await Task.sleep(for: .milliseconds(420))
+            #expect(world.glance.shownFolder == world.folderA.key)
+            #expect(world.glance.searching)
+        }
+    }
+
     @Test func leftSidebarDiagonalTravelAcrossOrdinaryTabHoldsPreview() async throws {
         try await withWorld(axis: .horizontal) { world in
             let frameA = CGRect(x: 8, y: 60, width: 212, height: 36)

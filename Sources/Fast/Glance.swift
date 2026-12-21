@@ -976,7 +976,10 @@ final class TabGlance: ObservableObject {
                     if aimDeadline == nil {
                         aimDeadline = now + Self.aimGrace
                     }
-                } else {
+                } else if aimDeadline != nil {
+                    // Only expire a grace window that has already started so a
+                    // straight step off the folder into the row gap before
+                    // turning diagonally still earns its single grace window.
                     aimDeadline = 0
                     if aimDeferred {
                         aimDeferred = false
