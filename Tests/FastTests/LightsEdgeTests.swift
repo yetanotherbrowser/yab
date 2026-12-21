@@ -209,6 +209,56 @@ struct LightsEdgeTests {
         #expect(!EdgeReach.away(CGPoint(x: -600, y: 400), window: flush, screen: nil))
     }
 
+    @Test func aFilledWindowReachesAcrossTheLeftDisplaySeam() {
+        // Use a nonzero origin: the window can be on either display.
+        let screen = CGRect(x: 1440, y: -240, width: 2560, height: 1440)
+        let desktop = CGRect(x: 1440, y: -240, width: 2560, height: 1410)
+        func at(_ x: CGFloat, y: CGFloat = 300, window: CGRect) -> Bool {
+            EdgeReach.atScreenEdge(CGPoint(x: screen.minX + x, y: y), window: window,
+                                   screen: screen, visible: desktop)
+        }
+        for window in [desktop, screen] {
+            #expect(at(0, window: window))
+            #expect(at(-1, window: window))
+            #expect(at(-250, window: window))
+            #expect(!at(-251, window: window))
+            #expect(at(5, window: window))
+            #expect(!at(6, window: window))
+            #expect(!at(-80, y: window.minY - 1, window: window))
+            #expect(!at(-80, y: window.maxY + 1, window: window))
+        }
+        // Flush left but tiled, or full width but short of the desktop.
+        #expect(!at(-80, window: desktop.divided(atDistance: 1280, from: .minXEdge).slice))
+        #expect(!at(-80, window: desktop.insetBy(dx: 0, dy: 120)))
+        #expect(!at(-80, window: desktop.offsetBy(dx: 10, dy: 0)))
+    }
+
+    @Test func crossingTheSeamKeepsOneShortRest() {
+        var dwell = EdgeReach.Dwell()
+        let inside = EdgeReach.rest(edge: true, screenEdge: true)
+        #expect(inside == 0.1)
+        #expect(dwell.remaining(rest: inside, now: 1) != 0)
+        let outside = CGPoint(x: -80, y: 300)
+        let past = EdgeReach.wall(outside, last: CGPoint(x: 2, y: 300), height: Self.height)
+        let crossed = EdgeReach.at(outside, past: past, height: Self.height, screenEdge: true)
+        let rest = EdgeReach.rest(edge: crossed, screenEdge: true)
+        #expect(dwell.remaining(rest: rest, now: 1.05) != 0)
+        #expect(dwell.remaining(rest: rest, now: 1.1) == 0)
+    }
+
+    @Test func approachingFromTheOtherScreenHasAShorterReach() {
+        func at(_ x: CGFloat, past: Bool = false, screenEdge: Bool = true) -> Bool {
+            EdgeReach.at(CGPoint(x: x, y: 300), past: past, height: Self.height, screenEdge: screenEdge)
+        }
+        #expect(!at(-51))
+        #expect(at(-50))
+        #expect(at(-51, past: true))
+        #expect(at(-250, past: true))
+        #expect(at(5))
+        #expect(!at(-50, screenEdge: false))
+        #expect(!at(5, screenEdge: false))
+    }
+
     /// #1024: a window tiled beside this one, out past its edge, is not the
     /// edge: a rest over it brings nothing. Empty desktop out there still is.
     @Test func aWindowBesideTheEdgeIsNotTheEdge() {

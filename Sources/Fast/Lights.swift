@@ -691,7 +691,10 @@ enum EdgeReach {
     /// The pointer is near the edge, where resting brings the column out,
     /// or out past it beside the window, having gone out
     /// through it (`past`, kept by Brim from look to look).
-    static func at(_ point: CGPoint, past: Bool, height: CGFloat) -> Bool {
+    static func at(_ point: CGPoint, past: Bool, height: CGFloat, screenEdge: Bool = false) -> Bool {
+        // Returning from the other display, Arc only opens in the nearest
+        // 50 pt. Crossing out from the page gets the whole screen-edge area.
+        if screenEdge { return past || point.x >= -50 }
         if inside(point, height: height) { return point.x <= hoverReach }
         return past && point.x < 0 && point.y >= 0 && point.y <= height
     }
@@ -705,6 +708,21 @@ enum EdgeReach {
     /// window's number and its child windows'.
     static func covered(top: Int, own: Set<Int>, ordinary: (Int) -> Bool) -> Bool {
         top != 0 && !own.contains(top) && ordinary(top)
+    }
+
+    /// Arc 1.177 on two displays: with the window filling the screen, a
+    /// flick through the left edge still opens the column 250 pt past it.
+    /// At 251 pt it closes. Inside the window the first 5 pt count. Use
+    /// the same rest on both sides so crossing doesn't restart the clock.
+    static let screenRest: CFTimeInterval = 0.1
+
+    static func atScreenEdge(_ pointer: CGPoint, window: CGRect, screen: CGRect?,
+                             visible: @autoclosure () -> CGRect?) -> Bool {
+        let x = pointer.x - window.minX
+        guard x >= -250, x <= 5, pointer.y >= window.minY, pointer.y <= window.maxY,
+              let screen, window.minX == screen.minX, let area = visible() else { return false }
+        // The usable desktop when zoomed, or the whole display in full screen.
+        return window.contains(area)
     }
 
     /// The pointer has left the window for another display: outside the
@@ -736,8 +754,9 @@ enum EdgeReach {
 
     /// Only the side edge reveals the column. The lights become accessible
     /// with it; their old corner target overlaps the page's own controls.
-    static func rest(edge: Bool) -> CFTimeInterval? {
-        edge ? edgeRest : nil
+    static func rest(edge: Bool, screenEdge: Bool = false) -> CFTimeInterval? {
+        guard edge else { return nil }
+        return screenEdge ? screenRest : edgeRest
     }
 
     /// A pass through the edge brings nothing; a rest does, from either side.
@@ -1398,9 +1417,10 @@ final class Brim {
             // In a window only the left edge brings the column out; its top
             // edge is the window's own, to resize it by.
             let over = EdgeReach.inside(here, height: frame.height)
-            // Gone over to another display, beside the window's edge: not
-            // the edge, and not the card's either.
-            let away = EdgeReach.away(pointer, window: frame, screen: window.screen?.frame)
+            let screen = window.screen
+            let screenEdge = !right && EdgeReach.atScreenEdge(pointer, window: frame, screen: screen?.frame,
+                                                              visible: screen?.visibleFrame)
+            let away = !screenEdge && EdgeReach.away(pointer, window: frame, screen: screen?.frame)
             if browser.sidePeek { cancelRest() }
             if !browser.sidePeek {
                 // A rest at the very edge brings it out, or out past it
@@ -1424,15 +1444,15 @@ final class Brim {
                 } else if EdgeReach.wall(here, last: last, height: frame.height) {
                     past = true
                 }
-                var edge = !away && EdgeReach.at(here, past: past, height: frame.height)
-                // Out past the edge over a window beside this one: not the
-                // edge (#1024). The window server is asked only then.
-                if edge, !over, EdgeReach.covered(top: Brim.top(under: pointer), own: Brim.own(window), ordinary: Brim.ordinary) {
+                var edge = !away && EdgeReach.at(here, past: past, height: frame.height, screenEdge: screenEdge)
+                // A window tiled beside us on this display still cancels
+                // the rest (#1024). A window across the seam doesn't.
+                if edge, !over, !screenEdge, EdgeReach.covered(top: Brim.top(under: pointer), own: Brim.own(window), ordinary: Brim.ordinary) {
                     edge = false
                     past = false
                 }
                 let now = CACurrentMediaTime()
-                let rest = belowMenu ? EdgeReach.rest(edge: edge) : nil
+                let rest = belowMenu ? EdgeReach.rest(edge: edge, screenEdge: screenEdge) : nil
                 let before = dwell.until
                 let remaining = dwell.remaining(rest: held ? nil : rest, now: now)
                 if dwell.until != before || remaining == nil {
