@@ -819,6 +819,14 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var flagged: Flagged? {
         willSet { relay.send(\.flagged, newValue) }
     }
+    /// Stopped at a site with no secure connection (HTTPSFirst, opt-in): a
+    /// page of its own in place of the site, until you go back or on.
+    var insecure: InsecureSite? {
+        willSet { relay.send(\.insecure, newValue) }
+    }
+    /// The http addresses this load asked for that went to https instead,
+    /// by the https one's key, until it commits.
+    @ObservationIgnored var upgrades: [String: URL] = [:]
     /// How far down the page you are, nought to one, in reading mode only.
     /// The tab's own pill fills with it; any other page leaves it at nought.
     var reading: Double = 0 {
@@ -3570,6 +3578,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             return goFresh(to: url)
         }
         httpNavigation = onNavigate?(url) ?? HTTPNavigation(input: nil, destination: url)
+        upgrades = [:]
+        insecure = nil
         engineSent = url
         if fresh { return goFresh(to: url) }
         // A page that doesn't answer would never read where to go.
@@ -3747,6 +3757,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         guard let shown = builtPage?.url, shown.absoluteString != "about:blank" else { return false }
         awaitingDocumentMetadata = false
         address = shown
+        // Forgotten as the tab set off; the page says it only when it changes.
+        if engineTitle == nil { engineTitle = builtPage?.title }
         title = pageTitle
         adoptIcon()
         return true
@@ -4534,7 +4546,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             self?.reload()
         }
     }
-    func stop() { cancelVideoOpening(); page.stopLoading() }
+    func stop() { cancelVideoOpening(); upgrades = [:]; page.stopLoading() }
     /// Straight through, every time. A page that has to be fetched again is
     /// fetched again, nothing is kept behind to make that look otherwise.
     /// By a key the page just appears, as in the system browser and Chrome: coming in

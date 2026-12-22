@@ -32,7 +32,8 @@ extension PageAction {
         self.init(request: request, kind: Kind(rawValue: action.navigationType.rawValue),
                   targetIsMainFrame: action.targetFrame?.isMainFrame, source: source,
                   modifierFlags: action.modifierFlags, buttonNumber: action.buttonNumber,
-                  shouldPerformDownload: action.shouldPerformDownload, userInitiated: WindowGate.gesture(action))
+                  shouldPerformDownload: action.shouldPerformDownload, userInitiated: WindowGate.gesture(action),
+                  redirect: WebKitPageEvents.isRedirect(action))
     }
 }
 
@@ -118,7 +119,14 @@ final class WebKitPageEvents: NSObject, WKNavigationDelegate, WKUIDelegate {
                  preferences: WKWebpagePreferences,
                  decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         if action.targetFrame?.isMainFrame == true { CallSound.allow(preferences, for: action.request.url) }
-        self.webView(webView, decidePolicyFor: action) { decisionHandler($0, preferences) }
+        self.webView(webView, decidePolicyFor: action) { policy in
+            // What `rewrite` left on http, a window.open window's: upgraded by WebKit itself.
+            if policy == .allow, action.targetFrame?.isMainFrame == true, action.navigationType != .backForward,
+               HTTPSFirst.secure(action.request) != nil {
+                preferences.preferredHTTPSNavigationPolicy = .errorOnFailure
+            }
+            decisionHandler(policy, preferences)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -204,7 +212,10 @@ final class WebKitPageEvents: NSObject, WKNavigationDelegate, WKUIDelegate {
             byPerson: Self.byPerson(action),
             keepsOpener: keepsOpener?() == true, shown: page.url, source: origin)
         let persistent = page.configuration.websiteDataStore.isPersistent
-        return rewrites.next(navigation) { Shield.shared.redirect($0, persistent: persistent, cleaning: $1) }
+        return rewrites.next(navigation) {
+            Shield.shared.redirect($0, persistent: persistent, cleaning: $1)
+                ?? (navigation.keepsOpener || navigation.kind == .backForward ? nil : HTTPSFirst.secure(action.request))
+        }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

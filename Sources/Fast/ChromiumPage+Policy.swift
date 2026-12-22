@@ -39,7 +39,7 @@ extension ChromiumPage {
         var action = PageAction(request: request, kind: kind, targetIsMainFrame: true, source: source,
                                 modifierFlags: kind == .linkActivated ? press?.flags ?? [] : [],
                                 buttonNumber: kind == .linkActivated ? press?.button ?? 0 : 0,
-                                shouldPerformDownload: false, userInitiated: gesture)
+                                shouldPerformDownload: false, userInitiated: gesture, redirect: redirect)
         let navigation = TopRewrite.Navigation(url: url, method: request.httpMethod, kind: kind, redirect: redirect,
                                                byPerson: gesture, inPlace: true)
         if let popupSource, let tab = navigationTab, popupSource.peek === tab {
@@ -66,7 +66,8 @@ extension ChromiumPage {
             // open another tab and cancel the original document's load.
             action = PageAction(request: action.request, kind: action.kind, targetIsMainFrame: action.targetIsMainFrame,
                                 source: action.source, modifierFlags: [], buttonNumber: 0,
-                                shouldPerformDownload: action.shouldPerformDownload, userInitiated: action.userInitiated)
+                                shouldPerformDownload: action.shouldPerformDownload, userInitiated: action.userInitiated,
+                                redirect: action.redirect)
         }
         var answered = false
         let queued = queueTail
@@ -75,7 +76,7 @@ extension ChromiumPage {
             answered = true
             switch policy {
             case .allow:
-                if let skipped = self.rewrites.next(navigation, Self.redirect).instead {
+                if let skipped = self.rewrites.next(navigation, Self.redirect).instead ?? self.secured(request) {
                     // The helper sends the request there instead, and that address is asked about in turn.
                     self.acceptNavigation(URLRequest(url: skipped))
                     self.answerAction(token, remote: remote, allow: true, armed: false, to: skipped)
@@ -126,7 +127,16 @@ extension ChromiumPage {
     /// An adopted popup or a Peek: its held load goes on, rewritten in place,
     /// which keeps its opener.
     private func continueHeld(_ navigation: TopRewrite.Navigation, _ request: URLRequest, token: String, remote: String?) {
-        let instead = rewrites.next(navigation, Self.redirect).instead
+        var instead = rewrites.next(navigation, Self.redirect).instead
+        if instead == nil {
+            instead = secured(request)
+            // Not asked of Browser, which notes the others.
+            var asked = request
+            asked.url = askedInTheClear(request.url) ?? request.url
+            if let tab = navigationTab, let http = asked.url, let https = HTTPSFirst.secure(asked), let key = WWWRetry.key(https) {
+                (tab.delegate as? Browser)?.watch(tab, key, asked: http, over: https)
+            }
+        }
         acceptNavigation(instead.map { URLRequest(url: $0) } ?? request)
         answerAction(token, remote: remote, allow: true, armed: true, to: instead)
     }

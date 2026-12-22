@@ -293,7 +293,7 @@ enum NativeActions {
                                  "mail-agents", "mail-memory", "prove", "import-passwords", "import-cards", "your-passwords", "save-passwords", "fill", "passkeys",
                                  "codes-mail", "codes-texts", "codes-archive", "your-cards", "save-cards", "fill-cards", "fill-forms", "draft-forms",
                                  "shield", "cookies", "cache", "diary-text", "extensions-private", "default-browser", "agents-routines", "memory-forget",
-                                 "mail-people", "sync-passwords", "activity", "crashes",
+                                 "mail-people", "sync-passwords", "activity", "crashes", "https-first", "https-first-private",
                                  // Profile selection changes access to signed-in accounts; the person confirms it.
                                  "space-sign-ins",
                                  // The person's consent for mail going to their AI (MailConsent): theirs alone.

@@ -186,6 +186,7 @@ extension Browser {
                   $0.scheme?.lowercased() == "https" && $0.host().map(CertificateException.hostName) == host
                       && ($0.port ?? 443) == certificate.port
               }) else { return }
+        if stopInsecure(tab, refused: certificate) { return }
         if retryHTTP(tab, failed: asked, code: NSURLErrorServerCertificateUntrusted) { return }
         // A rejected redirect may not have committed its endpoint yet.
         if certificate.failingURL != nil { tab.setAddressOptimistically(asked) }

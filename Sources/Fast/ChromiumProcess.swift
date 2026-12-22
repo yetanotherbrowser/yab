@@ -109,9 +109,12 @@ final class ChromiumProcess {
     /// Shared by eager and lazy startup. Keep audio attributed to the containing
     /// Yab application: SCK app filters omit the separate CEF audio utility.
     /// Audio stays outside Swift UI, but loses its utility-process isolation.
+    /// Chrome's own warning before an http site is a page nobody sees here: the
+    /// site only failed to load. Yab has its own (HTTPSFirst), and without the
+    /// setting an http site opens, as in Chrome and on WebKit.
     nonisolated static func launchArguments(socket: String, dataRoot: URL) -> [String] {
         ["--socket=" + socket, "--data-root=" + dataRoot.path,
-         "--disable-features=AudioServiceOutOfProcess"]
+         "--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode"]
     }
 
     /// What the helper is started with, however it is started. Its end is

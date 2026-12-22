@@ -2782,6 +2782,13 @@ final class Bench {
             if request["go"] as? Bool == true { tab.continuePastUntrusted() }
             answer(["untrusted": shown?.host ?? "", "url": shown?.url.absoluteString ?? "", "excusable": shown?.exception != nil])
 
+        case "insecure":
+            // The insecure page in a tab, and with go, its Continue or Go Back.
+            guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+            let shown = tab.insecure
+            if let on = request["go"] as? Bool { on ? tab.continuePastInsecure() : tab.backFromInsecure() }
+            answer(["insecure": shown?.host ?? "", "url": shown?.url.absoluteString ?? ""])
+
         case "capture":
             // What the camera and microphone question would find remembered
             // for a page at scheme, host and port, asked the way WebKit asks,
@@ -9901,6 +9908,8 @@ final class Bench {
             "failure": tab.failure ?? "",
             // The host of the Untrusted page standing in for the site, "" for none.
             "untrusted": tab.untrusted?.host ?? "",
+            // The site stopped for having no https (HTTPSFirst), "" for none.
+            "insecure": tab.insecure?.host ?? "",
             // Known not to answer (Deaf.swift), and asked about it now.
             "deaf": tab.deaf != nil,
             "deafAsked": tab.deafAsked,

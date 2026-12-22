@@ -120,6 +120,8 @@ struct PageAction {
     let buttonNumber: Int
     let shouldPerformDownload: Bool
     let userInitiated: Bool
+    /// A server's redirect: a hop of the navigation before.
+    var redirect = false
 }
 
 /// A pending child window. The engine keeps its construction context under

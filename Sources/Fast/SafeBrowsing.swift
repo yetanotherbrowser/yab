@@ -195,6 +195,10 @@ extension Tab {
     func backFromFlagged() {
         guard flagged != nil else { return }
         flagged = nil
+        leaveUnshown()
+    }
+
+    func leaveUnshown() {
         if settleOnShown() { return }
         if onBackAtStart?(self) == true { return }
         onCloseUnshown?(self)

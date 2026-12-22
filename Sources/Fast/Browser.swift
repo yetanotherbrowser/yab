@@ -10259,6 +10259,12 @@ extension Browser: PageEvents {
             }
         }
 
+        // Always use secure connections (HTTPSFirst).
+        if action.targetIsMainFrame == true, let tab = tab(owning: page), !upgrading(tab, action) {
+            decisionHandler(.cancel)
+            return
+        }
+
         // The next document gets this site's stylesheet of hidden things,
         // decided here because here is the last moment before it loads.
         if action.targetIsMainFrame ?? true, let tab = tab(owning: page) {
@@ -10420,6 +10426,8 @@ extension Browser: PageEvents {
             tab.firstSite = Browser.site(host)
         }
         tab.httpNavigation.clearFallback()
+        tab.upgrades = [:]
+        tab.insecure = nil
         if page.engine == .chromium {
             tab.applyRememberedZoom()
             // CEF has canceled the previous document's native callbacks,
@@ -10578,6 +10586,8 @@ extension Browser: PageEvents {
         LoadFailureLog.note(engine: page.engine, domain: nsError.domain, code: code,
                             host: (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host ?? page.url?.host,
                             name: nsError.userInfo["netErrorName"] as? String)
+        if let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+           stopInsecure(tab, failed: failed, domain: nsError.domain, code: code) { return }
         let failureMessage = PageLoadFailure.message(domain: nsError.domain, code: code)
         tab.failure = failureMessage
         // An extension's sign-in in a tab of its own reaching its redirect:

@@ -144,6 +144,11 @@ struct Page: View {
                     .transition(.opacity)
             }
 
+            if let insecure = tab.insecure {
+                InsecurePage(tab: tab, insecure: insecure)
+                    .transition(.opacity)
+            }
+
             // A PDF's Fill & Sign: its plate, and the mode over the page
             // once it is pressed (PDFDeskView.swift).
             if tab.failure == nil, tab.untrusted == nil, !tab.floating {
@@ -2688,6 +2693,43 @@ private struct FlaggedPage: View {
 
     private func onward() {
         tab.continuePastFlagged()
+    }
+}
+
+/// A site with no secure connection (HTTPSFirst, opt-in), in place of the
+/// site: Go Back as the one dark button, and going on beside it, for this
+/// session.
+private struct InsecurePage: View {
+    @ObservedObject var tab: Tab
+    let insecure: InsecureSite
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            shape.fill(Palette.ink.opacity(0.05))
+                .overlay(shape.strokeBorder(Palette.ink.opacity(0.08), lineWidth: 0.5))
+                .overlay { Symbol("lock.open", size: 17).foregroundStyle(ButtonCSS.danger) }
+                .frame(width: CardFrame.well, height: CardFrame.well)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(insecure.host) doesn’t support a secure connection")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Someone on the network could read or change what you see and send on this site.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button("Go Back") { tab.backFromInsecure() }
+                    .buttonStyle(.yab(.primary, .regular))
+                Button("Continue to Site") { tab.continuePastInsecure() }
+                    .buttonStyle(.yab(.quiet, .regular))
+            }
+        }
+        .frame(width: 400, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.ground)
     }
 }
 

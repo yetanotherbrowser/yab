@@ -514,6 +514,10 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "cookies sign out log out website data clear"),
         SettingsItem(id: "shield", page: .privacy, title: "Block ads and trackers",
                      words: "ad blocker adblock ublock content blocking tracking shield"),
+        SettingsItem(id: "https-first", page: .privacy, title: "Always use secure connections",
+                     words: "https http ssl tls encrypted insecure automatic upgrade warn lock"),
+        SettingsItem(id: "https-first-private", page: .privacy, title: "Warn on private sites too",
+                     words: "https http insecure local network intranet router company", shown: { _ in HTTPSFirst.on }),
         SettingsItem(id: "safe-browsing", page: .privacy, title: "Warn before phishing sites",
                      words: "phishing safe browsing malware deceptive fake scam list warn"),
 

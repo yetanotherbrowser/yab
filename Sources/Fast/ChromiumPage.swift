@@ -125,6 +125,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     var lastPress: (flags: NSEvent.ModifierFlags, button: Int, at: TimeInterval)?
     /// Top-document rewrites in a row (receiveAction).
     var rewrites = TopRewrite()
+    /// The http address this page's load asked for last (HTTPSFirst).
+    var clearAddress: URL?
     /// ⇧ or ⌥ pressed on a link: Yab's click, never the page's or Chrome's.
     var modifiedLink: URL?
     var modifiedDown: NSEvent?
@@ -678,6 +680,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     func navigate(to request: URLRequest) {
         navigationTarget = request.url
+        clearAddress = nil
         awaitingNavigationStart = request.url != nil
         diagnosticFailure = nil
         guard let target = request.url else { return }
@@ -875,6 +878,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     /// Heard from the helper: `url` is being navigated to in this page.
     func cookiesTouched(_ url: URL, mainFrame: Bool) {
         guard !retired else { return }
+        if mainFrame { hop(url) }
         if mainFrame, !awaitingNavigationStart, navigationTarget != nil {
             navigationTarget = url
         }
@@ -1135,6 +1139,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             // supplies a title. The cached value belonged to the old document.
             title = ""
             stateEvents?.page(self, changed: .title(""))
+            clearAddress = nil
             committedURL = committed; events?.page(self, navigation: .committed(navigation))
             ChromiumDRMCookies.session(of: tab)?.pageCommitted(committed, by: .chromium, in: tab?.id)
             firstPaintMayHaveCome()

@@ -900,6 +900,7 @@ struct PrivacyPage: View {
         }
         // Everything that can't be taken back waits here at the bottom, out
         // of the way, and the one that signs you out asks first.
+        HTTPSFirstSettings()
         SafeBrowsingSettings()
         SentToYabSettings()
         Section("Clear data") {
@@ -1046,6 +1047,33 @@ struct AboutPage: View {
                 .settingsAnchor("credits")
             FeatureRow(.inviteFriends, detail: "Invite friends and unlock exclusive app icons.", model: model)
                 .settingsAnchor("invite")
+        }
+    }
+}
+
+/// Settings › Privacy, Always use secure connections (HTTPSFirst).
+struct HTTPSFirstSettings: View {
+    @AppStorage(HTTPSFirst.key, store: Store.settings) private var on = false
+    @AppStorage(HTTPSFirst.privateKey, store: Store.settings) private var privateToo = false
+
+    var body: some View {
+        Section("Secure connections") {
+            SettingsRow("Always use secure connections", detail: "Warn before opening a site that doesn’t support them.") {
+                Toggle("Always use secure connections", isOn: $on)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .settingsAnchor("https-first")
+            if on {
+                SettingsRow("Warn on private sites too", detail: "Such as a router or a company intranet.") {
+                    Toggle("Warn on private sites too", isOn: $privateToo)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .settingsAnchor("https-first-private")
+            }
         }
     }
 }
