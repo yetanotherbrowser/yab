@@ -88,17 +88,18 @@ public final class Journal: @unchecked Sendable {
         queue.sync {
             let excluded = collections.sorted()
             let clause = excluded.isEmpty ? "" : " AND collection NOT IN (" + excluded.map { _ in "?" }.joined(separator: ",") + ")"
+            let sql = "SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ? OFFSET ?"
             var out: [(record: Record, version: Int64)] = []
             var passed = 0
-            while out.count < limit {
-                let values: [Any] = excluded.map { $0 as Any } + [Int64(limit), Int64(passed)]
-                let page = rows("SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ? OFFSET ?", values)
-                for row in page where out.count < limit {
-                    if let record = decode(row[0]) { out.append((record, (row[1] as? Int64) ?? 0)) }
-                }
-                passed += page.count
-                if page.count < limit { break }
+            func take(_ row: [Any?]) -> Bool {
+                passed += 1
+                if let record = decode(row[0]) { out.append((record, (row[1] as? Int64) ?? 0)) }
+                return out.count < limit
             }
+            each(sql, excluded.map { $0 as Any } + [Int64(limit), Int64(0)], take)
+            // Some of them couldn't be read: the rest in one go, up to
+            // as many as are still wanted.
+            if passed == limit, out.count < limit { each(sql, excluded.map { $0 as Any } + [Int64(-1), Int64(limit)], take) }
             return out
         }
     }
@@ -985,13 +986,19 @@ public final class Journal: @unchecked Sendable {
     }
 
     private func rows(_ sql: String, _ values: [Any]) -> [[Any?]] {
+        var out: [[Any?]] = []
+        each(sql, values) { out.append($0); return true }
+        return out
+    }
+
+    /// Reads row by row for as long as `more` says so.
+    private func each(_ sql: String, _ values: [Any], _ more: ([Any?]) -> Bool) {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(statement) }
         bind(statement, values)
-        var out: [[Any?]] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            out.append((0..<sqlite3_column_count(statement)).map { column -> Any? in
+            let row = (0..<sqlite3_column_count(statement)).map { column -> Any? in
                 switch sqlite3_column_type(statement, column) {
                 case SQLITE_INTEGER: return sqlite3_column_int64(statement, column)
                 case SQLITE_BLOB:
@@ -1001,8 +1008,8 @@ public final class Journal: @unchecked Sendable {
                 case SQLITE_TEXT: return sqlite3_column_text(statement, column).map { String(cString: $0) }
                 default: return nil
                 }
-            })
+            }
+            if !more(row) { return }
         }
-        return out
     }
 }
