@@ -418,6 +418,87 @@ static void NativeTextState(Tab* tab, CefRefPtr<CefDictionaryValue> state) {
   tab->textState = copy;
   if (!tab->internal) Event(@"page.textInput", tab, copy);
 }
+static void PublishStockTextInput(Tab&, bool = false) {}
+static void PublishStockTextInputs() {}
+#else
+// Stock CEF builds lack patch 0004 (OnExternalTextInputState), so pages never
+// publish page.textInput and AppKit's NSTextInputContext stays nil for CJK IME.
+// Mirror PopupTextState by reading Chromium's RenderWidgetHostViewCocoa state.
+static NSDictionary* StockTextRange(NSRange range) {
+  if (range.location == NSNotFound || range.length > NSNotFound - range.location)
+    return @{@"valid": @NO};
+  return @{@"valid": @YES, @"start": @(range.location), @"end": @(range.location + range.length)};
+}
+static void PublishStockTextInput(Tab& tab, bool hurry = false) {
+  if (hurry) PollHurry();
+  if (tab.internal || tab.closing) return;
+  bool editable = false, secure = false;
+  int type = 0, flags = 0;
+  NSRange selection = NSMakeRange(NSNotFound, 0);
+  NSRange composition = NSMakeRange(NSNotFound, 0);
+  NSDictionary* caretBounds = nil;
+  if (tab.visible && !tab.crashed && tab.native) {
+    NSView* content = tab.native.contentView;
+    NSView* view = FindView(content.superview ?: content, @"RenderWidgetHostViewCocoa");
+    if (view && [view conformsToProtocol:@protocol(NSTextInputClient)]) {
+      static SEL const typeGetter = NSSelectorFromString(@"textInputType");
+      static SEL const flagsGetter = NSSelectorFromString(@"textInputFlags");
+      const int kNone = 0, kPassword = 2, kHasBeenPassword = 1 << 12, kHasBeenCustomPassword = 1 << 14;
+      if ([view respondsToSelector:typeGetter] && [view respondsToSelector:flagsGetter]) {
+        type = ((int (*)(id, SEL))objc_msgSend)(view, typeGetter);
+        flags = ((int (*)(id, SEL))objc_msgSend)(view, flagsGetter);
+        secure = type == kPassword || (flags & (kHasBeenPassword | kHasBeenCustomPassword)) != 0;
+        editable = type != kNone && !secure;
+      } else {
+        editable = view.inputContext != nil;
+      }
+      if (editable) {
+        id<NSTextInputClient> client = (id<NSTextInputClient>)view;
+        selection = [client selectedRange];
+        if ([client hasMarkedText]) composition = [client markedRange];
+        NSRange caretRange = composition.location != NSNotFound ? composition : selection;
+        NSRange query = caretRange.location != NSNotFound ? NSMakeRange(caretRange.location, 0) : NSMakeRange(0, 0);
+        NSRect screen = [client firstRectForCharacterRange:query actualRange:nullptr];
+        if (screen.size.height > 0 && std::isfinite(screen.origin.x) && std::isfinite(screen.origin.y) &&
+            std::isfinite(screen.size.width) && std::isfinite(screen.size.height)) {
+          NSRect local = [view convertRect:[tab.native convertRectFromScreen:screen] fromView:nil];
+          double top = view.isFlipped ? NSMinY(local) : NSHeight(view.bounds) - NSMaxY(local);
+          if (std::isfinite(NSMinX(local)) && std::isfinite(top) && std::isfinite(NSHeight(local)) && NSHeight(local) > 0) {
+            caretBounds = @{@"x": @(round(NSMinX(local))), @"y": @(round(top)),
+                            @"width": @(MAX(1.0, round(NSWidth(local)))), @"height": @(round(NSHeight(local)))};
+          }
+        }
+      }
+    }
+  }
+  if (editable && (!tab.stockTextEditable || tab.stockTextDocument != tab.documentGeneration || tab.stockTextFocusToken == 0)) {
+    ++tab.stockTextFocusToken;
+    tab.stockTextDocument = tab.documentGeneration;
+  }
+  tab.stockTextEditable = editable;
+  NSMutableDictionary* state = [@{
+    @"stateVersion": @1,
+    @"coordinateSpace": @"rootPage",
+    @"focusToken": editable ? @(tab.stockTextFocusToken).stringValue : @"0",
+    @"editable": @(editable),
+    @"secure": @(secure),
+    @"cancelled": @(!editable),
+    @"type": @(type),
+    @"flags": @(flags),
+    @"hasSurrounding": @NO,
+    @"selection": StockTextRange(selection),
+    @"composition": StockTextRange(composition),
+  } mutableCopy];
+  if (caretBounds) state[@"caretBounds"] = caretBounds;
+  if ([state isEqualToDictionary:tab.stockTextLastState]) return;
+  tab.stockTextLastState = [state copy];
+  state[@"revision"] = @(++tab.stockTextRevision).stringValue;
+  tab.textState = state;
+  Event(@"page.textInput", &tab, state);
+}
+static void PublishStockTextInputs() {
+  for (auto& [id, tab] : tabs) PublishStockTextInput(tab);
+}
 #endif
 
 #if YABCORE_SELECT_MENU
