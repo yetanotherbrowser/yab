@@ -117,6 +117,19 @@ struct UnspacedTitleSearchTests {
         #expect(String(cString: sqlite3_column_text(found, 0)) == Self.key("p1"))
     }
 
+    @Test func aWordIsNotMadeAcrossTheTwoFormsOfATitle() async {
+        let place = Self.scratch()
+        defer { try? FileManager.default.removeItem(at: place.folder) }
+        let diary = Diary.scratch(place.file)
+        diary.absorb([("q1", "项目 Road"), ("q2", "猫")].map {
+            History.Trace(key: Self.key($0.0), title: $0.1, url: URL(string: "https://" + Self.key($0.0))!, last: Self.now, count: 3)
+        })
+        #expect(await diary.pages("road", limit: 10).map(\.key) == [Self.key("q1")])
+        #expect(await diary.pages("猫", limit: 10).map(\.key) == [Self.key("q2")])
+        #expect(await diary.pages("road项", limit: 10).isEmpty)
+        #expect(await diary.pages("猫猫", limit: 10).isEmpty)
+    }
+
     @Test func titlesWrittenByAnEarlierYabAreFound() async throws {
         let place = Self.scratch()
         defer { try? FileManager.default.removeItem(at: place.folder) }
@@ -138,5 +151,6 @@ struct UnspacedTitleSearchTests {
         #expect(await reopened.pages("travel", limit: 10).map(\.key) == [Self.key("p3")])
         #expect(await reopened.pages("공부", limit: 10).map(\.key) == [Self.key("p6")])
         #expect(await reopened.pages("concurrency", limit: 10).map(\.key) == [Self.key("p7")])
+        #expect(await reopened.pages("roadmap项", limit: 10).isEmpty)
     }
 }

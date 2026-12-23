@@ -1042,10 +1042,11 @@ final class Diary: @unchecked Sendable {
 
     /// A title as its words are kept: as it is written, where Raycast and
     /// an earlier Yab look for it, then with its Chinese, Japanese and
-    /// Korean characters set apart.
+    /// Korean characters set apart. A word nobody types stands between the
+    /// two, so no run of words is found across them.
     static func indexed(_ title: String) -> String {
         let spaced = Wording.spaced(title)
-        return spaced == title ? title : title + " " + spaced
+        return spaced == title ? title : title + " \u{E000} " + spaced
     }
 
     /// A term as FTS5 looks for it: a word beginning with it, or, spaced as
