@@ -6821,15 +6821,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
         traceFloat("land.bookkeeping", tab: tab)
         // WebKit's video goes home by WebKit's own exit; the float script
         // lets go of it and asks for that (`off`).
-        if picture != nil {
+        if let picture {
             player.restage()
+            // The panel can close before WebKit tells the tab it entered.
+            let closing = picture.finishPendingEntry() || mediaAlreadyClosing
             // The native dismiss callback is already returning this video.
             // Starting another close here reenters WebKit's pending completion
             // handling before pipDidClose: has finished the first request.
             // Still clear the script's target, timers and subtitle state;
             // only the native exit request is suppressed on this route.
-            Isolate.run("off", mediaAlreadyClosing ? 1 : 0, on: tab.page)
-            if !mediaAlreadyClosing, tab.pictureInPicture {
+            Isolate.run("off", closing ? 1 : 0, on: tab.page)
+            if !closing, tab.pictureInPicture {
                 tab.webKitOnly("Close media presentations")?.closeAllMediaPresentations(completionHandler: {})
             }
             return

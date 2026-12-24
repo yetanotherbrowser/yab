@@ -834,8 +834,12 @@ final class Floater {
         onCallSize?(size, shown)
     }
 
+    /// Hold the panel before attachment to test a return during PiP entry.
+    var benchHoldArrival = false
+
     /// The page, into the window that is waiting for it. Once.
     private func arrive() {
+        if benchHoldArrival && Store.testing { return }
         if let seen { NotificationCenter.default.removeObserver(seen) }
         seen = nil
         guard let page, let ground = panel?.contentView as? Ground, page.superview !== ground, !homing else { return }
