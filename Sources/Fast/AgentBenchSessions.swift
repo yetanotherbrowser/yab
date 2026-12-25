@@ -121,6 +121,7 @@ extension Bench {
         let answer = c.answer
         let agents = c.agents
         let made = agents.attach(name: request["name"] as? String ?? "agent", client: request["client"] as? String)
+        if request["mail"] as? Bool == true { made.mail = true }
         // Working for an assistant in the cloud (a --test run's grant):
         // its tabs stay in the grant's space instead of going with you.
         if Store.testing, let assistant = request["assistant"] as? String { made.assistant = assistant }
@@ -598,7 +599,7 @@ extension Bench {
     func handleAgentTask(_ c: AgentCall) {
         guard Store.testing else { c.answer(["error": "agent-task only works on a --test run"]); return }
         guard let words = c.request["words"] as? String, !words.isEmpty else { c.answer(["error": "agent-task needs words"]); return }
-        guard let made = c.agents.task(words, context: [], on: nil) else { c.answer(["error": "not started"]); return }
+        guard let made = c.agents.task(words, context: [], on: nil, in: c.browser) else { c.answer(["error": "not started"]); return }
         c.answer(["session": made.id, "cli": made.cli, "space": c.browser.space.name, "prompt": made.prompt])
     }
 

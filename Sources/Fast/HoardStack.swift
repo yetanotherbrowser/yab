@@ -259,6 +259,12 @@ final class HoardStack: NSPanel {
         return Dust.shared.play(rows: [DustRow(rect: rect, start: 0, fold: 0)], host: host, over: host, renaming: true)
     }
 
+    /// Whether a column out over the page stays for the cards: opened by a
+    /// click, or a file's menu up. Cards a hover brought up go with the
+    /// column (`waitForColumn`), so they must not keep it out themselves:
+    /// each waited for the other, a second long.
+    var holdsColumn: Bool { isVisible && !leaving && (held || ActionMenu.isOpen(in: self)) }
+
     /// Up alone by itself no longer: the pointer has it, or it goes.
     func release() {
         held = false
@@ -542,7 +548,7 @@ struct HoardStackView: View {
     /// made the row, and so the stack, wider than the column, and the
     /// stack, centered on it, slid off it. With the column on the right,
     /// the button at its far end, the cards stood half over the page and
-    /// the tip over the spaces, cut off at the panel's edge (a tester's
+    /// the tip over the spaces, cut off at the panel's edge (Torsten's
     /// picture, 2026-10-12). The tip goes on the side of the button with
     /// the room, toward the column's middle.
     private var button: some View {

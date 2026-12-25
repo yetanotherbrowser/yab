@@ -1,7 +1,7 @@
 // Download objects remain native; the app receives copied state and UUIDs.
 // File publication belongs to Yab. Synchronizing Chromium's extension journal
 // is an additional SDK capability, advertised before the app chooses to use it.
-#if defined(CEF_YAB_DOWNLOAD_PUBLICATION_VERSION) && CEF_YAB_DOWNLOAD_PUBLICATION_VERSION >= 2
+#if defined(CEF_YAB_DOWNLOAD_PUBLICATION_VERSION) && CEF_YAB_DOWNLOAD_PUBLICATION_VERSION >= 2 && CEF_API_ADDED(CEF_EXPERIMENTAL)
 static constexpr bool nativeDownloadPublication = true;
 #else
 static constexpr bool nativeDownloadPublication = false;
@@ -12,6 +12,7 @@ struct NativeDownload {
   CefRefPtr<CefBeforeDownloadCallback> destination;
   CefRefPtr<CefDownloadItemCallback> control;
   bool announced = false, canceled = false, interrupted = false;
+  NSString* path = nil;  // where Yab put it, for Chromium's resumption
 };
 // Chromium allocates IDs per profile, not per helper. Browser identity keeps
 // independent profile downloads with the same numeric ID from aliasing.
@@ -43,6 +44,17 @@ static bool BeginDownload(Tab* tab, CefRefPtr<CefDownloadItem> item, NSString* n
   // here (interrupted ones stay for Try Again) every new one was dropped.
   if (!tab || tab->internal || !tab->adopted) return true;
   auto& download = nativeDownloads[{tab->browser->GetIdentifier(), item->GetId()}];
+  // Chromium asks for a target again for the same item when it resumes it:
+  // on its own after a cut connection, or for Try Again. It is the same file
+  // and the same row. Announced anew, the first row never heard again (in
+  // progress forever, its .yabdownload and partial note left), the file came
+  // in as "name 2", and when that second one met the multiple-files question
+  // or a cancel, the shared item was cancelled as USER_CANCELED (#3179).
+  if (download.token) {
+    if (download.path.length) callback->Continue(Key(download.path), false);
+    else download.destination = callback;  // Yab's answer goes to the live request
+    return true;
+  }
   download.tab = tab->id; download.token = NSUUID.UUID.UUIDString;
   download.destination = callback; download.announced = true;
   NSMutableDictionary* opened = [@{@"download": download.token, @"url": Str(item->GetURL()),
@@ -55,7 +67,7 @@ static bool BeginDownload(Tab* tab, CefRefPtr<CefDownloadItem> item, NSString* n
 
 static bool DownloadPublicationRequest(NSString* method, NSDictionary* p, NSString* request) {
   if (![method isEqual:@"download.published"]) return false;
-#if defined(CEF_YAB_DOWNLOAD_PUBLICATION_VERSION) && CEF_YAB_DOWNLOAD_PUBLICATION_VERSION >= 2
+#if defined(CEF_YAB_DOWNLOAD_PUBLICATION_VERSION) && CEF_YAB_DOWNLOAD_PUBLICATION_VERSION >= 2 && CEF_API_ADDED(CEF_EXPERIMENTAL)
   const auto profile = profiles.find(Key(S(p, @"profile")));
   const int64_t identifier = [p[@"nativeId"] longLongValue];
   if (profile == profiles.end() || !profile->second.ready || identifier <= 0 ||
@@ -101,6 +113,7 @@ static bool DownloadRequest(NSString* tab, NSString* method, NSDictionary* p, NS
   NSString* path = S(p, @"path");
   if (![path isAbsolutePath] || !i->second.destination) { Reply(request, nil, @"Invalid or already-set download destination"); return true; }
   auto destination = i->second.destination; i->second.destination = nullptr;
+  i->second.path = path;
   Reply(request);
   destination->Continue(Key(path), false);
   return true;

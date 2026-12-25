@@ -10,6 +10,8 @@ final class ChromiumProcess {
     var originalCallerDiagnostic: ChromiumOriginalCallerDiagnostic?
     var mayBeginOriginalCallerDiagnostic: Bool { originalCallerDiagnostic == nil && client == nil && process == nil && starting == nil }
     private var nativeHooks: [String: JSONValue] = [:]
+    /// The Chromium the running helper reported in its hello (Settings > About).
+    private(set) var chromiumVersion: String?
     private var starting: Task<YabCoreClient, Error>?
     private var process: Process?
     /// That helper's end, from its termination handler.
@@ -21,6 +23,7 @@ final class ChromiumProcess {
     private var early: [YabCoreEvent] = []
     private var adopting: Set<String> = []
     private var downloads: [String: ChromiumDownload] = [:]
+    private var sources = DownloadSources()
     private var endingRenderers: [String: Task<Void, Never>] = [:]
     private var losses: [Date] = []
     private struct WeakPage { weak var value: ChromiumPage? }
@@ -106,15 +109,21 @@ final class ChromiumProcess {
     /// Shared by eager and lazy startup. Keep audio attributed to the containing
     /// Yab application: SCK app filters omit the separate CEF audio utility.
     /// Audio stays outside Swift UI, but loses its utility-process isolation.
+    /// Chrome's own warning before an http site is a page nobody sees here: the
+    /// site only failed to load. Without it an http site opens, as on WebKit.
     nonisolated static func launchArguments(socket: String, dataRoot: URL) -> [String] {
         ["--socket=" + socket, "--data-root=" + dataRoot.path,
-         "--disable-features=AudioServiceOutOfProcess"]
+         "--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode"]
     }
 
     /// What the helper is started with, however it is started. Its end is
     /// watched from here, before it runs, so no exit goes unseen.
     private nonisolated static func configure(_ child: Process, socket: String) throws -> ChildExit {
         ChromiumNativeHosts.refreshAppleBeforeLaunch(dataRoot: Store.file("Chromium"))
+        // 1Password's host on Chromium tabs is this app's child (ChromiumHostStarter).
+        ChromiumHostStarter.startForBrowser()
+        // Before the helper writes Local State: which Chromium ran this profile last.
+        _ = ChromiumCookieRecovery.ran158
         // Keep Chrome’s native recovery of visible failed documents enabled.
         child.arguments = launchArguments(socket: socket, dataRoot: Store.file("Chromium"))
         // Read the owning app's language choice, including an isolated probe
@@ -147,6 +156,11 @@ final class ChromiumProcess {
         let broker: ChromiumSafeStorageBroker?
         if child.arguments?.contains("--use-mock-keychain") == true { broker = nil }
         else {
+            // Refused this launch: a helper would only fail closed on EOF and
+            // be started again for the waiting tabs. Start none until relaunch.
+            if let refused = ChromiumSafeStorage.launch.refused {
+                throw YabCoreError.transport("Yab Safe Storage unavailable (\(refused.status))")
+            }
             let path = URL(fileURLWithPath: socket).deletingLastPathComponent().appendingPathComponent("key.sock").path
             guard let helper = child.executableURL else { throw YabCoreError.transport("YabCore executable is missing") }
             broker = try ChromiumSafeStorageBroker(path: path, authorize: { ChromiumSafeStorage.authorizes(pid: $0, helper: helper) })
@@ -172,6 +186,7 @@ final class ChromiumProcess {
     /// A connected helper's events, for as long as it is this one.
     private func adopt(_ core: YabCoreClient, token: UUID) async {
         nativeHooks = await core.nativeHooks
+        chromiumVersion = await core.chromiumVersion
         await ChromiumEnergySaver.apply(to: core)
         client = core
         ChromiumGeolocation.connected(hooks: nativeHooks)
@@ -286,9 +301,22 @@ final class ChromiumProcess {
         buffered.forEach(page.receive)
         page.accessibilityAttached()
     }
+    /// The probe waits for OnBeforeClose without delivering it to the detached page.
+    func bufferedCloseForTesting(_ id: String) -> Bool {
+        Store.testing && early.contains { $0.tab == id && $0.name == "tab.closed" }
+    }
     func detach(_ id: String) {
         pages.removeValue(forKey: id)
         guard let client else { return }
+        if sources.closing(id, live: downloads.values.map(\.tabID)) {
+            // Blank, so a closed page plays and runs nothing; the transfer
+            // belongs to the download system, not the document.
+            Task { _ = try? await client.request("tab.navigate", params: ["tab": .string(id), "url": .string("about:blank")]) }
+            return
+        }
+        close(id, client)
+    }
+    private func close(_ id: String, _ client: YabCoreClient) {
         let ending = endingRenderers.removeValue(forKey: id)
         Task {
             await ending?.value
@@ -305,7 +333,24 @@ final class ChromiumProcess {
             self.endingRenderers[id] = nil
         }
     }
-    func keepDownload(_ download: ChromiumDownload) { downloads[download.remoteID] = download }
+    func keepDownload(_ download: ChromiumDownload) {
+        downloads[download.remoteID] = download
+        sources.resumed(download.remoteID)
+    }
+    func forgetDownload(_ download: ChromiumDownload) {
+        if downloads[download.remoteID] === download { downloads[download.remoteID] = nil }
+        release(download.tabID)
+    }
+    private func release(_ tab: String) {
+        guard sources.release(tab, live: downloads.values.map(\.tabID)), let client else { return }
+        close(tab, client)
+    }
+    /// The row of an interrupted file let go: nothing will resume it now.
+    func letGo(_ download: ChromiumDownload) {
+        sources.letGo(download.remoteID)
+        release(download.tabID)
+    }
+
     private func receive(_ event: YabCoreEvent, from source: YabCoreClient, generation sourceGeneration: UUID) {
         guard isCurrent(source, generation: sourceGeneration) else { return }
         if ChromiumDRMExtensionSession.receive(event, from: client) { return }
@@ -320,10 +365,19 @@ final class ChromiumProcess {
             download.receive(event.params)
             if event.params["complete"] == .bool(true) || event.params["canceled"] == .bool(true) || event.params["interrupted"] == .bool(true) {
                 downloads[id] = nil
+                if event.params["interrupted"] == .bool(true), event.params["resumable"] == .bool(true) {
+                    sources.rest(download.remoteID, tab: download.tabID)
+                }
+                release(download.tabID)
             }
             return
         }
         guard let id = event.tab else { return }
+        // A closed tab kept for its file: nothing of its page is anyone's.
+        if sources.held.contains(id) {
+            if event.name == "tab.closed" { sources.held.remove(id) }
+            return
+        }
         if event.name == "cookies.touched" {
             if let page = pages[id]?.value, let url = event.params["url"]?.string.flatMap(URL.init(string:)) {
                 page.cookiesTouched(url, mainFrame: event.params["main"] == .bool(true))
@@ -355,6 +409,7 @@ final class ChromiumProcess {
         nativeHooks = [:]
         process = nil
         processExit = nil
+        sources = DownloadSources()
         let lostDownloads = Array(downloads.values); downloads.removeAll()
         lostDownloads.forEach { $0.fail(YabCoreError.disconnected) }
         let live = pages.values.compactMap(\.value)
@@ -473,7 +528,7 @@ final class ChromiumProcess {
                         // to retarget an in-flight identity call to the front tab.
                         // Any other extension tab whose named owner is no row
                         // (its action popup, an offscreen page: Jam recording a
-                        // tab, #1874) goes to the window in front, as Chromium
+                        // tab, #1874) goes to the window in front, as a Chromium browser
                         // sends it to the last focused one; refused, it was
                         // closed at once and the extension saw it removed.
                         let identity = params["extensionCreation"]?["requestedKind"] == .string("identity")

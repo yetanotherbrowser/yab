@@ -465,7 +465,22 @@ one gone here since goes as a removal, though Yab quit right after, and
 isn't put back from the account meanwhile; one the account removed comes
 out here, whether the word came live or while the switch was off. An
 extension or plugin this Mac had before it joined, whose record was
-removed long ago, goes up again instead. A list that couldn't be read
+removed long ago, goes up again instead.
+
+Only a person removes an extension (register 3498: on 0.59.0 a person's
+extensions went from both of their Macs). Extensions.remove notes the
+person's removal (Settings, the puzzle's list, Chromium's own control) in
+`sync.addons.removedByHand` while this Mac is in an account, and only those
+go up; sync's own removals and Undo Joining's note nothing. An extension
+gone from the list any other way stays in the account and is put back
+from there. Joining (a new Mac, Turn Off and in again, a move into another
+account), the records that come all at once are not removals of what this
+Mac has: one comes out only when this Mac and the account had agreed on it,
+which, joining, is only what this Mac had in that same account when it left
+it (`sync.addons.left`); so removals made there meanwhile come out, and
+nothing is taken because some account removed it once. One sync put in is
+agreed on at once (SyncMirror.installed), so a removal that comes before
+the next read still takes it out. A list that couldn't be read
 (installed.json or the boost index there and unreadable, a later Yab's)
 takes nothing away, puts nothing in and changes nothing. A removal empties
 the record (Journal `reconcile(…, blank:)`): the server keeps removals for
@@ -907,6 +922,35 @@ launch, records the journal has and the rows never drew
 (`Journal.unshown`) are drawn (`SyncCenter.drawUnshown`), since the line
 brings them again unchanged. A journal from before this has no `shown`
 yet: its first save measures from the journal, as before, and sets it.
+
+### Agent memory is three-way too
+
+The memory folder is told the same way (`SyncShapes.reconcileMemory`).
+Before, it was two-way: a page the journal had and the folder didn't was
+removed, and any page that differed went up stamped now. A Mac whose
+folder never drew another Mac's pages (Forget holds them for review, the
+delivery fell between reads, a Mac back after weeks) removed every one of
+them within a read, and its seeds, the empty `USER.md` and `MEMORY.md`,
+went up over the briefs the other Mac wrote (register 3060, feedback
+#2243, `SyncMemoryTwoMacsTests`). Now:
+
+- a page goes up only when this Mac's folder changed it since it last read
+  it, and is removed only when the folder held it and lost it; the first
+  read after the update removes nothing;
+- a seed (`Memory.seedOnly`) never goes up, a delivery never writes one
+  over a brief the folder holds, and a seed that came from an older Yab
+  over a brief here is answered with the brief;
+- a page both this Mac and another changed since it was last read keeps
+  both: this Mac's under its name, the other's beside it as
+  `<page> (other copy).md`, drawn here through the same review as a
+  delivery.
+
+Pages another device removed keep their words in the journal.
+`SyncCenter.restoreRemovedMemory(since:)` writes those removed since a time
+back into the folder (nothing Forget cleared here), and the next read sends
+them up again; in a test world, `bench sync` action `memory-restore` with
+`since` in seconds since 1970. A Mac still on an older Yab keeps removing
+what it never drew until it updates.
 
 ## Testing
 

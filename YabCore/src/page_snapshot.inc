@@ -31,7 +31,7 @@ struct PageSnapshot {
 };
 
 // CEF patch 0118: a picture copied from the page's compositor surface and
-// scaled by the GPU before it is read back, as Chromium's tab thumbnails are
+// scaled by the GPU before it is read back, as a Chromium browser's tab thumbnails are
 // (ThumbnailTabHelper, RenderWidgetHostView::CopyFromSurface). It draws
 // nothing again and holds no capturer, so no wake lock and no visibility.
 #if defined(CEF_YAB_PAGE_SURFACE_VERSION) && CEF_API_ADDED(CEF_EXPERIMENTAL)
@@ -101,6 +101,12 @@ static void FinishSnapshot(std::shared_ptr<PageSnapshot> capture,
 #if YABCORE_DISCARD
     if (!owner.capturing && owner.frozen && !owner.visible && owner.browser)
       owner.browser->GetHost()->SetPageFrozen(true);
+    // A discard held with the hide goes on; the tab shown again refuses it.
+    if (!owner.capturing && owner.discardAfterCapture) {
+      NSString* held = owner.discardAfterCapture;
+      owner.discardAfterCapture = nil;
+      DiscardTab(owner, held);
+    }
 #endif
   }
   Reply(capture->request, result, error);

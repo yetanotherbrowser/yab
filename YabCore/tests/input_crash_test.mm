@@ -14,10 +14,12 @@
 #include INPUT_GESTURE
 #include "../src/input_view.h"
 #include "keyboard_event.h"
+#include "touch_line.h"
+#include "key_commands.h"
 
 static int nativePastes = 0;
 static int inserted = 0, marked = 0, unmarked = 0, mouseEvents = 0, keyEvents = 0;
-static std::function<void()> onInsert, onKey;
+static std::function<void()> onInsert, onKey, onExit;
 static NSEvent* lastKey;
 @interface RenderWidgetHostViewCocoa : NSView
 @end
@@ -33,6 +35,7 @@ static NSEvent* lastKey;
 - (void)rightMouseDown:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDown); ++mouseEvents; }
 - (void)rightMouseUp:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseUp); ++mouseEvents; }
 - (void)rightMouseDragged:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDragged); ++mouseEvents; }
+- (void)mouseExited:(NSEvent*)event { assert(event.type == NSEventTypeMouseExited); if (onExit) onExit(); }
 - (void)insertText:(id)text replacementRange:(NSRange)range {
   assert([text isKindOfClass:NSString.class]); ++inserted;
   if (onInsert) onInsert();
@@ -73,8 +76,12 @@ struct Tab {
   std::vector<std::shared_ptr<QueuedKeyboardEvent>> keyboard;
   std::shared_ptr<Browser> browser;
   bool externallyHosted = false, pinched = false, closing = false, crashed = false;
+  // DispatchPageKeyboard's keys from another app (core.mm) read these;
+  // the fixture's pages are never focused by one.
+  bool focused = false, visible = false;
   uint64_t documentGeneration = 0;
   yabcore::PageZoomCache zoomRead;
+  yabcore::TouchLine touch;
   // Pointer lock (pointer_lock.inc, R2472): Input() reads these. The fixture's
   // pages never lock, so they stay at core.mm's defaults.
   bool pointerLocked = false, pointerPointKnown = false;
@@ -136,6 +143,9 @@ static InputApplication* fixtureApplication;
 static void ScriptRequest(Tab&, NSString* name, NSDictionary* arguments, NSString* request) {
   ++commands; method = name; params = arguments; Reply(request);
 }
+// No touch can reach a transport without a live host. The state machine
+// itself is exercised in touch_line_test.cc.
+[[maybe_unused]] static void TouchPump(const std::string&) { std::abort(); }
 #include INPUT_HELPERS
 #include INPUT_FUNCTION
 
@@ -170,7 +180,7 @@ static void DrainKeys(Tab& tab) {
         [(NSView*)tab.native.firstResponder isDescendantOf:content] ? tab.native.firstResponder : view;
     NSEvent* native = delivery->native;
     if (envelope.type == NSEventTypeFlagsChanged) [target flagsChanged:native];
-    else if (envelope.type == NSEventTypeKeyDown) [target keyDown:native];
+    else if (envelope.type == NSEventTypeKeyDown) KeyDown(target, native, delivery->commands);
     else [target keyUp:native];
   }
 #endif
@@ -189,6 +199,14 @@ int main(int argc, char**) { @autoreleasepool {
     @"dragEnter", @"dragOver", @"drop", @"dragCancel", @"dragIntercept"];
   for (bool emptyHost : {false, true}) {
     popup.browser = emptyHost ? std::make_shared<Browser>() : nullptr;
+#if INPUT_HAS_TOUCH
+    for (NSString* kind in @[@"touchStart", @"touchMove", @"touchEnd", @"touchCancel"]) {
+      Send(popup, kind, false, @{@"gesture": @1});
+      Check(replies == 1 && [error isEqual:@"Page input browser not ready"] &&
+            !commands && !health && popup.touch.waiting.empty(),
+            "touch without a browser or host replies once and queues nothing");
+    }
+#endif
     for (NSString* kind in browserKinds) {
       Send(popup, kind);
       Check(replies == 1 && [error isEqual:@"Page input browser not ready"] && commands == 0 && health == 0,
@@ -286,9 +304,53 @@ int main(int argc, char**) { @autoreleasepool {
     onKey = nullptr; tabs["page"] = page;
   }
 #if INPUT_HAS_KEYBOARD_QUEUE
+  // R2985: the routing envelope may use safe Unicode, but the page must
+  // receive its original NUL control character, not that placeholder.
+  UniChar nulCharacter = 0;
+  NSString* nulText = [NSString stringWithCharacters:&nulCharacter length:1];
+  for (NSString* kind in @[@"keyDown", @"keyUp"]) {
+    Send(tabs.at("page"), kind, false,
+         @{@"keyCode": @49, @"modifiers": @(NSEventModifierFlagControl | NSEventModifierFlagOption),
+           @"characters": nulText, @"unmodified": @" "});
+    DrainKeys(tabs.at("page"));
+    Check(replies == 1 && !error && lastKey.keyCode == 49 &&
+          lastKey.characters.length == 1 && [lastKey.characters characterAtIndex:0] == 0,
+          "queued Control-Space delivers the original NUL payload, not the routing placeholder");
+  }
+  // The separately decoded CG payload also keeps supplementary UTF-16 on
+  // key-up, whose NSEvent.characters may be empty.
+  const UniChar supplementary[] = {0xD83E, 0xDDEA};
+  NSString* supplementaryText = [NSString stringWithCharacters:supplementary length:2];
+  for (NSString* kind in @[@"keyDown", @"keyUp"]) {
+    CGEventRef cg = CGEventCreateKeyboardEvent(nullptr, 0, [kind isEqual:@"keyDown"]);
+    CGEventKeyboardSetUnicodeString(cg, 2, supplementary);
+    CFDataRef raw = CGEventCreateData(kCFAllocatorDefault, cg);
+    NSString* encoded = [(__bridge NSData*)raw base64EncodedStringWithOptions:0];
+    Send(tabs.at("page"), kind, false,
+         @{@"keyCode": @0, @"modifiers": @0, @"characters": supplementaryText,
+           @"unmodified": supplementaryText, @"event": encoded});
+    DrainKeys(tabs.at("page"));
+    UniChar actual[4] = {}; UniCharCount count = 0;
+    CGEventKeyboardGetUnicodeString(lastKey.CGEvent, 4, &count, actual);
+    Check(replies == 1 && !error && count == 2 && actual[0] == supplementary[0] && actual[1] == supplementary[1],
+          "queued native key retains its supplementary Unicode payload through key-up");
+    CFRelease(raw); CFRelease(cg);
+  }
   Send(tabs.at("page"), @"keyDown", false, @{@"event": @"not-base64"});
   Check(replies == 1 && error && postedKeys.count == 0 && !health,
         "malformed native keyboard payload refuses before enqueue");
+  Send(tabs.at("page"), @"keyDown", false, @{@"commands": @[ @"moveLeft:; rm" ]});
+  Check(replies == 1 && error && postedKeys.count == 0 && !health,
+        "a keydown's editing commands are AppKit selector names or refused before enqueue");
+  Send(tabs.at("page"), @"keyDown", false, @{@"commands": @[ @"moveToBeginningOfParagraph:" ]});
+  Check(replies == 1 && !error && postedKeys.count == 1 && tabs.at("page").keyboard.size() == 1 &&
+        [tabs.at("page").keyboard.back()->commands isEqual:@[ @"moveToBeginningOfParagraph:" ]],
+        "a keydown's editing commands wait in the native FIFO with its event");
+  DrainKeys(tabs.at("page"));
+  Send(tabs.at("page"), @"keyUp", false, @{@"commands": @[ @"moveToBeginningOfParagraph:" ]});
+  Check(replies == 1 && !error && tabs.at("page").keyboard.size() == 1 && !tabs.at("page").keyboard.back()->commands,
+        "only a keydown carries editing commands");
+  DrainKeys(tabs.at("page"));
   Send(tabs.at("page"), @"editorKey", false, @{@"key": @"v", @"nativeCode": @9});
   Check(!replies && !commands && postedKeys.count == 1,
         "editor key waits behind the native FIFO before script dispatch");
@@ -325,6 +387,21 @@ int main(int argc, char**) { @autoreleasepool {
   }
   page.externallyHosted = false; Send(page, @"mouseLeave");
   Check(replies == 1 && !error && page.browser->host->leaves == 1 && !commands, "live CEF mouseLeave delivered");
+  // Chromium's view as it treats an exit (RenderWidgetHostViewCocoa
+  // -mouseEvent:): a point outside it is ignored, and only the first ignored
+  // event becomes a leave. Page moves go through CDP and never reset that.
+  int viewLeaves = 0; bool viewIgnored = false;
+  onExit = [&] {
+    if (!pointerLockDelivering) { if (!viewIgnored) ++viewLeaves; viewIgnored = true; return; }
+    viewIgnored = false; ++viewLeaves;
+  };
+  page.externallyHosted = true;
+  for (int i = 1; i <= 3; ++i) {
+    Send(page, @"mouseMove");
+    Send(page, @"mouseLeave", false, @{@"x": @-5});
+    Check(replies == 1 && !error && viewLeaves == i && !commands, "every hosted mouseLeave reaches the page, not only the first");
+  }
+  onExit = nullptr; page.externallyHosted = false;
   onInsert = [] { tabs.erase("page"); };
   Send(tabs.at("page"), @"text");
   Check(replies == 1 && [error isEqual:@"Page input target is no longer live"] && !health && tabs.empty(),

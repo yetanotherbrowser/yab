@@ -55,7 +55,8 @@ final class Links: NSObject, NSApplicationDelegate {
     /// shutting down arrives as an Apple event and goes without a word, and
     /// with the window closed there is nothing to ask it in.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // A page holding something typed asks first (LeavePage.swift), and its Leave is the quit's yes. Most pages
+        // A page holding something typed asks first, as in the system browser
+        // (LeavePage.swift), and its Leave is the quit's yes. Most pages
         // answer in this call; one that asks or is slow to answer quits
         // again once it has.
         var pagesAsked = false
@@ -229,6 +230,8 @@ final class Links: NSObject, NSApplicationDelegate {
             // The icons pages wore in the last seconds, for their tabs
             // coming back (Favicons.pageIcon).
             Favicons.shared.savePagesNow()
+            if #available(macOS 15.4, *) { ExtensionNative.endAll() }
+            ChromiumHostStarter.endAll()
             CrashSessions.finish()
         }
     }
@@ -653,12 +656,12 @@ final class Links: NSObject, NSApplicationDelegate {
     /// after that, so the frame is on the screen before the work starts.
     /// Gives up waiting after a second or so and runs anyway.
     @MainActor
-    static func onceShown(_ then: @escaping () -> Void, tries: Int = 0) {
+    static func onceShown(_ then: @escaping @MainActor @Sendable () -> Void, tries: Int = 0) {
         let shown = NSApp.windows.contains { $0.isVisible && $0.contentView != nil }
         if shown || tries > 40 {
             DispatchQueue.main.async(execute: then)
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { onceShown(then, tries: tries + 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { MainActor.assumeIsolated { onceShown(then, tries: tries + 1) } }
         }
     }
 

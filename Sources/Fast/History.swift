@@ -140,7 +140,7 @@ struct Suggestion: Identifiable, Equatable {
     }
 }
 
-struct Visit: Codable {
+struct Visit: Codable, Hashable {
     var url: String
     var key: String
     var title: String
@@ -157,7 +157,7 @@ struct Visit: Codable {
 }
 
 /// A place's visits in one space.
-struct SpaceVisits: Codable {
+struct SpaceVisits: Codable, Hashable {
     var count: Int
     var last: Date
 }
@@ -476,7 +476,7 @@ final class History: ObservableObject {
             room = visit.key.contains("/")
             ascii = host.utf8.allSatisfy { $0 < 0x80 }
             asciiKey = ascii && visit.key.utf8.allSatisfy { $0 < 0x80 }
-            title = " " + Wording.split(visit.title.lowercased()).joined(separator: " ")
+            title = " " + Wording.split(Wording.spaced(visit.title.lowercased())).joined(separator: " ")
             asciiTitle = title.utf8.allSatisfy { $0 < 0x80 }
             sortScore = History.frecency(visit, now: now)
         }
@@ -585,8 +585,14 @@ final class History: ObservableObject {
             // and spaces survive. An address or a punctuated word cannot
             // match them. Looking through a common title prefix anyway
             // walked thousands of pages for every key in a missing path.
-            let canTitle = count >= 3 && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace }
-            words = canTitle ? text.split(whereSeparator: \.isWhitespace).map { " " + $0 } : []
+            // Two characters are a word in Chinese, Japanese and Korean.
+            let enough = count >= 3 || count == 2 && text.contains(where: Wording.unspaced)
+            let canTitle = enough && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace }
+            // Spaced as the titles are, so such a word is found where it
+            // stands in a title, its characters in the order typed.
+            words = canTitle ? text.split(whereSeparator: \.isWhitespace).map {
+                " " + Wording.split(Wording.spaced(String($0))).joined(separator: " ")
+            } : []
             wordBytes = bytes == nil ? nil : words.map { Array($0.utf8) }
         }
     }
@@ -1320,9 +1326,10 @@ final class History: ObservableObject {
         if !asked.words.isEmpty {
             var candidates: TitlePostings?
             for word in asked.words {
-                let prefix = String(word.dropFirst().prefix(3))
-                let pool = titlePrefixes[prefix] ?? TitlePostings()
-                if candidates == nil || pool.count < candidates!.count { candidates = pool }
+                for part in word.split(separator: " ") {
+                    let pool = titlePrefixes[String(part.prefix(3))] ?? TitlePostings()
+                    if candidates == nil || pool.count < candidates!.count { candidates = pool }
+                }
             }
             let roots = candidates?.roots ?? []
             let rooms = candidates?.rooms ?? []
@@ -1404,6 +1411,26 @@ final class History: ObservableObject {
             }
         }
         self.asked = (needle, limit, now, offers)
+        return offers
+    }
+
+    func fieldSuggestions(for typed: String, limit: Int = 5, now: Date = Date()) -> [Suggestion] {
+        var offers = suggestions(for: typed, limit: limit, now: now)
+        let needle = strip(typed)
+        // A host prefix should open the site's home page ahead of a deep
+        // link reached incidentally. Reserve its row even when five articles
+        // would otherwise fill the list. Repeated explicit choices still win.
+        if needle.count > 1, let first = offers.first, first.kind == .visited,
+           !first.bookmarked, (visits[first.key]?.typed ?? 0) < 2,
+           let slash = first.key.firstIndex(of: "/") {
+            let host = String(first.key[..<slash])
+            if host.hasPrefix(needle), let home = visits[host], let url = URL(string: home.url) {
+                offers.removeAll { $0.key == host }
+                offers.insert(Suggestion(key: host, title: home.title, url: url, kind: .visited,
+                                         bookmarked: marked.contains(host)), at: 0)
+                if offers.count > limit { offers.removeLast() }
+            }
+        }
         return offers
     }
 
@@ -1537,15 +1564,23 @@ final class History: ObservableObject {
     private static var file: URL { Store.file("history.json") }
 
     private func load() {
-        guard let storage, let data = try? Data(contentsOf: storage) else { return }
-        guard let list = try? JSONDecoder().decode([Visit].self, from: data) else {
+        guard let storage else { return }
+        guard let read = HistoryDisk.read(storage) else {
             Store.quarantine(storage)
+            disk = HistoryDisk(base: storage)
             return
         }
-        var loaded = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
+        var loaded = read.visits
+        disk = HistoryDisk(base: storage, journalBytes: read.journalBytes)
+        // What the files hold, for the writer to tell what changed since.
+        let held = loaded
+        if let disk { History.writes.async { disk.remember(held) } }
         if History.keyPorts(&loaded) { pendingPortKeys = true }
         visits = loaded
     }
+
+    /// The files under `storage`, written on `writes` only.
+    private var disk: HistoryDisk?
 
     /// Set when `load` gave places their ports, to write them down once.
     private var pendingPortKeys = false
@@ -1659,13 +1694,11 @@ final class History: ObservableObject {
     private func persist(then done: @escaping () -> Void = {}) {
         guard let storage else { done(); return }
         let snapshot = visits
+        let disk = disk ?? HistoryDisk(base: storage)
+        self.disk = disk
         History.writes.async {
             defer { done() }
-            guard let data = MainBudget.chunk("history.persist", { try? JSONEncoder().encode(Array(snapshot.values)) }) else { return }
-            try? FileManager.default.createDirectory(
-                at: storage.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try? data.write(to: storage, options: .atomic)
+            MainBudget.chunk("history.persist") { disk.write(snapshot) }
         }
     }
 
@@ -1721,3 +1754,100 @@ final class History: ObservableObject {
         ("amazon.fr", "Amazon"), ("leboncoin.fr", "leboncoin"), ("lemonde.fr", "Le Monde"),
     ]
 }
+
+/// History on disk: `history.json`, every place as it was at the last whole
+/// write, and beside it a journal of the places changed since, one line of
+/// them per save. A page load changes one place or two; writing the whole
+/// file for it, tens of thousands of places and megabytes, after every page
+/// load wrote gigabytes an hour, past macOS's daily disk write limit within
+/// the hour (GitHub #1336, evals/disk-writes: 3.3 GB/h with 40,000 places).
+/// The file is written whole again when the journal has grown as large as
+/// it, and at once when a place is forgotten: a forgotten page's address
+/// stays in no journal line on disk. Confined to History.writes.
+final class HistoryDisk: @unchecked Sendable {
+    let base: URL
+    var journal: URL { base.appendingPathExtension("journal") }
+    /// What the files hold, as each place's hash by its key; nil until
+    /// known, and then the next write is a whole one.
+    private var written: [String: Int]?
+    private var journalBytes: Int
+    private var baseBytes = 0
+    /// The journal's floor before it is folded into the file.
+    static let minimumJournal = 256 * 1024
+
+    init(base: URL, journalBytes: Int = 0) {
+        self.base = base
+        self.journalBytes = journalBytes
+        baseBytes = ((try? FileManager.default.attributesOfItem(atPath: base.path))?[.size] as? Int) ?? 0
+    }
+
+    /// The places the files hold, as loaded.
+    func remember(_ visits: [String: Visit]) {
+        written = visits.mapValues(\.hashValue)
+    }
+
+    func write(_ snapshot: [String: Visit]) {
+        guard let written else { rewrite(snapshot); return }
+        if written.keys.contains(where: { snapshot[$0] == nil }) { rewrite(snapshot); return }
+        var changed: [Visit] = []
+        var hashes = written
+        for (key, visit) in snapshot {
+            let hash = visit.hashValue
+            if written[key] != hash { changed.append(visit); hashes[key] = hash }
+        }
+        guard !changed.isEmpty else { return }
+        guard var line = try? JSONEncoder().encode(changed) else { return }
+        line.append(0x0A)
+        if journalBytes + line.count > max(baseBytes, Self.minimumJournal) || !append(line) {
+            rewrite(snapshot); return
+        }
+        journalBytes += line.count
+        self.written = hashes
+    }
+
+    private func append(_ line: Data) -> Bool {
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: journal.path) {
+            guard manager.createFile(atPath: journal.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return false }
+        }
+        guard let handle = try? FileHandle(forWritingTo: journal) else { return false }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: line)
+            return true
+        } catch { return false }
+    }
+
+    /// The whole file, then no journal: a journal left by a crash between
+    /// the two only says again what the file says.
+    private func rewrite(_ snapshot: [String: Visit]) {
+        guard let data = try? JSONEncoder().encode(Array(snapshot.values)) else { return }
+        try? FileManager.default.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? data.write(to: base, options: .atomic)) != nil else { written = nil; return }
+        try? FileManager.default.removeItem(at: journal)
+        baseBytes = data.count
+        journalBytes = 0
+        written = snapshot.mapValues(\.hashValue)
+    }
+
+    /// The file's places with the journal's changes over them, newest last,
+    /// and the journal's size; nil for a file that is there and won't
+    /// decode. A last line cut short by a crash is left out.
+    static func read(_ base: URL) -> (visits: [String: Visit], journalBytes: Int)? {
+        var visits: [String: Visit] = [:]
+        if let data = try? Data(contentsOf: base) {
+            guard let list = try? JSONDecoder().decode([Visit].self, from: data) else { return nil }
+            visits = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
+        }
+        let journal = base.appendingPathExtension("journal")
+        guard let lines = try? Data(contentsOf: journal) else { return (visits, 0) }
+        let decoder = JSONDecoder()
+        for line in lines.split(separator: 0x0A) {
+            guard let changed = try? decoder.decode([Visit].self, from: line) else { continue }
+            for visit in changed { visits[visit.key] = visit }
+        }
+        return (visits, lines.count)
+    }
+}
+

@@ -188,18 +188,15 @@ extension Bench {
             if request["cancel"] as? Bool == true { panel.cancel(nil) }
             answer(state); return true
         case "nav-save-panel":
-            // Drive the actual AppKit save sheet; never answer CEF directly.
+            // The actual AppKit save sheet, read or canceled; never answer CEF
+            // directly. Nothing here saves: macOS 27 throws "not implemented"
+            // from NSSavePanel.ok, which quits the app. A probe picks the
+            // folder and presses Return on the keyboard.
             guard let panel = page.window?.attachedSheet as? NSSavePanel,
                   !(panel is NSOpenPanel) else { answer(["shown": false]); return true }
             let state: [String: Any] = ["shown": true, "name": panel.nameFieldStringValue,
                                         "window": panel.windowNumber]
             if request["cancel"] as? Bool == true { panel.cancel(nil) }
-            else if let path = request["path"] as? String, path.hasPrefix("/") {
-                let url = URL(fileURLWithPath: path)
-                panel.directoryURL = url.deletingLastPathComponent()
-                panel.nameFieldStringValue = url.lastPathComponent
-                panel.ok(nil)
-            }
             answer(state); return true
         case "sys-cdp":
             // A raw DevTools command, for what a Mac can't be made to do from
@@ -338,6 +335,15 @@ extension Bench {
             // window.print() from the page itself, as a site's Print button.
             Task { @MainActor in _ = try? await page.navigationRequest("script.document", ["expression": .string("setTimeout(()=>print(),30),true"), "userGesture": .bool(true)]) }
             answer(["ok": true]); return true
+        case "nav-lose-endpoint":
+            guard let remote = page.remoteID, request["remote"] as? String == remote else {
+                answer(["error": "Expected the original Chromium endpoint"]); return true
+            }
+            ChromiumProcess.shared.detach(remote)
+            answer(["ok": true]); return true
+        case "nav-buffered-close":
+            answer(["closed": page.remoteID.map { ChromiumProcess.shared.bufferedCloseForTesting($0) } ?? false])
+            return true
         case "nav-close-row":
             // The sidebar row's close, as its cross and menu call it.
             browser.shut(tab)

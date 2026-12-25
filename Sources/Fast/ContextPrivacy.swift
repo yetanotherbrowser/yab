@@ -240,6 +240,11 @@ final class ContextPrivacy: @unchecked Sendable {
         }
     }
 
+    /// The clear that fences `id` here, if any, without asking for review.
+    func syncFence(_ id: String) -> Stamp? {
+        transaction { journal.tombstones[id] ?? (id.hasPrefix("memory/") ? journal.tombstones["memory"] : nil) }
+    }
+
     /// Clock order can reject a known old version. It cannot prove an
     /// unknown remote edit happened after a clear: that needs explicit review.
     func mayTakeSync(_ id: String, epoch: String, stamp: Stamp? = nil, image: String? = nil) -> Bool {
@@ -597,12 +602,21 @@ enum ContextConsent {
     /// admission, still answers them with its result.
     static let watching: Set<String> = ["agent-wait"]
 
+    /// Verbs that end the task they name. They are let in as any other, but
+    /// what they did closed the task's admission by the time they answer.
+    static let ending: Set<String> = ["agent-detach", "agent-stop"]
+
+    /// Whether a verb's answer is held to its task still being admitted.
+    static func holdsAnswer(_ verb: String) -> Bool { !watching.contains(verb) && !ending.contains(verb) }
+
+    nonisolated static let unavailable = "This task is no longer available."
+
     /// Pure metadata check before any tab lookup, cookies, JS or remote reader.
     static func preflight(_ request: [String: Any], lookup: ((String) -> Agents.Session?)? = nil) -> String? {
         guard let id = request["session"] as? String else { return nil }
         let known: Agents.Session?
         if let lookup { known = lookup(id) } else { known = Agents.shared.session(id) }
-        guard let session = known else { return "This task is no longer available." }
+        guard let session = known else { return unavailable }
         if watching.contains(request["do"] as? String ?? ""), !session.knowing, !session.memoryOnly { return nil }
         guard (session.state.live || session.remembering), session.admission.valid else { return "This task's permission expired. Start a new task." }
         if session.memoryEpoch != ContextPrivacy.shared.epoch { return "This context was cleared. Start a new task." }

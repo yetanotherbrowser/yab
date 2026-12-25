@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 import Combine
 import CryptoKit
+import UniformTypeIdentifiers
 
 // Chrome extensions, on WebKit.
 //
@@ -225,7 +226,7 @@ final class Extensions: NSObject, ObservableObject {
 
     /// The id Chrome gives `id`'s extension, the one native hosts let in:
     /// a store one's own, and for one loaded from a folder the id its
-    /// manifest's "key" makes, as Chrome works it out (Anchor's
+    /// manifest's "key" makes, as Chrome and Orion work it out (Anchor's
     /// host lets in only that). Without a key, the one yab gave it.
     static func chromeID(_ id: String) -> String {
         guard id.hasPrefix("local-"),
@@ -815,7 +816,14 @@ final class Extensions: NSObject, ObservableObject {
                 self?.forgetListings()
                 self?.rowChanged()
             },
+            // The tab in front, a peek while one is up (`peekInFront`). Both
+            // are told before they are set, `peeking` just after: so the
+            // peek is read from the browser, the row's tab from the news.
             browser.changes(\.activeID)
+                .combineLatest(browser.peekFront.$page)
+                .map { [weak self, weak browser] active, _ in
+                    browser.flatMap { self?.peekInFront(of: $0)?.id } ?? active
+                }
                 .removeDuplicates()
                 .scan((nil, nil)) { ($0.1, $1) }
                 .sink { [weak self, weak browser] pair in
@@ -826,6 +834,8 @@ final class Extensions: NSObject, ObservableObject {
                     if let browser, [pair.0, pair.1].contains(where: { id in
                         browser.tabs.contains { $0.id == id && $0.unopened && ($0.kept || $0.pin != nil) }
                     }) { self?.news.rowChanged() }
+                    // So is a peek: WebKit drops the switch to a tab it hasn't been told of.
+                    if let browser, let new = pair.1, self?.peekInFront(of: browser)?.id == new { self?.news.rowChanged() }
                     self?.turns[key, default: TabNews()].activated(from: pair.0, to: pair.1)
                     self?.tellSoon()
                 },
@@ -970,7 +980,32 @@ final class Extensions: NSObject, ObservableObject {
         return seenOnce(browser.tabs + otherSpaces(of: browser), in: browser)
     }
 
-    /// A window's tabs as `visibleTabs` lists them, and each one's place,
+    /// A peek up over the window's tab (LinkPeek), when extensions know its
+    /// page: the tab in front of the window until it is put away. A password
+    /// manager asks for the active tab to know the site, and was told the
+    /// page under the peek: it offered that site's logins on the peek's
+    /// sign-in form, and found the right ones only once it was kept.
+    func peekInFront(of browser: Browser) -> Tab? {
+        guard let peek = browser.peeking, browser.outside.contains(where: { $0 === peek }),
+              offered(peek, in: browser) else { return nil }
+        return peek
+    }
+
+    /// The tab in front of a window: its peek while one is up, else the row's.
+    func frontTab(in browser: Browser?) -> Tab? {
+        guard let browser else { return nil }
+        return peekInFront(of: browser) ?? browser.active
+    }
+
+    /// The first window's `placedTabs`.
+    var placedTabs: [Tab] { placedTabs(in: browser) }
+    /// `visibleTabs` with a peek in front last: each tab at the index WebKit
+    /// gives it, so an extension's `tab.index` finds it again.
+    func placedTabs(in browser: Browser?) -> [Tab] {
+        visibleTabs(in: browser) + (browser.flatMap(peekInFront(of:)).map { [$0] } ?? [])
+    }
+
+    /// A window's tabs as `placedTabs` lists them, and each one's place,
     /// kept until the main thread's turn ends or the row changes. WebKit
     /// asks a window for its tabs and a tab for its place once for every
     /// tab it describes, so one tabs.query asked for the list n times, and
@@ -978,7 +1013,9 @@ final class Extensions: NSObject, ObservableObject {
     func listing(_ browser: Browser) -> (adapters: [any WKWebExtensionTab], places: [Tab.ID: Int]) {
         let key = Self.key(of: browser)
         if let known = listings[key], known.browser === browser { return (known.adapters, known.places) }
-        let tabs = visibleTabs(in: browser)
+        // A peek in front is in the list, last, at no tab's expense: WebKit
+        // leaves out every tab of a window whose tab in front isn't listed.
+        let tabs = placedTabs(in: browser)
         var places: [Tab.ID: Int] = [:]
         places.reserveCapacity(tabs.count)
         for (index, tab) in tabs.enumerated() where places[tab.id] == nil { places[tab.id] = index }
@@ -1043,7 +1080,7 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     func activeAdapter(in browser: Browser?) -> ExtensionTab? {
-        guard let tab = browser?.active, seen(tab) else { return nil }
+        guard let tab = frontTab(in: browser), seen(tab) else { return nil }
         return adapter(for: tab)
     }
 
@@ -1254,9 +1291,11 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     private func activated(from old: Tab.ID?, to new: Tab.ID?, in key: UUID) {
-        guard let browser = windows[key]?.browser, let new,
-              let tab = browser.tabs.first(where: { $0.id == new }), seen(tab) else { return }
-        let previous = old.flatMap { id in browser.tabs.first { $0.id == id && seen($0) } }.map(adapter(for:))
+        guard let browser = windows[key]?.browser, let new else { return }
+        // In the row, or a peek over it.
+        func find(_ id: Tab.ID) -> Tab? { browser.tabs.first { $0.id == id } ?? browser.outside.first { $0.id == id } }
+        guard let tab = find(new), seen(tab) else { return }
+        let previous = old.flatMap(find).flatMap { seen($0) ? $0 : nil }.map(adapter(for:))
         controller.didActivateTab(adapter(for: tab), previousActiveTab: previous)
         actionsChanged += 1
     }
@@ -1384,12 +1423,43 @@ final class Extensions: NSObject, ObservableObject {
         await task.value
     }
 
+    /// What its extensions' files were as each last loaded, and WebKit's
+    /// memory of them cleared when they are others.
+    lazy var fileCache = ExtensionFileCache { [weak self] in await self?.forgetLoadedFiles() }
+
+    /// The memory cache alone, in every store pages load this sign-in's
+    /// extensions' files in: its own, and those of the private tabs open now
+    /// that were made with its controller (Settings, "Allow in private
+    /// tabs"). Nothing on disk, no cookies, no storage; open pages stay as
+    /// they are, playing or half filled in. The tabs of these stores lose
+    /// WebKit's page cache, so Back loads its page again.
+    ///
+    /// WebKit can't be asked for one extension's files alone: its records
+    /// leave out every origin but http, https and file
+    /// (WebsiteDataRecord::displayNameForOrigin), unless a private switch for
+    /// the whole app puts all of them in every list of sites' data.
+    private func forgetLoadedFiles() async {
+        var stores = [store]
+        for tab in BrowserWindows.shared.browsers.flatMap({ $0.tabs + $0.parkedTabs }) {
+            guard let made = tab.madeExtensionController, made === controller,
+                  !stores.contains(where: { $0 === tab.pageStore }) else { continue }
+            stores.append(tab.pageStore)
+        }
+        for store in stores {
+            await store.removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        }
+    }
+
     private func loadOnce(_ item: Installed) async -> Bool {
         do {
             // Made while the extension is read, not after it.
             let keeping = Task { await keepOneLoaded() }
             let found = try await read(item.id)
             await keeping.value
+            // Other files than it last ran, whatever changed them: WebKit
+            // lets go of the old ones first (ExtensionFileCache).
+            let folder = Extensions.folder(for: item.id)
+            let files = await fileCache.ready(item.id, in: folder)
             guard installed.contains(where: { $0.id == item.id && $0.enabled }) else { return false }
             // Updated for another sign-in while this one's list wasn't read:
             // the version its folder has now.
@@ -1440,6 +1510,7 @@ final class Extensions: NSObject, ObservableObject {
                 if signIn == nil { ExtensionRules.forget(item.id, owner: controller) }
                 throw error
             }
+            fileCache.loaded(item.id, files, in: folder)
             if starting.contains(item.id) { Startup.note("extension " + item.name, ms: (CACurrentMediaTime() - began) * 1000) }
             openTold(in: context)
             applyKeys(context)
@@ -1750,16 +1821,22 @@ final class Extensions: NSObject, ObservableObject {
     func installFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.applicationBundle, .applicationExtension]
         panel.prompt = "Load Extension"
-        panel.message = "Choose the folder that holds the extension's manifest.json."
+        panel.message = "Choose the folder that holds the extension's manifest.json, or an app with a Safari extension."
         guard panel.runModal() == .OK, let source = panel.url else { return }
         installFolder(at: source)
     }
 
     func installFolder(at source: URL, confirm: Bool = true, giving: Set<String> = []) {
         guard FileManager.default.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else {
-            browser?.announce("That folder has no manifest.json", mark: "exclamationmark.triangle")
+            let found = Self.safariWebExtensions(in: source)
+            guard !found.isEmpty else {
+                browser?.announce("That has no manifest.json or Safari extension Yab can run", mark: "exclamationmark.triangle")
+                return
+            }
+            for resources in found { installFolder(at: resources, confirm: confirm, giving: giving) }
             return
         }
         let id: String
@@ -1781,6 +1858,26 @@ final class Extensions: NSObject, ObservableObject {
             return
         }
         Task { try? await admit(staged, as: id, fromStore: false, finalFolder: Extensions.folder(for: id), confirm: confirm || !Store.testing, source: source, giving: giving) }
+    }
+
+    /// The Safari web extensions an app or an .appex carries, as the
+    /// folders holding their manifest.json. Content blockers, and web
+    /// extensions that depend on companion content blockers (wBlock's), are
+    /// left out: only Safari can ask a content blocker for its rules.
+    nonisolated static func safariWebExtensions(in bundle: URL) -> [URL] {
+        let appexes = bundle.pathExtension == "appex" ? [bundle]
+            : ((try? FileManager.default.contentsOfDirectory(at: bundle.appendingPathComponent("Contents/PlugIns"),
+                                                              includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "appex" }.sorted { $0.path < $1.path }
+        return appexes.compactMap { appex in
+            let contents = appex.appendingPathComponent("Contents")
+            guard let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+                  let point = info["NSExtension"] as? [String: Any],
+                  point["NSExtensionPointIdentifier"] as? String == "com.apple.Safari.web-extension",
+                  (point["SFSafariAssociatedContentBlockers"] as? [Any])?.isEmpty ?? true else { return nil }
+            let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+            return FileManager.default.fileExists(atPath: resources.appendingPathComponent("manifest.json").path) ? resources : nil
+        }
     }
 
     /// Takes the extension up again, the way Chrome's reload button does
@@ -2025,7 +2122,7 @@ final class Extensions: NSObject, ObservableObject {
         unload(id)
         guard await load(item), let context = contexts[id] else { return }
         trace(id, "restart woke the worker")
-        context.loadBackgroundContent { _ in }
+        Task { try? await context.loadBackgroundContent() }
     }
 
     /// WebKit's error arrays can contain dangling NSErrors, including the
@@ -2048,11 +2145,15 @@ final class Extensions: NSObject, ObservableObject {
     static func checkWorker(_ context: WKWebExtensionContext, within: Duration = .seconds(20), failed: @escaping @MainActor @Sendable () -> Void) {
         guard context.webExtension.hasBackgroundContent else { return }
         let check = WorkerCheck()
-        context.loadBackgroundContent { error in
-            MainActor.assumeIsolated {
+        Task { @MainActor in
+            do {
+                try await context.loadBackgroundContent()
                 guard !check.done else { return }
                 check.done = true
-                if error != nil { failed() }
+            } catch {
+                guard !check.done else { return }
+                check.done = true
+                failed()
             }
         }
         Task { @MainActor in
@@ -2376,7 +2477,7 @@ final class Extensions: NSObject, ObservableObject {
         var errorDescription: String? {
             switch self {
             case .already(let name): return "\(name) is in Yab already."
-            case .noManifest: return "That folder has no manifest.json."
+            case .noManifest: return "That has no manifest.json or Safari extension Yab can run."
             }
         }
     }
@@ -2451,10 +2552,15 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     /// A folder with a manifest.json, copied in so moving it breaks nothing.
-    func prepare(folder source: URL, chromium: ChromiumExtensions? = nil) async throws -> Candidate {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+    /// An app or .appex stands for the Safari web extension it carries.
+    func prepare(folder chosen: URL, chromium: ChromiumExtensions? = nil) async throws -> Candidate {
+        let scoped = chosen.startAccessingSecurityScopedResource()
+        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
+        // ponytail: an app with several Safari web extensions offers its first here; the
+        // review takes one candidate. installFolder(at:) adds them all.
+        let source = files.fileExists(atPath: chosen.appendingPathComponent("manifest.json").path)
+            ? chosen : Self.safariWebExtensions(in: chosen).first ?? chosen
         guard files.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else { throw NotAdded.noManifest }
         if let here = installed.first(where: { $0.source == source.path }) { throw NotAdded.already(here.name) }
         let id = try ChromiumExtensionPackages.unpackedID(source)
@@ -2509,7 +2615,12 @@ final class Extensions: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: candidate.staged)
     }
 
-    func remove(_ id: String) {
+    /// Takes it out. `byHand`: the person's removal (Settings, the
+    /// puzzle's list, Chromium's own control), the only kind sync sends to
+    /// the other Macs (SyncAddons.removedByHand, register 3498); sync's own
+    /// and Undo Joining's are not.
+    func remove(_ id: String, byHand: Bool = true) {
+        if byHand, signIn == nil, installed.contains(where: { $0.id == id }) { SyncAddons.noteRemovedByHand(id) }
         let context = contexts[id]
         starting.remove(id)
         asleep.remove(id)
@@ -2543,6 +2654,7 @@ final class Extensions: NSObject, ObservableObject {
         save()
         if !elsewhere {
             try? FileManager.default.removeItem(at: Extensions.folder(for: id))
+            try? FileManager.default.removeItem(at: ExtensionFiles.kept(id))
             if let native = ChromiumExtensionPackages.existingUnpacked(id) { try? FileManager.default.removeItem(at: native) }
         }
         forgetData(of: id, context: context)
@@ -3145,40 +3257,55 @@ final class Extensions: NSObject, ObservableObject {
               version != item.version
         else { return }
         do {
-            let zip = try Crx.verifiedZip(try await Crx.fetch(item.id), id: item.id)
-            let staged = Extensions.folder.appendingPathComponent(".staging-\(item.id)", isDirectory: true)
-            try Crx.unpack(zip, into: staged)
-            try ExtensionShims.prepare(staged, fresh: true)
-            let found = try await WKWebExtension(resourceBaseURL: staged)
-            // Everything it could do, sites included, against what it was
-            // allowed when it was added or last asked about.
-            let wants = Set(Extensions.grants(found, in: staged))
-            let more = wants.subtracting(item.permissions)
-            if !more.isEmpty {
-                guard await ask(Question(
-                    title: "\(item.name)’s update wants more",
-                    detail: "Until you say yes, the version you have keeps running. Updated, it could also:",
-                    lines: Extensions.describe(found, in: staged, only: more),
-                    icon: ExtensionIconShape.rounded(found.icon(for: CGSize(width: 64, height: 64))),
-                    yes: "Update", no: "Not Now", place: .plain
-                )) else {
-                    try? FileManager.default.removeItem(at: staged)
-                    return
-                }
-            }
-            for other in Extensions.all { other.unload(item.id) }
-            ExtensionShims.clearMenus(item.id)
-            let target = Extensions.folder(for: item.id)
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.moveItem(at: staged, to: target)
-            let grants = Extensions.grants(found, in: target)
-            for other in Extensions.all where other.installed.contains(where: { $0.id == item.id }) {
-                await other.updated(item.id, version: found.version ?? version, grants: grants)
-            }
-            Extensions.updatedUnread(item.id, version: found.version ?? version, grants: grants)
+            try await take(try await Crx.fetch(item.id), version: version, for: item)
         } catch {
             NSLog("Extensions: update of %@ failed: %@", item.id, error.localizedDescription)
         }
+    }
+
+    /// Test-only: an update from a package on disk. Only the store's answer
+    /// and the download are left out; the signature is still checked.
+    func updateFrozen(_ id: String, from source: URL) async throws {
+        guard Store.testing, let item = installed.first(where: { $0.id == id }), item.fromStore, item.wants == nil
+        else { throw Crx.Refused.notAnID }
+        try await take(try Data(contentsOf: source), version: item.version, for: item)
+    }
+
+    /// An update's package, checked, asked about if it wants more, and
+    /// swapped in for every sign-in that has it. `version`: what the store
+    /// called it, for a package that doesn't say.
+    private func take(_ crx: Data, version: String, for item: Installed) async throws {
+        let zip = try Crx.verifiedZip(crx, id: item.id)
+        let staged = Extensions.folder.appendingPathComponent(".staging-\(item.id)", isDirectory: true)
+        try Crx.unpack(zip, into: staged)
+        try ExtensionShims.prepare(staged, fresh: true)
+        let found = try await WKWebExtension(resourceBaseURL: staged)
+        // Everything it could do, sites included, against what it was
+        // allowed when it was added or last asked about.
+        let wants = Set(Extensions.grants(found, in: staged))
+        let more = wants.subtracting(item.permissions)
+        if !more.isEmpty {
+            guard await ask(Question(
+                title: "\(item.name)’s update wants more",
+                detail: "Until you say yes, the version you have keeps running. Updated, it could also:",
+                lines: Extensions.describe(found, in: staged, only: more),
+                icon: ExtensionIconShape.rounded(found.icon(for: CGSize(width: 64, height: 64))),
+                yes: "Update", no: "Not Now", place: .plain
+            )) else {
+                try? FileManager.default.removeItem(at: staged)
+                return
+            }
+        }
+        for other in Extensions.all { other.unload(item.id) }
+        ExtensionShims.clearMenus(item.id)
+        let target = Extensions.folder(for: item.id)
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: staged, to: target)
+        let grants = Extensions.grants(found, in: target)
+        for other in Extensions.all where other.installed.contains(where: { $0.id == item.id }) {
+            await other.updated(item.id, version: found.version ?? version, grants: grants)
+        }
+        Extensions.updatedUnread(item.id, version: found.version ?? version, grants: grants)
     }
 
     /// The copy an extension's popup page is loaded from, beside it.
@@ -3567,7 +3694,7 @@ final class Extensions: NSObject, ObservableObject {
             // with the icon it ships, as Chrome shows every button at once.
             // Yab loads them one after another, a moment apart, and the
             // buttons came in one by one over seconds, as if each extension
-            // were being installed again (a tester, Oct 10: "on each launch
+            // were being installed again (Ganidhu, Oct 10: "on each launch
             // all the chrome extensions load up").
             // So is one asleep until it is used, and both wear the badge and
             // label they last had.
@@ -3649,7 +3776,7 @@ final class Extensions: NSObject, ObservableObject {
             // after ten seconds ("Rabby failed to start").
             if context.webExtension.hasBackgroundContent, !Extensions.workerAwake(context) {
                 trace(id, "its button woke the worker")
-                context.loadBackgroundContent { _ in }
+                Task { try? await context.loadBackgroundContent() }
             }
             let own = anchors[id]?.view
             ExtensionPopup.shared.show(url, for: context, from: own?.window != nil ? own : anchors[Extensions.menuAnchor]?.view, reusing: panel)
@@ -3696,7 +3823,16 @@ final class Extensions: NSObject, ObservableObject {
         let pressed = Hotkey.readings(event)
         guard pressed.contains(where: \.commands), Keymap.shared.action(for: event) == nil,
               !pressed.contains(where: { Shortcut.kept($0, from: nil) }) else { return false }
-        for item in installed where item.enabled {
+        // A Chromium tab in front: an extension its profile runs has the
+        // tab there, and the key is Chrome's (ChromiumExtensionCommands.take).
+        // A folder install's WebKit copy, awake beside it since the first
+        // WebKit page and holding a key of its own (its manifest's, kept when
+        // it loaded before Chromium had it, or one set in Settings ›
+        // Shortcuts), took it and got a tab it has no page for:
+        // executeScript and tabs.sendMessage failed on every tab (#1276).
+        let native = ChromiumExtensionCommands.native(for: LinkWindow.inFront?.tab ?? front?.active)
+        func chromiums(_ id: String) -> Bool { native?.items.contains { $0.id == id && $0.enabled } == true }
+        for item in installed where item.enabled && !chromiums(item.id) {
             let id = item.id
             guard let context = contexts[id] else { continue }
             // One turned off in Settings › Shortcuts isn't heard.
@@ -3715,7 +3851,7 @@ final class Extensions: NSObject, ObservableObject {
         // One asleep until used answers its keys too, the ones its
         // manifest suggests or someone set: woken, as a press of its
         // button wakes it, and the command run once it is up.
-        for id in asleep.sorted() {
+        for id in asleep.sorted() where !chromiums(id) {
             guard installed.contains(where: { $0.id == id && $0.enabled }) else { continue }
             guard let key = tipFacts[id]?.keys.first(where: { pressed.contains($0.hotkey) && !ExtensionCommands.off(id, $0.command) }) else { continue }
             Self.lastTaken = id + "/" + key.command
@@ -3902,7 +4038,7 @@ extension Extensions: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, promptForPermissionToAccess urls: Set<URL>, in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext) async -> (Set<URL>, Date?) {
-        // WebKit asks this whenever an extension reaches
+        // WebKit asks this the way the system browser does: whenever an extension reaches
         // for a page it has no host permission for, listing tabs, running a
         // script in one, often with nobody having touched anything. Chrome
         // never asks there: the extension has the sites its manifest named,
@@ -4198,7 +4334,10 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func title(for context: WKWebExtensionContext) -> String? { tab?.title }
     func url(for context: WKWebExtensionContext) -> URL? { tab?.address.map(Extensions.popped) }
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(tab?.loading ?? false) }
-    func isSelected(for context: WKWebExtensionContext) -> Bool { link != nil || tab?.id == browser?.activeID }
+    func isSelected(for context: WKWebExtensionContext) -> Bool {
+        guard link == nil else { return true }
+        return tab.map { $0.id == owner.frontTab(in: browser)?.id } ?? false
+    }
     func isPinned(for context: WKWebExtensionContext) -> Bool { tab?.pin != nil }
     func isPlayingAudio(for context: WKWebExtensionContext) -> Bool { tab?.noisy ?? false }
     func isMuted(for context: WKWebExtensionContext) -> Bool { tab?.muted ?? false }
@@ -4239,7 +4378,8 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         }
         let here = tab.webKitOnly("Legacy WebKit extension tab", build: false)?.url ?? tab.address
         if url.scheme == Extensions.scheme, here?.scheme != Extensions.scheme || here?.host != url.host, let browser {
-            browser.replaceBlank(tab, with: url)
+            // The peek in front (`peekInFront`) too: `cross` keeps it first.
+            browser.cross(tab, to: url)
             return
         }
         tab.go(to: url)
@@ -4251,6 +4391,12 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func activate(for context: WKWebExtensionContext) async throws {
         if let link { return link.window.makeKeyAndOrderFront(nil) }
         guard let tab, let browser else { return }
+        // The peek is in front already, and `select` is for the row's tabs.
+        if owner.peekInFront(of: browser) === tab { return }
+        // The tab under the peek in front, asked for: the peek is put away,
+        // as its Close does, or the tab stays under it (`select` sees it
+        // in front already).
+        if tab.id == browser.activeID, owner.peekInFront(of: browser) != nil { browser.closePeek() }
         // A tab of a space not on screen: that space first, as a click on
         // it in the tray would (Rabby bringing its welcome tab forward).
         if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {
@@ -4265,6 +4411,9 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func close(for context: WKWebExtensionContext) async throws {
         if let link { return link.close() }
         guard let tab, let browser else { return }
+        // A peek, in front or waiting over its tab: put away, as a page's
+        // window.close() puts it away.
+        if browser.closePeekTab(tab) { return }
         if browser.tabs.contains(where: { $0.id == tab.id }) { return browser.close(tab) }
         guard browser.parked.values.contains(where: { $0.tabs.contains { $0.id == tab.id } }) else { return }
         if tab.pin != nil || tab.kept {

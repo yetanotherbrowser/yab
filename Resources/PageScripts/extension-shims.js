@@ -310,7 +310,7 @@
   // image failed and OneTab's list wore its gray globe on every tab
   // (feedback #156). An image or a fetch of it gets the icon Yab keeps for
   // the page's site, as a data: URL from the browser ("favicon.get"), and
-  // reads back the address it was given, as in Chromium. No icon at all:
+  // reads back the address it was given, as in Chrome. No icon at all:
   // the address is loaded as it was, and fails as before.
   // A worker's fetch of it too: The Great Suspender's worker fetches its
   // default icons as it starts, and each fetch of a file WebKit doesn't have
@@ -513,7 +513,7 @@
   // promises already waiting, code that notes "still starting" until
   // its first promise settles (Tampermonkey) then thinks startup is
   // over, and refuses its own listeners. The extension's files are
-  // known, so a missing one is refused the way Chromium refuses it, and
+  // known, so a missing one is refused the way Chrome refuses it, and
   // an empty one, Tampermonkey's test.js, isn't fetched at all.
   // The static routing API of Chrome's service workers (install
   // event.addRoutes), a speed-up, so nothing is lost without it.
@@ -589,10 +589,74 @@
       ports.set(id, record);
       port.onmessage = (event) => {
         if (ports.get(id) !== record) return;
-        say({ [worker ? "toPort" : "port"]: id, toOwner: record.peer?.owner,
-          ...pack(event.data, event.ports, record.peer || record.expected) });
+        const toOwner = record.peer?.owner;
+        queue(pack(event.data, event.ports, record.peer || record.expected),
+          (packet) => ({ [worker ? "toPort" : "port"]: id, toOwner, ...packet }));
       };
       return id;
+    };
+    // postMessage sends a structured clone, and runtime's JSON turns a Blob,
+    // a File, an ArrayBuffer or a typed array into {}. Tampermonkey posts
+    // its offscreen document a script's source as a Blob and waits for an
+    // object URL of it (offscreen.js, "objectURL"): the document threw on
+    // the {} and never answered, so no script could be saved ("Unable to
+    // parse this! :("). Their bytes go beside the data as base64, by path
+    // like a port's, and are made again where they arrive.
+    const views = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+      "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"];
+    // By what it is, not only by what it calls itself: an object that only
+    // names itself a Blob (Symbol.toStringTag) goes as the plain object it is.
+    const kindOf = (value) => {
+      if (!value || typeof value !== "object") return null;
+      const tag = Object.prototype.toString.call(value).slice(8, -1);
+      if (tag === "Blob" || tag === "File") return value instanceof Blob ? tag : null;
+      if (tag === "ArrayBuffer") return value instanceof ArrayBuffer ? tag : null;
+      return ArrayBuffer.isView(value) && views.includes(tag) ? tag : null;
+    };
+    const toText = (bytes) => {
+      let text = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(text);
+    };
+    const toBytes = (text) => {
+      const raw = atob(text), bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return bytes;
+    };
+    const remake = (about, text) => {
+      const bytes = toBytes(text);
+      if (about.kind === "Blob") return new Blob([bytes], { type: about.type });
+      if (about.kind === "File") return new File([bytes], about.name, { type: about.type, lastModified: about.lastModified });
+      if (about.kind === "ArrayBuffer") return bytes.buffer;
+      return new root[about.kind](bytes.buffer);
+    };
+    // A Blob's bytes are read a moment later, so what is posted after one
+    // waits its turn: messages arrive in the order they were posted. With
+    // nothing waiting, a message leaves at once, as before. A Blob that
+    // can't be read, or isn't read yet when the page goes, arrives as null
+    // and the rest of its message with it: the port in it still answers.
+    const held = [];
+    let draining = false;
+    const leave = (item) => {
+      item.packet.binRefs = item.packet.binRefs.filter((bin) => typeof bin[2] === "string");
+      say(item.shape(item.packet));
+    };
+    const drain = async () => {
+      draining = true;
+      while (held.length) {
+        const item = held[0];
+        await item.ready;
+        if (held[0] === item) { held.shift(); leave(item); }
+      }
+      draining = false;
+    };
+    const flush = () => { while (held.length) leave(held.shift()); };
+    const queue = (packet, shape) => {
+      const reading = packet.reading;
+      delete packet.reading;
+      if (!reading.length && !held.length) { say(shape(packet)); return; }
+      held.push({ packet, shape, ready: Promise.all(reading) });
+      if (!draining) drain();
     };
     // runtime messages cannot carry native ports. Move their ownership here,
     // then bridge them to real local MessageChannels in the receiving realm.
@@ -601,12 +665,25 @@
       const list = Array.isArray(transfer) ? transfer : (transfer && Array.isArray(transfer.transfer) ? transfer.transfer : []);
       let given = list.filter((port) => port instanceof MessagePort);
       if (new Set(given).size !== given.length) throw new DOMException("Duplicate MessagePort", "DataCloneError");
-      const references = [], walking = new Set();
+      const references = [], walking = new Set(), binaries = [], reading = [];
       const copy = (value, path) => {
         if (value instanceof MessagePort) {
           const index = given.indexOf(value);
           if (index < 0) throw new DOMException("MessagePort must be transferred", "DataCloneError");
           references.push([path, index]);
+          return null;
+        }
+        const kind = kindOf(value);
+        if (kind === "Blob" || kind === "File") {
+          const entry = [path, kind === "File" ? { kind, type: value.type, name: value.name, lastModified: value.lastModified }
+            : { kind, type: value.type }, null];
+          binaries.push(entry);
+          reading.push(value.arrayBuffer().then((buffer) => { entry[2] = toText(new Uint8Array(buffer)); }, () => {}));
+          return null;
+        }
+        if (kind) {
+          binaries.push([path, { kind }, toText(kind === "ArrayBuffer" ? new Uint8Array(value)
+            : new Uint8Array(value.buffer, value.byteOffset, value.byteLength))]);
           return null;
         }
         if (!value || typeof value !== "object" || (!Array.isArray(value) && Object.prototype.toString.call(value) !== "[object Object]")) return value;
@@ -624,11 +701,11 @@
       // the registry. Runtime's wire is JSON; the port itself moves natively.
       if (given.length) ({ given } = structuredClone({ data, given }, { transfer: given }));
       return { data: copied, ports: given.map((port) => keep(port, documentID + "#" + next++,
-        expected?.owner ? expected : null, expected)), portRefs: references };
+        expected?.owner ? expected : null, expected)), portRefs: references, binRefs: binaries, reading };
     };
     const read = (said, from) => {
-      const list = said.ports || [], refs = said.portRefs || [];
-      if (!Array.isArray(list) || !Array.isArray(refs) || new Set(list).size !== list.length ||
+      const list = said.ports || [], refs = said.portRefs || [], bins = said.binRefs || [];
+      if (!Array.isArray(list) || !Array.isArray(refs) || !Array.isArray(bins) || new Set(list).size !== list.length ||
           list.some((id) => typeof id !== "string" || !id.startsWith(from.owner + "#") || ports.has(id) || closed.has(id))) return null;
       // Validate before allocating endpoints or replacing data properties.
       for (const ref of refs) {
@@ -640,6 +717,25 @@
           value = value[key];
         }
       }
+      for (const bin of bins) {
+        if (!Array.isArray(bin) || bin.length !== 3 || !Array.isArray(bin[0]) || bin[0].some((key) => typeof key !== "string") ||
+            !bin[1] || typeof bin[1] !== "object" || typeof bin[2] !== "string" ||
+            !(bin[1].kind === "Blob" || bin[1].kind === "File" || bin[1].kind === "ArrayBuffer" || views.includes(bin[1].kind)) ||
+            ((bin[1].kind === "Blob" || bin[1].kind === "File") && typeof bin[1].type !== "string") ||
+            (bin[1].kind === "File" && (typeof bin[1].name !== "string" || typeof bin[1].lastModified !== "number"))) return null;
+        let value = said.data;
+        for (const key of bin[0]) {
+          if (!value || typeof value !== "object" || !Object.prototype.hasOwnProperty.call(value, key)) return null;
+          value = value[key];
+        }
+      }
+      // Two of them, or one and a port, at or under the same place: refused.
+      const places = refs.map((ref) => ref[0]).concat(bins.map((bin) => bin[0]));
+      if (bins.length && places.some((a, i) => places.some((b, j) => i !== j && a.length <= b.length &&
+          a.every((key, at) => key === b[at])))) return null;
+      let made;
+      // Bytes that aren't base64, or don't fit a typed array's elements: refused whole.
+      try { made = bins.map((bin) => remake(bin[1], bin[2])); } catch (e) { return null; }
       const transferred = list.map((id) => {
         const channel = new MessageChannel();
         keep(channel.port2, id, from);
@@ -655,6 +751,14 @@
           value: transferred[index], writable: true, enumerable: true, configurable: true,
         });
       }
+      bins.forEach(([path], index) => {
+        if (!path.length) { data = made[index]; return; }
+        let parent = data;
+        for (const key of path.slice(0, -1)) parent = parent[key];
+        Object.defineProperty(parent, path[path.length - 1], {
+          value: made[index], writable: true, enumerable: true, configurable: true,
+        });
+      });
       return { data, ports: transferred };
     };
     const retire = (from) => {
@@ -663,6 +767,7 @@
       for (const [id, record] of ports) if (record.peer && same(record.peer, from)) close(id);
     };
     say.pack = pack;
+    say.queue = queue;
     say.read = read;
     say.peer = peer;
     say.worker = { url: workerURL, worker: true };
@@ -672,7 +777,7 @@
         const old = clients.get(from.url);
         if (old && !same(old, from)) retire(old);
         clients.set(from.url, from);
-        for (const packet of waiting.get(from.url) || []) say({ to: from.url, toOwner: from.owner, ...packet });
+        for (const packet of waiting.get(from.url) || []) queue(packet, (ready) => ({ to: from.url, toOwner: from.owner, ...ready }));
         waiting.delete(from.url);
         return true;
       }
@@ -694,7 +799,7 @@
     };
     say.client = (url, data, transfer) => {
       const from = clients.get(url), packet = pack(data, transfer, from || { url, tab: -1 });
-      if (from) say({ to: url, toOwner: from.owner, ...packet });
+      if (from) queue(packet, (ready) => ({ to: url, toOwner: from.owner, ...ready }));
       else {
         if (!waiting.has(url)) waiting.set(url, []);
         waiting.get(url).push(packet);
@@ -730,6 +835,7 @@
     say.installClose();
     if (!worker && typeof root.addEventListener === "function") root.addEventListener("pagehide", (event) => {
       if (event.persisted) return;
+      flush();
       say({ goodbye: true });
       shutdown();
     });
@@ -829,7 +935,7 @@
     offscreen.then((yes) => { if (yes) attach(true); });
     const relay = (data, transfer) => {
       attach();
-      sendClients({ post: sendClients.pack(data, transfer, sendClients.worker) });
+      sendClients.queue(sendClients.pack(data, transfer, sendClients.worker), (packet) => ({ post: packet }));
     };
     const post = ServiceWorker.prototype.postMessage;
     put(ServiceWorker.prototype, "postMessage", function (data, transfer) {
@@ -1027,7 +1133,7 @@
     try { Object.defineProperty(root, "fetch", { value: fetch, configurable: true, writable: true, enumerable: true }); } catch (e) {}
 
     // The same for an XHR, in a page (a worker has none), with or without
-    // withCredentials, as Chromium's carries cookies either way to such a
+    // withCredentials, as Chrome's carries cookies either way to such a
     // host: its answer is set on the request itself, over WebKit's.
     const XHR = root.XMLHttpRequest;
     if (typeof XHR === "function" && typeof document !== "undefined") {
@@ -1307,7 +1413,7 @@
   // time, before it had written anything down, it opened its welcome
   // page each time, eight tabs from one press. So the extension's
   // listeners hear what arrives during an import once it is over, in
-  // order, as in Chromium (`afterImport`, and its use in gather and below).
+  // order, as in Chrome (`afterImport`, and its use in gather and below).
   // A worker starting its code from an event rather than as it loads
   // (Rabby and MetaMask import their background on install, or on the
   // first message after a launch): until that code says it is up, by its
@@ -1757,7 +1863,7 @@
   // passkey script was put in about once a minute, and the older copy
   // answered the newer one's request at once, with nothing: GitHub said
   // "Authentication failed" while Bitwarden's window was still asking
-  // which passkey (a tester, Oct 9 2026). So the other end says a word
+  // which passkey (Jakub Hašek, Oct 9 2026). So the other end says a word
   // on the port as it lets go (`closing`, further down), a worker that
   // starts again says so to every content script (the end of the
   // script), and here either one is the disconnect.
@@ -1849,7 +1955,7 @@
       set(onDisconnect, "removeListener", (f) => { gone.delete(f); });
       set(onDisconnect, "hasListener", (f) => gone.has(f));
       set(onDisconnect, "hasListeners", () => gone.size > 0);
-      // Its own disconnect doesn't call its own listeners, as in Chromium.
+      // Its own disconnect doesn't call its own listeners, as in Chrome.
       set(port, "disconnect", () => { closed = true; open.delete(close); heard.clear(); gone.clear(); try { disconnect.call(cur); } catch (e) {} });
       set(port, "postMessage", (message) => {
         if (closed) throw new Error("Attempting to use a disconnected port object");
@@ -2005,7 +2111,7 @@
   // extension neither reads them nor hears them change, as nothing of
   // the browser's is in its storage in Chrome. Rabby opens its welcome
   // page as its worker first starts only while its storage holds
-  // nothing, and found Yab's word there: no welcome page, as Chromium
+  // nothing, and found Yab's word there: no welcome page, as Chrome
   // shows one.
   const ownWords = new Set(["__yabWorkerLife"]);
   const ownListeners = new WeakSet();
@@ -2339,7 +2445,7 @@
   // Web pages an extension's externally_connectable lets in. WebKit has
   // nothing for them, so Yab carries what such a page sends
   // (ExtensionExternal.swift, extension-external-page.js) over a port the
-  // worker opens to it, and it arrives here as Chromium delivers it:
+  // worker opens to it, and it arrives here as Chrome delivers it:
   // runtime.onMessageExternal, or onConnectExternal with a port. The port
   // posts nothing by itself, so the worker still sleeps when idle; Yab
   // wakes it for the next page message and it opens the port again.
@@ -2676,7 +2782,7 @@
   // tab's {groupId} change: WebKit knows no groups and tells nothing.
   let tabUpdatedListeners = null;
   // The events of the groups' last change, told: a change of the
-  // extension's own answers after them, as Chromium tells them before its
+  // extension's own answers after them, as Chrome tells them before its
   // call returns. Their word comes over the port just before the answer.
   let groupsTold = Promise.resolve();
   const groupsSettled = () => new Promise((resolve) => setTimeout(resolve, 0)).then(() => groupsTold);
@@ -2792,7 +2898,7 @@
     put(chrome, name, api);
     if (root.browser && root.browser !== chrome && !root.browser[name]) put(root.browser, name, api);
   };
-  // Something only Chrome can do, answered the way Chromium answers when
+  // Something only Chrome can do, answered the way Chrome answers when
   // it can't: a rejection, or lastError for a callback.
   const refuse = (what) => (...args) => {
     const callback = args.length && typeof args[args.length - 1] === "function" ? args.pop() : null;
@@ -2805,7 +2911,7 @@
   define("idle", ["queryState", "getAutoLockDelay"], [],
     { IdleState: { ACTIVE: "active", IDLE: "idle", LOCKED: "locked" } });
   if (chrome.idle && !chrome.idle.onStateChanged) {
-    // Asked every so often while anyone listens, the way Chromium
+    // Asked every so often while anyone listens, the way Chrome
     // notices on its own.
     const changed = event(), add = changed.addListener, remove = changed.removeListener;
     let every = 60, state = "active", timer = null, generation = 0;
@@ -2944,7 +3050,7 @@
   // is Yab's token for what was picked in its box (chooseDesktopMedia) or
   // for a tab the extension was invoked on (getMediaStreamId); the page's
   // getUserMedia with {chromeMediaSource, chromeMediaSourceId} turns it
-  // into a track (below), as in Chromium.
+  // into a track (below), as in Chrome.
   const captureTab = async (tabId) => {
     let id = tabId;
     if (id == null) { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); id = t && t.id; }
@@ -2999,7 +3105,7 @@
       const most = (x) => typeof x === "number" ? x : x && (x.max || x.exact || x.ideal) || 0;
       return { id: String(id), width: most(m.maxWidth || video.width), height: most(m.maxHeight || video.height) };
     };
-    // The tab's sound, asked for as Chromium's audio constraint with the
+    // The tab's sound, asked for as Chrome's audio constraint with the
     // same kind of stream id (Loom, Volume Master, Transpose's tab mode).
     const heard = (constraints) => {
       const audio = constraints && constraints.audio;
@@ -3014,7 +3120,7 @@
         if (own) return own(constraints);
         throw new DOMException("getUserMedia is not available", "NotSupportedError");
       }
-      const share = typeof MediaDevices !== "undefined" && MediaDevices.prototype[Symbol.for("yab.share")];
+      const share = navigator.mediaDevices && navigator.mediaDevices[Symbol.for("yab.share")];
       if (!share || typeof share.stream !== "function") {
         throw new DOMException("Capturing a tab or a screen works in Yab from an extension's own tab, not from this page", "NotSupportedError");
       }
@@ -3543,7 +3649,7 @@
   // Without it Acrobat sends every PDF tab to its viewer.html, whose Adobe
   // frame never draws a page in WebKit: a spinner, for good (feedback #315,
   // evals/pdf/acrobat.py). With it there, Acrobat leaves the PDF to WebKit's
-  // viewer and Fill & Sign, as Chromium's own viewer when it steps aside.
+  // viewer and Fill & Sign, as Chrome's own viewer when it steps aside.
   if (!inContent && runtime && runtime.id === "efaidnbmnnnibpcajpcglclefindmkaj" && !chrome.mimeHandler) {
     put(chrome, "mimeHandler", {
       setMimeHandlerOptions: resolve(undefined), getStreamInfo: resolve(undefined),
@@ -3631,7 +3737,7 @@
   // (the nightly stand's adblock profile idled at 99% CPU;
   // evals/extensions/adblock_dnr.py follows the compiled file).
   //
-  // So the changes are gathered here, as Chromium's would be by then:
+  // So the changes are gathered here, as Chrome's would be by then:
   // each call is answered at once, reading the rules back has it, and
   // once the calls stop for a moment (`quiet`), they go to WebKit as one
   // change for each kind of rule. Never while WebKit still compiles the
@@ -3639,7 +3745,7 @@
   // extension's worker half a minute after its last event, and what is
   // only gathered here would go with it. A change that leaves the rules
   // as they are goes nowhere. A rule id used twice is refused at the call,
-  // as Chromium and WebKit refuse it; anything else WebKit finds wrong with
+  // as Chrome and WebKit refuse it; anything else WebKit finds wrong with
   // a rule only as it takes the whole change costs that rule (`attempt`),
   // and is told to the browser rather than thrown.
   (() => {
@@ -3679,7 +3785,7 @@
     // ExtensionRuleBudget in ExtensionRules.swift, which counts each
     // shipped set the same way). A set that would take the rest over is
     // kept off and told to the browser, for the extension's row; a dynamic
-    // or session change that would is refused, as Chromium refuses one over
+    // or session change that would is refused, as Chrome refuses one over
     // its rule limits.
     let budget = null;
     const ruleBudget = () => budget || (budget = new Promise((resolve) => resolve(native("dnr.budget", [])))
@@ -3718,7 +3824,7 @@
     // \.js…$, is four that WebKit takes. Each part's id is in a range of its own, SPLIT + id * PARTS +
     // n, and the extension's own rule is kept by the browser
     // (dnr.originals), so reading the rules back, a change, a removal and
-    // getMatchedRules all speak the extension's ids, as in Chromium.
+    // getMatchedRules all speak the extension's ids, as in Chrome.
     // regex split: from here to its end, the browser runs it on static
     // rule sets too (ExtensionRuleMends.split).
     const SPLIT = 1073741824, PARTS = 16;
@@ -3872,7 +3978,7 @@
     // it. What WebKit can take of such a rule, written its way, goes to
     // WebKit as the rule's part, and a rule it can take nothing of stands
     // there as one that matches nothing (`standIn`): it reads back as the
-    // extension made it, as in Chromium, and nothing is said, as the
+    // extension made it, as in Chrome, and nothing is said, as the
     // extension did nothing wrong. A modifyHeaders header WebKit doesn't
     // know ("The header `x-acceptable-ads` is not recognized", Acceptable
     // Ads' $header filters; WebKit knows a fixed list of names) is left
@@ -4047,7 +4153,7 @@
       finally { if (kind.sent === change) kind.sent = null; }
     };
 
-    // Rule sets already as asked are left out, as Chromium passes over
+    // Rule sets already as asked are left out, as Chrome passes over
     // them. WebKit counts a disabled set it is asked to disable as one
     // fewer enabled, so with none enabled the count went below zero and
     // it refused: "The number of enabled static rulesets exceeds the
@@ -4112,7 +4218,7 @@
         seen.add(id);
       }
       // universal: a change that would take the list over WebKit's limit
-      // is refused whole, as Chromium refuses one over its rule limits.
+      // is refused whole, as Chrome refuses one over its rule limits.
       const adding = add.reduce((n, rule) => n + universal(rule), 0);
       if (adding) {
         const b = await ruleBudget();
@@ -4424,7 +4530,7 @@
   // A proxy's password (ExtensionProxy.swift). Chrome asks the extension's
   // webRequest.onAuthRequired when its proxy answers 407; Network takes the
   // password with the proxy instead, before any request. So the worker's
-  // listeners are kept here and asked, as Chromium would ask them, as the
+  // listeners are kept here and asked, as Chrome would ask them, as the
   // proxy is set, at each start of the worker with its proxy in force, and
   // every few minutes after (Proton VPN's change). WebKit's own event,
   // which can't wait for an answer, still gets the listener.
@@ -4521,7 +4627,7 @@
     }
   }
 
-  // Tabs as Chromium describes them. Every tab has a groupId (-1 when in
+  // Tabs as Chrome describes them. Every tab has a groupId (-1 when in
   // no group, yab has none), which code tests before anything else;
   // and with the "tabs" permission an extension sees every tab's address
   // and title, where WebKit shows them only for sites it has host
@@ -4654,7 +4760,7 @@
       theirs: list.filter((p) => webkit.has(p)), mine: list.filter((p) => ours.has(p)),
       unknown: list.filter((p) => !webkit.has(p) && !ours.has(p)),
     });
-    // A site with a port, as Chromium takes it ("http://127.0.0.1:8080/*"),
+    // A site with a port, as Chrome takes it ("http://127.0.0.1:8080/*"),
     // WebKit refuses as no pattern at all and throws: 1Password asks
     // contains() for the page in front, and threw on every page with a
     // port. WebKit's patterns match every port of a host anyway, so the
@@ -4703,7 +4809,7 @@
       const have = mine.length ? await granted() : new Set();
       const missing = mine.filter((m) => !have.has(m));
       const lacking = theirs.length && !(await contains({ permissions: theirs })) ? theirs : [];
-      // Then one card for all of it, as Chromium asks: Figma's sites and its
+      // Then one card for all of it, as Chrome asks: Figma's sites and its
       // pageCapture came as two cards in a row. WebKit's own permissions
       // are given by yab too, never through WebKit's request: that asked
       // in a card of its own, and threw outside a click's moment, where
@@ -4853,7 +4959,7 @@
     const callsIdle = (files) => files.some((f) => typeof f === "string" && idleCallers.has(f.replace(/^\/+/, "")));
     // And one that makes an AudioContext (Transpose's player-main.js) has
     // yab-audio.js first (ExtensionShims.audio): its sound starts with the
-    // page's next click, as Chromium starts it in a page clicked before.
+    // page's next click, as Chrome starts it in a page clicked before.
     const audioCallers = new Set(__YAB_AUDIO__);
     const callsAudio = (files) => files.some((f) => typeof f === "string" && audioCallers.has(f.replace(/^\/+/, "")));
     const helpers = (files) => [...(callsAudio(files) && !files.includes("yab-audio.js") ? ["yab-audio.js"] : []),
@@ -5124,7 +5230,7 @@
     put(runtime.onInstalled, "hasListener", (listener) => wrapped.has(listener));
   }
   // An extension that keeps reloading itself is let do it five times in a
-  // row, as in Chromium (Extensions.mayReload, FastReloads): each reload puts
+  // row, as in Chrome (Extensions.mayReload, FastReloads): each reload puts
   // its content scripts into every open page again.
   if (background && runtime && typeof runtime.reload === "function") {
     const reload = runtime.reload;
@@ -5211,7 +5317,7 @@
         const add = target.addListener.bind(target), remove = target.removeListener.bind(target);
         const late = new Set();
         // What arrives during an import goes, once it is over, to the
-        // listeners there then, as Chromium would dispatch it: those WebKit
+        // listeners there then, as Chrome would dispatch it: those WebKit
         // called with it, and those added since, which it couldn't. One
         // removed meanwhile doesn't hear it: MetaMask's buffering listener
         // for runtime.onInstalled gives way to its real one as its
@@ -5476,7 +5582,7 @@
   // that never fires here (React's tree reads it, unguarded); the
   // network's HAR, empty, so React fetches a file itself; a file shown
   // in Sources at a line, which the card does; and inspectedWindow.eval's
-  // answer, two arguments as in Chromium where WebKit hands one array.
+  // answer, two arguments as in Chrome where WebKit hands one array.
   const devtools = chrome.devtools;
   if (devtools && devtools.panels) {
     // The same objects each time they are asked for, as the
@@ -5492,7 +5598,7 @@
     const create = panels.create;
 
     // React Developer Tools draws its panels from its DevTools page,
-    // into each panel's window as Chromium hands it over (onShown). WebKit
+    // into each panel's window as Chrome hands it over (onShown). WebKit
     // keeps the DevTools page in a web view of its own, apart from the
     // panels in the inspector, and has no window to hand. So its
     // DevTools page only makes the panels, and the panel on screen runs
@@ -5525,7 +5631,7 @@
         return null;
       };
       // The first panel shown runs the DevTools page's script, once, and
-      // shows each panel in that panel's own window, as Chromium does.
+      // shows each panel in that panel's own window, as Chrome does.
       const host = () => {
         const made = [];
         let showing = null;
@@ -5782,7 +5888,7 @@
       });
     }
     // What is picked in Elements: the card tells each panel's frame
-    // (DevTools.swift), and the panel's listeners hear it as in Chromium.
+    // (DevTools.swift), and the panel's listeners hear it as in Chrome.
     {
       const selection = event(), elements = panels.elements;
       put(panels, "elements", Object.assign(Object.create(elements || null), { onSelectionChanged: selection }));
@@ -5809,12 +5915,12 @@
   __YAB_FILE_SYSTEM__
 
   // A worker that starts again, after WebKit let it go between events,
-  // puts its scripts into the tabs that are open, as in Chromium, where the
+  // puts its scripts into the tabs that are open, as in Chrome, where the
   // copies already there have heard by then that the old worker is gone.
   // Here each start is a new life: its ports say which (`closing`), it
   // tells every content script it has begun (through storage, which
   // reaches them all and asks for no answer), a port of an earlier life
-  // is closed there as Chromium would have closed it (`closable`), and
+  // is closed there as Chrome would have closed it (`closable`), and
   // what the worker puts into tabs waits a moment for that.
   if (worker && chrome.storage && chrome.storage.local && typeof chrome.storage.local.set === "function") {
     const area = chrome.storage.local, key = "__yabWorkerLife";
@@ -5838,7 +5944,7 @@
     waits("tabs", "executeScript");
   }
 
-  // A worker at work stays, as in Chromium, where every call to an
+  // A worker at work stays, as in Chrome, where every call to an
   // extension API starts the worker's 30 s again. NordPass keeps its
   // unlocked vault only in its worker and saves a heartbeat every 20 s
   // (storage.local.set, its keepAlive) so that Chrome never stops it.

@@ -17,7 +17,7 @@ struct ChromiumStoreInstallsTests {
         .init(id: id(letter), version: version, location: location, path: path ?? "\(root)/\(id(letter))/\(digest)")
     }
 
-    /// A real, long-used profile on 2026-11-06: store extensions loaded unpacked from
+    /// A developer's Mac on 2026-11-06: store extensions loaded unpacked from
     /// Yab's kept packages move; a developer's folder, one already from the
     /// store and one the list doesn't call a store install stay.
     @Test func onlyStorePackagesLoadedUnpackedMove() {
@@ -125,13 +125,16 @@ struct ChromiumStoreInstallsTests {
         #expect(!ChromiumStoreInstalls.armable(profile + "-other/x", roots: [root, profile]))
     }
 
+    private static let vimiumFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("evals/extensions/frozen-vimium/dbepggeogbaibhgnhhndojpepiihcmeb-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
+    private static var hasVimiumFixture: Bool { FileManager.default.fileExists(atPath: vimiumFixture.path) }
+
     /// The signed file is kept beside the folder made from it, and found
     /// again only while it is the same bytes.
-    @Test func theStoreFileIsKeptBesideItsPackage() throws {
+    @Test(.enabled(if: Self.hasVimiumFixture, "Requires private evals/extensions/frozen-vimium fixture"))
+    func theStoreFileIsKeptBesideItsPackage() throws {
         let vimium = "dbepggeogbaibhgnhhndojpepiihcmeb"
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("evals/extensions/frozen-vimium/dbepggeogbaibhgnhhndojpepiihcmeb-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
-        let crx = try Data(contentsOf: fixture)
+        let crx = try Data(contentsOf: Self.vimiumFixture)
         let packages = FileManager.default.temporaryDirectory.appendingPathComponent("store-installs-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: packages) }
         let folder = try ChromiumExtensionPackages.prepare(crx, id: vimium, root: packages)

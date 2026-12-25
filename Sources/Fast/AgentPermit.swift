@@ -761,20 +761,47 @@ extension AgentPage {
         if (field) draft = field.slice(0, 2000);
       }
       // What it comes to, when it pays: on the button ("Pay $42.10"), or on
-      // the total's line of its form or page, or the line under it.
-      const cash = /(US)?[$€£]\\s?\\d[\\d,]*(\\.\\d{2})?/;
-      let amount = (name.match(cash) || [''])[0];
-      // The nearest surroundings first, out to the whole page: a checkout's
-      // total is seldom inside the button's own form.
+      // the total's line of its form or page, or the line under it. Whole,
+      // with its digits as written ("€ 1.299,00" was read only to its first
+      // point, €1.29) and currency letters before its sign, with or without
+      // a space (US$, R$, CAD $, AR$, Mex$): only none or US is a US dollar
+      // (AgentRules.dollars). A currency this doesn't know asks. The button's own word and the
+      // total's label come off first: a page that draws "Pay" or "Total"
+      // against "$10" says "Pay$10", and Pay is no currency.
+      // Accept the whole price value, never a smaller numeric prefix.
+      // Common grouping spaces and apostrophes stay part of the amount;
+      // an unknown suffix or prose makes it unreadable, not a cheaper price.
+      // Once the nearest scope names a total, its missing or ambiguous value
+      // cannot borrow a different total from the rest of the page.
+      const wholeMoney = /^(?:[A-Za-z]+[^\\S\\r\\n]*)?[$€£][^\\S\\r\\n]*\\d(?:(?:[\\d.,'’]|[^\\S\\r\\n])*\\d)?$/;
+      const mentionsMoney = /[$€£]/;
+      const label = /(order total|grand total|total due|amount due|you pay|estimated total|^\\s*total\\b)/i;
+      function completeAmount(text) {
+        const value = text.trim();
+        return wholeMoney.test(value) ? value.replace(/\\s/g, '') : '';
+      }
+      const button = name.replace(verbs, '').replace(foreign, '').trim();
+      let amount = completeAmount(button);
+      const priceOnButton = mentionsMoney.test(button);
       for (const scope of [$closest(b, '[role=dialog],dialog'), $closest(b, 'form'), $closest(b, 'main,aside'), $body(doc)]) {
-        if (amount || !scope) continue;
-        const lines = textOf(scope).split('\\n');
+        if (priceOnButton) break;
+        if (!scope) continue;
+        const lines = textOf(scope).split('\\n'), totals = [];
+        let seenTotal = false, unreadable = false;
         lines.forEach((line, i) => {
-          if (/(order total|grand total|total due|amount due|you pay|estimated total|^\\s*total\\b)/i.test(line)) {
-            const m = line.match(cash) || (lines[i + 1] || '').match(cash);
-            if (m) amount = m[0];
-          }
+          if (!label.test(line)) return;
+          seenTotal = true;
+          const here = line.replace(label, ' ').replace(/^\\s*:\\s*/, '').trim();
+          let below = i + 1;
+          while (below < lines.length && !lines[below].trim()) below++;
+          const value = completeAmount(here || (lines[below] || ''));
+          if (!value) { unreadable = true; return; }
+          if (!totals.includes(value)) totals.push(value);
         });
+        if (seenTotal) {
+          if (!unreadable && totals.length === 1) amount = totals[0];
+          break;
+        }
       }
       return { commit: name.charAt(0).toUpperCase() + name.slice(1), detail: detail || ($title(doc) || '').slice(0, 80), draft, amount: amount.replace(/\\s/g, ''), pays: sendsCard(b) };
     }

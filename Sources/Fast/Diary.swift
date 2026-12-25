@@ -79,7 +79,28 @@ final class Diary: @unchecked Sendable {
         CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
           key UNINDEXED, kind UNINDEXED, title, body, tokenize='unicode61 remove_diacritics 2');
         """)
+        respaceTitles()
         makeThreads()
+    }
+
+    /// Titles written down before their Chinese, Japanese and Korean
+    /// characters were set apart are written again, once, so the pages
+    /// already in History are found too. Only the words searched change:
+    /// `pages` keeps each title as the page gave it.
+    private func respaceTitles() {
+        guard meta("titles") != "spaced" else { return }
+        exec("BEGIN")
+        let rows = query("SELECT w.rowid, w.title, p.title FROM words w JOIN pages p ON p.key = w.key WHERE w.kind = 0", [])
+        let all = connection?.int("SELECT count(*) FROM words w JOIN pages p ON p.key = w.key WHERE w.kind = 0")
+        var written = all == Int64(rows.count)
+        for row in rows {
+            guard let id = row[0] as? Int64, let kept = row[1] as? String, let title = row[2] as? String else { continue }
+            let indexed = Diary.indexed(title)
+            if indexed != kept, connection?.run("UPDATE words SET title = ? WHERE rowid = ?", [indexed, id]) != true { written = false }
+        }
+        // Tried again at the next launch if a title could not be read or written.
+        if written { setMeta("titles", "spaced") }
+        exec(written ? "COMMIT" : "ROLLBACK")
     }
 
     // MARK: - what a page is called
@@ -104,13 +125,25 @@ final class Diary: @unchecked Sendable {
     /// `source` and `feature` can be the page's own. Otherwise untouched,
     /// fragment and encoding as they were.
     static func shareable(_ url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = parts.percentEncodedQueryItems else { return url }
-        let decoded = parts.queryItems ?? []
-        let kept = zip(items, decoded).filter { !Diary.sharing($0.1.name) }.map(\.0)
-        guard kept.count < items.count else { return url }
-        parts.percentEncodedQueryItems = kept.isEmpty ? nil : kept
-        return parts.url ?? url
+        withoutSharing(url) ?? url
+    }
+
+    /// The same cleaning, nil when nothing goes: what a tab opens (Shield.redirect).
+    /// Cut from the address as written, since URLComponents' setters trap on
+    /// an escape they don't take ("%zz").
+    static func withoutSharing(_ url: URL) -> URL? {
+        let address = url.absoluteString
+        let end = address.firstIndex(of: "#") ?? address.endIndex
+        guard let mark = address[..<end].firstIndex(of: "?") else { return nil }
+        let pairs = address[address.index(after: mark)..<end].split(separator: "&", omittingEmptySubsequences: false)
+        let kept = pairs.filter { pair in
+            let name = pair.prefix { $0 != "=" }
+            return !Diary.sharing(name.removingPercentEncoding ?? String(name))
+        }
+        guard kept.count < pairs.count else { return nil }
+        let rest = kept.filter { !$0.isEmpty }
+        let query = rest.isEmpty ? "" : "?" + rest.joined(separator: "&")
+        return URL(string: String(address[..<mark]) + query + String(address[end...]))
     }
 
     /// Names removed by the sharing cleaner, once each and in address order.
@@ -230,7 +263,8 @@ final class Diary: @unchecked Sendable {
                     }
                 }
             }
-            DispatchQueue.main.async { done(seen) }
+            let found = seen
+            DispatchQueue.main.async { done(found) }
         }
     }
 
@@ -295,7 +329,7 @@ final class Diary: @unchecked Sendable {
     /// The page's name and address, searchable from the first visit.
     private func name(_ key: String, title: String, url: URL) {
         run("DELETE FROM words WHERE key = ? AND kind = 0", [key])
-        run("INSERT INTO words(key, kind, title, body) VALUES(?, 0, ?, ?)", [key, title, Address.pretty(url)])
+        run("INSERT INTO words(key, kind, title, body) VALUES(?, 0, ?, ?)", [key, Diary.indexed(title), Address.pretty(url)])
     }
 
     /// Whether the words on this page are worth reading again now. A page
@@ -393,7 +427,8 @@ final class Diary: @unchecked Sendable {
                 guard row.count == 2, let host = row[0] as? String, let at = row.double(1) else { continue }
                 out[host] = Date(timeIntervalSince1970: at)
             }
-            DispatchQueue.main.async { done(out) }
+            let visits = out
+            DispatchQueue.main.async { done(visits) }
         }
     }
 
@@ -445,7 +480,8 @@ final class Diary: @unchecked Sendable {
                 }
                 self.drop(keys: keys)
             }
-            DispatchQueue.main.async { done(taken) }
+            let forgotten = taken
+            DispatchQueue.main.async { done(forgotten) }
         }
     }
 
@@ -741,7 +777,7 @@ final class Diary: @unchecked Sendable {
             // Only a when or a where: everything in it, newest first.
             rows = query("SELECT p.key, p.url, p.title, p.host, p.last, p.count, '', 0, 0 FROM pages p WHERE 1" + scope + " ORDER BY p.last DESC LIMIT 60", args)
         } else {
-            let quoted = terms.map { "\"" + $0.replacingOccurrences(of: "\"", with: "") + "\"*" }
+            let quoted = terms.map(Diary.match)
             let all = quoted.joined(separator: " AND ")
             let any = quoted.joined(separator: " OR ")
             let kinds = deep ? "" : " AND kind = 0"
@@ -876,7 +912,7 @@ final class Diary: @unchecked Sendable {
         }
     }
 
-    /// Asks as a plain browser would, and remembers nothing it is told.
+    /// Asks as the system browser would, and remembers nothing it is told.
     private static let fetcher: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never
@@ -1003,8 +1039,26 @@ final class Diary: @unchecked Sendable {
     static func terms(_ words: String) -> [String] {
         let all = Wording.split(words.lowercased()).map(String.init).filter { !$0.isEmpty }
         // Little words are dropped only when there is something left.
-        let kept = all.filter { $0.count >= 3 && !stop.contains($0) }
+        let kept = all.filter { ($0.count >= 3 || $0.contains(where: Wording.unspaced)) && !stop.contains($0) }
         return kept.isEmpty ? all : kept
+    }
+
+    /// A title as its words are kept: as it is written, where Raycast and
+    /// an earlier Yab look for it, then with its Chinese, Japanese and
+    /// Korean characters set apart. A word nobody types stands between the
+    /// two, so no run of words is found across them.
+    static func indexed(_ title: String) -> String {
+        let spaced = Wording.spaced(title)
+        return spaced == title ? title : title + " \u{E000} " + spaced
+    }
+
+    /// A term as FTS5 looks for it: a word beginning with it, or, spaced as
+    /// the titles are kept, its characters one after another. A page's text
+    /// is kept as it was read, so the term is looked for unspaced too.
+    static func match(_ term: String) -> String {
+        let plain = term.replacingOccurrences(of: "\"", with: "")
+        let spaced = Wording.spaced(plain)
+        return spaced == plain ? "\"\(plain)\"*" : "(\"\(spaced)\"* OR \"\(plain)\"*)"
     }
 
     // MARK: - little things

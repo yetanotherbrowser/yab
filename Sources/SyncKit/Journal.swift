@@ -81,15 +81,26 @@ public final class Journal: @unchecked Sendable {
     }
 
     /// Changes made here that the server hasn't taken, with the version of
-    /// each that this device last had from it.
+    /// each that this device last had from it. A row that can't be read
+    /// doesn't count toward `limit`: enough of them first in the order hid
+    /// every change after them, and none of those ever went up.
     public func pending(limit: Int = 500, excluding collections: Set<String> = []) -> [(record: Record, version: Int64)] {
         queue.sync {
             let excluded = collections.sorted()
             let clause = excluded.isEmpty ? "" : " AND collection NOT IN (" + excluded.map { _ in "?" }.joined(separator: ",") + ")"
-            let values: [Any] = excluded.map { $0 as Any } + [Int64(limit)]
-            return rows("SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ?", values).compactMap { row in
-                decode(row[0]).map { ($0, (row[1] as? Int64) ?? 0) }
+            let sql = "SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ? OFFSET ?"
+            var out: [(record: Record, version: Int64)] = []
+            var passed = 0
+            func take(_ row: [Any?]) -> Bool {
+                passed += 1
+                if let record = decode(row[0]) { out.append((record, (row[1] as? Int64) ?? 0)) }
+                return out.count < limit
             }
+            each(sql, excluded.map { $0 as Any } + [Int64(limit), Int64(0)], take)
+            // Some of them couldn't be read: the rest in one go, up to
+            // as many as are still wanted.
+            if passed == limit, out.count < limit { each(sql, excluded.map { $0 as Any } + [Int64(-1), Int64(limit)], take) }
+            return out
         }
     }
 
@@ -124,7 +135,7 @@ public final class Journal: @unchecked Sendable {
     /// isn't even decoded (one chat's steps, `chat/…`, among every chat's).
     /// An id in `now` outside them is read on its own.
     ///
-    /// `shown`: a three-way reconcile, as Chromium's sync takes only what the
+    /// `shown`: a three-way reconcile, as a Chromium browser Sync takes only what the
     /// person did as a local change, never a difference from the merged
     /// state. Each record's fields as these files last said them are kept
     /// (`shown` table); a field goes up only when the files changed it since,
@@ -136,13 +147,16 @@ public final class Journal: @unchecked Sendable {
     /// once reconciled this way, the journal stands in for what was shown.
     /// `orphaned`: records missing from `now` removed though the files never
     /// held them.
+    /// `insist`: ids whose fields go up as the files have them even when the
+    /// files didn't change them since they were shown (a seed that came from
+    /// elsewhere over a page this device still holds, register 3060).
     /// `revive`: with `shown`, a record removed elsewhere that the files
     /// still hold unchanged comes back when this says so (given the record
     /// and what the files say); otherwise it stays removed.
     @discardableResult
     public func reconcile(_ collection: String, _ now: [String: [String: Value]], within: ((Record) -> Bool)? = nil,
                           under: Set<String>? = nil, blank: Bool = false, shown: Bool = false,
-                          orphaned: ((Record) -> Bool)? = nil,
+                          orphaned: ((Record) -> Bool)? = nil, insist: Set<String> = [],
                           revive: ((Record, [String: Value]) -> Bool)? = nil) throws -> [Record.Key] {
         try queue.sync {
             let kind = Kind.of(collection)
@@ -173,7 +187,7 @@ public final class Journal: @unchecked Sendable {
                 for (id, fields) in now {
                     var record = have[id]?.0 ?? Record(collection: collection, id: id)
                     var want = fields
-                    if started, let had = have[id]?.0, let was = base[id] {
+                    if started, !insist.contains(id), let had = have[id]?.0, let was = base[id] {
                         // Only what the files changed since they last said
                         // `was`, over the record as it stands. One removed
                         // elsewhere comes back with all the files say: its
@@ -234,6 +248,12 @@ public final class Journal: @unchecked Sendable {
             if a != b { out[name] = a }
         }
         return out
+    }
+
+    /// Whether `collection` was once reconciled with `shown`, so a record
+    /// missing from the files is removed only when they had it.
+    public func showing(_ collection: String) -> Bool {
+        queue.sync { Journal.meta(db, "shown." + collection) != nil }
     }
 
     /// Each record of `collection` as this device's files last said it
@@ -780,6 +800,26 @@ public final class Journal: @unchecked Sendable {
 
     // MARK: From the server
 
+    /// Local changes made by an extension, with their original stamps.
+    /// Replaying a saved share must neither mint another tab nor overwrite
+    /// edits or removals that arrived while the app was closed.
+    public func importLocal(_ incoming: Record) throws -> Record {
+        try queue.sync {
+            var merged = incoming
+            try transaction {
+                for stamp in incoming.stamps.values { clock.observe(stamp) }
+                if let deleted = incoming.deleted { clock.observe(deleted) }
+                let had = load(incoming.key)
+                merged = had.map { $0.record.merged(with: incoming) } ?? incoming
+                if had?.record != merged {
+                    try save(merged, dirty: true, version: had?.version)
+                }
+                persistClock()
+            }
+            return merged
+        }
+    }
+
     /// Records from elsewhere, merged in. Returns the merged records whose
     /// fields or life changed here, for the mirrors to write into Yab's
     /// own files. A record still dirty here stays dirty: the merge holds
@@ -837,6 +877,19 @@ public final class Journal: @unchecked Sendable {
         try queue.sync {
             guard let had = load(key) else { return }
             try save(had.record, dirty: true, version: version)
+        }
+    }
+
+    /// A conflict, merged already, goes again on top of the version the
+    /// server gave, even one below this device's (a server behind its
+    /// journal answers any other base with the same conflict). Dirty stays
+    /// as the merge left it. A merge that didn't happen (a failed write, or
+    /// the app turning the record away) keeps the old version, so the next
+    /// push meets the conflict again instead of overwriting the server's.
+    public func conflicted(_ theirs: Record, version: Int64) throws {
+        try queue.sync {
+            guard let had = load(theirs.key), had.record.merged(with: theirs) == had.record else { return }
+            try save(had.record, dirty: had.dirty, version: version)
         }
     }
 
@@ -933,13 +986,19 @@ public final class Journal: @unchecked Sendable {
     }
 
     private func rows(_ sql: String, _ values: [Any]) -> [[Any?]] {
+        var out: [[Any?]] = []
+        each(sql, values) { out.append($0); return true }
+        return out
+    }
+
+    /// Reads row by row for as long as `more` says so.
+    private func each(_ sql: String, _ values: [Any], _ more: ([Any?]) -> Bool) {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(statement) }
         bind(statement, values)
-        var out: [[Any?]] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            out.append((0..<sqlite3_column_count(statement)).map { column -> Any? in
+            let row = (0..<sqlite3_column_count(statement)).map { column -> Any? in
                 switch sqlite3_column_type(statement, column) {
                 case SQLITE_INTEGER: return sqlite3_column_int64(statement, column)
                 case SQLITE_BLOB:
@@ -949,8 +1008,8 @@ public final class Journal: @unchecked Sendable {
                 case SQLITE_TEXT: return sqlite3_column_text(statement, column).map { String(cString: $0) }
                 default: return nil
                 }
-            })
+            }
+            if !more(row) { return }
         }
-        return out
     }
 }

@@ -124,7 +124,7 @@ struct Page: View {
 
             if tab.floating {
                 // The tab is not empty, its page is simply elsewhere. Saying so
-                // is kinder than a white rectangle.
+                // is kinder than a white rectangle, and said as the system browser says it.
                 AwayPlacard(call: tab.onCall)
                     .transition(.opacity)
             }
@@ -1057,12 +1057,11 @@ final class StageView: NSView {
             // after each scroll (#243, evals/youtube-scroll). A still of a
             // playing video is out of date at once anyway; the one taken
             // as the page leaves its stage still is.
-            web.requestMediaPlaybackState { [weak self, weak web] state in
-                MainActor.assumeIsolated {
-                    guard let self, let web, state != .playing, self.owner == owner, self.wanted === web,
-                          self.awaitingPaint == nil, self.leaving == nil, self.still == nil else { return }
-                    self.picture(web, of: owner)
-                }
+            // Also learns media a page added after it loaded, a feed's videos.
+            SiteProcesses.ask(web) { [weak self, weak web] state in
+                guard let self, let web, state != .playing, self.owner == owner, self.wanted === web,
+                      self.awaitingPaint == nil, self.leaving == nil, self.still == nil else { return }
+                self.picture(web, of: owner)
             }
         }
     }
@@ -1311,6 +1310,10 @@ final class StageView: NSView {
         let turned = self.owner != nil && owner != self.owner
         let left = self.owner
         self.owner = owner
+        // Shown ahead of SwiftUI (`earlyChromium`), the stage still had the
+        // device of the tab it leaves: `settle` told the coming page to be
+        // that device, and nothing told it to stop.
+        if turned, let tab { device = tab.device }
         let old = wanted
         if old !== page { pinned = sidebarPin }
         // SwiftUI may deliver the same page again while it is waiting for
@@ -1515,13 +1518,25 @@ final class StageView: NSView {
         // stepping aside lays the stage out again that same moment, and
         // taking the page back then left the screen black with the sound
         // still playing. WebKit brings it back itself on the way out.
-        if let web = wanted as? WKWebView, web.fullscreenState != .notInFullscreen {
-            stopFollowing()
-            return
-        }
         // A Chromium page's own full screen lends it to a window of Yab's
         // own the same way (ChromiumPage+Media.swift).
-        if let page = wanted as? ChromiumPage, page.media.fullscreen {
+        let lent: Bool = if let web = wanted as? WKWebView { web.fullscreenState != .notInFullscreen }
+            else { (wanted as? ChromiumPage)?.media.fullscreen == true }
+        if lent {
+            // Another tab's page still here would show under this tab's
+            // name (#937). WebKit's placeholder, the docked inspector and
+            // the page stepping off stay. Another Chromium tab's placeholder,
+            // its page in full screen too, goes: a click on it would give
+            // back the other tab's screen.
+            let stand = (wanted as? ChromiumPage)?.media.placeholder
+            for view in subviews where view !== wanted && view !== leaving && (view is WKWebView && !Self.isInspector(view) || view is ChromiumPage || view is ChromiumFullscreenPlaceholder && view !== stand) {
+                view.removeFromSuperview()
+            }
+            // A Chromium page leaves its placeholder here (#1214): kept at
+            // the stage's size, and back after another tab was shown.
+            if let stand, window != nil {
+                stand.place(in: self, frame: bounds)
+            }
             stopFollowing()
             return
         }
@@ -2307,6 +2322,14 @@ private struct Trouble: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.ground)
     }
+}
+
+/// The window a view is in, for that view's state. Held weakly: a view's
+/// `@State` or `Binding` keeps a copy of its value wherever SwiftUI keeps
+/// the view or one of its closures, and a copy holding the window strongly
+/// kept a closed window, and its browser, for as long as Yab ran (#1046).
+struct WeakWindow {
+    weak var window: NSWindow?
 }
 
 /// Hands back the NSWindow once there is one. SwiftUI has no opinion about

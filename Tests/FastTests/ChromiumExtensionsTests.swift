@@ -46,6 +46,11 @@ struct ChromiumExtensionsTests {
         #expect(try item(["EXTENSION_SERVICE_WORKER_BACKGROUND", "TAB_CONTENTS"]).hasOpenPages)
         #expect(try item(["OFFSCREEN_DOCUMENT"]).hasOpenPages)
         #expect(try item(["EXTENSION_SIDE_PANEL"]).hasOpenPages)
+        // Its popup, which Chrome's views leave out, holds it too.
+        let worker = ["EXTENSION_SERVICE_WORKER_BACKGROUND"]
+        #expect(try item(worker).hookMayReload(popupUp: false))
+        #expect(try !item(worker).hookMayReload(popupUp: true))
+        #expect(try !item(["TAB_CONTENTS"]).hookMayReload(popupUp: false))
     }
 
     @Test func privateAndInvalidOperationsFailBeforeStartingCEF() async {
@@ -104,7 +109,7 @@ struct ChromiumExtensionsTests {
 
     /// Chrome's "Allow User Scripts" (Chrome 138+) follows the one list's
     /// choice for an extension that asks for userScripts; one the list
-    /// hasn't chosen for is left as Chromium has it.
+    /// hasn't chosen for is left as a Chromium browser has it.
     @Test func userScriptsSwitchFollowsTheOneList() throws {
         func row(on: Bool, changeable: Bool) throws -> ChromiumExtensions.Item {
             try ChromiumExtensions.Item(.object(["id": .string(String(repeating: "d", count: 32)), "name": .string("Tampermonkey"),

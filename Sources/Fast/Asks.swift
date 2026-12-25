@@ -70,8 +70,8 @@ struct PageAsk: Identifiable, Equatable {
         /// To send a file nobody asked for (SiteDownloads.swift), with its
         /// name in `message`.
         case download
-        /// To send more files than the one a click asked for, as
-        /// Arc asks (SiteDownloads.swift), with their names in `message`.
+        /// To send more files than the one a click asked for, as a Chromium browser and
+        /// Arc ask (SiteDownloads.swift), with their names in `message`.
         case downloads
         /// The page's beforeunload: leaving it, closed or taken elsewhere,
         /// may lose what was typed in it (LeavePage.swift).
@@ -232,7 +232,7 @@ extension Browser {
                 reply(question.kind == .alert ? .yes(nil) : .no, question)
                 return
             }
-            // From a page's second question on, the box to
+            // From a page's second question on, as in the system browser, the box to
             // make it stop: until the tab shows another document.
             question.persistent = tab.pageDialogs > 0
             tab.pageDialogs += 1
@@ -351,7 +351,21 @@ extension Browser {
         guard let question = tab.asks.first else { return }
         settle(question, question.kind == .alert ? .yes(nil) : .no)
         Asks.waiting.removeValue(forKey: question.id)?(false)
-        Self.atOnce { _ = tab.asks.removeFirst() }
+        Self.atOnce {
+            _ = tab.asks.removeFirst()
+            nextAsk(tab)
+        }
+    }
+
+    /// The question now first on the tab, where the tab is: up over a page
+    /// on screen, waiting on the tab behind. Going to a tab and leaving it
+    /// (asksFollow) move only the one in front, so one queued behind another
+    /// while the tab was behind still waited on it after its turn came, with
+    /// the tab in front: nothing on the page, and the page held for an answer.
+    private func nextAsk(_ tab: Tab) {
+        guard let next = tab.asks.first else { return }
+        let parked = !onScreen(tab.id) && !outside.contains { $0 === tab }
+        if next.parked != parked { tab.asks[0].parked = parked }
     }
 
     /// A native callback ended. Remove only its own card, including a parked
@@ -359,7 +373,10 @@ extension Browser {
     func withdrawAsk(_ id: UUID, on tab: Tab) {
         guard let index = tab.asks.firstIndex(where: { $0.id == id }) else { return }
         let question = tab.asks[index]
-        Self.atOnce { tab.asks.remove(at: index) }
+        Self.atOnce {
+            tab.asks.remove(at: index)
+            if index == 0 { nextAsk(tab) }
+        }
         _ = settle(question, .no)
         Asks.waiting.removeValue(forKey: id)?(false)
     }
@@ -480,28 +497,81 @@ extension Browser {
         let nativeLifetime = (webView as? ChromiumPage)?.questionRequests.presentingPermission
         guard nativeLifetime?.isActive != false else { decisionHandler(.deny); return }
         let owner = (webView as? any PageHandle).flatMap({ self.tab(owning: $0) })
+        let privateTab = owner?.shy == true || (webView as? ChromiumPage)?.privateMode == true
         let host = origin.host.isEmpty ? (owner?.address?.host() ?? "This page") : origin.host
         let site = origin.host.isEmpty
             ? Self.origin(of: owner?.address)
             : Self.origin(scheme: origin.scheme, host: origin.host, port: origin.port)
         let key = Self.captureKey(site ?? host, type)
+        let media: [AVMediaType] = type == .camera ? [.video] : type == .microphone ? [.audio] : [.video, .audio]
         // Remembered for the site when the box was ticked, or allowed on
         // this visit: a call asks again for its microphone alone, its camera
         // alone, at every join and device change, and each was a new card.
-        if let remembered = Self.remembered(key, host: host, type) ?? Self.covered(site ?? host, host: host, type)
-            ?? owner.flatMap({ Self.allowedThisVisit($0, site ?? host, type) }) {
-            decisionHandler(remembered ? .grant : .deny)
+        // A private tab neither reads nor writes remembered site grants.
+        let remembered: Bool? = if privateTab {
+            owner.flatMap { Self.allowedThisVisit($0, site ?? host, type) }
+        } else {
+            Self.remembered(key, host: host, type) ?? Self.covered(site ?? host, host: host, type)
+                ?? owner.flatMap({ Self.allowedThisVisit($0, site ?? host, type) })
+        }
+        if let remembered {
+            guard remembered else {
+                decisionHandler(.deny)
+                return
+            }
+            // A remembered site grant still depends on macOS TCC authorization:
+            // if macOS denied it or has not been asked yet, handle OS access
+            // instead of returning .grant silently.
+            if let refused = media.first(where: { [.denied, .restricted].contains(Self.macSaid($0)) }) {
+                decisionHandler(.deny)
+                if let tab = owner {
+                    askBarred(refused == .video ? .camera : .microphone, host: host, on: tab)
+                }
+                return
+            }
+            let asking = media.filter { Self.macSaid($0) == .notDetermined }
+            guard !asking.isEmpty else {
+                decisionHandler(.grant)
+                return
+            }
+            var settled = false
+            let finish: @MainActor (PagePermission) -> Void = { reply in
+                guard !settled else { return }
+                settled = true
+                decisionHandler(reply)
+            }
+            let pageAddress = owner?.address
+            nativeLifetime?.whenCancelled {
+                finish(.deny)
+            }
+            Self.request(asking) { [weak self, weak owner, weak webView] granted in
+                guard !settled, nativeLifetime?.isActive != false else {
+                    finish(.deny)
+                    return
+                }
+                if granted {
+                    finish(.grant)
+                } else {
+                    finish(.deny)
+                    // Only show the System Settings card if this tab is still on
+                    // the same page that made the request.
+                    if let self, let tab = owner, let webView,
+                       tab.builtPage === webView, tab.address == pageAddress {
+                        let no = media.first { Self.macSaid($0) != .authorized } ?? .video
+                        self.askBarred(no == .video ? .camera : .microphone, host: host, on: tab)
+                    }
+                }
+            }
             return
         }
         guard let tab = owner else {
             decisionHandler(.deny)
             return
         }
-        let media: [AVMediaType] = type == .camera ? [.video] : type == .microphone ? [.audio] : [.video, .audio]
         // macOS said no to yab itself: the site's question can't be kept.
         if let refused = media.first(where: { [.denied, .restricted].contains(Self.macSaid($0)) }) {
             decisionHandler(.deny)
-            ask(PageAsk(kind: .barred(refused == .video ? .camera : .microphone), host: host), on: tab) { _, _ in }
+            askBarred(refused == .video ? .camera : .microphone, host: host, on: tab)
             return
         }
         let requestID = UUID()
@@ -541,11 +611,17 @@ extension Browser {
                 Asks.captures[question.id] = nil
                 guard !group.requests.isEmpty else { return }
                 if granted {
-                    // Persist each device, so both engines and new tabs read
-                    // the same site answer, including separately asked devices.
                     let kept = group.type
-                    for device in media where kept == .cameraAndMicrophone || (device == .video ? kept == .camera : kept == .microphone) {
-                        Store.settings.set(true, forKey: Self.captureKey(site ?? host, device == .video ? .camera : .microphone))
+                    if privateTab {
+                        // A private tab keeps capture grants only for this visit
+                        // in memory, never in Store.settings.
+                        Self.allowThisVisit(tab, site ?? host, kept)
+                    } else {
+                        // Persist each device, so both engines and new tabs read
+                        // the same site answer, including separately asked devices.
+                        for device in media where kept == .cameraAndMicrophone || (device == .video ? kept == .camera : kept == .microphone) {
+                            Store.settings.set(true, forKey: Self.captureKey(site ?? host, device == .video ? .camera : .microphone))
+                        }
                     }
                     group.finish(.grant)
                     self.allowed(question.id, on: tab)
@@ -571,6 +647,12 @@ extension Browser {
         }
     }
 
+    private func askBarred(_ what: PageAsk.Barred, host: String, on tab: Tab) {
+        let kind: PageAsk.Kind = .barred(what)
+        guard !tab.asks.contains(where: { $0.kind == kind }) else { return }
+        ask(PageAsk(kind: kind, host: host), on: tab) { _, _ in }
+    }
+
     /// A site as the camera and the microphone are remembered for it: its
     /// scheme, host and port, so http and https on one name, or two servers
     /// on two ports of localhost, are each asked for themselves.
@@ -585,11 +667,15 @@ extension Browser {
         return origin(scheme: scheme, host: host, port: url.port ?? 0)
     }
 
+    static var macStatusInTests: ((AVMediaType) -> AVAuthorizationStatus)?
+    static var macRequestInTests: ((AVMediaType, @escaping @MainActor (Bool) -> Void) -> Void)?
+
     /// What macOS said about Yab and this device. A test world on a Mac with
     /// nobody at it can be told macOS said yes, so a card's Allow reaches the
     /// page instead of a macOS window nobody will answer (Store.macSaysYes).
     static func macSaid(_ media: AVMediaType) -> AVAuthorizationStatus {
-        Store.macSaysYes ? .authorized : AVCaptureDevice.authorizationStatus(for: media)
+        if let override = macStatusInTests { return override(media) }
+        return Store.macSaysYes ? .authorized : AVCaptureDevice.authorizationStatus(for: media)
     }
 
     static func captureKey(_ site: String, _ type: PageCapture) -> String {
@@ -622,52 +708,59 @@ extension Browser {
         }
     }
 
-    /// An Allow with the box unticked holds for the tab while it stays on
-    /// the site, as Chromium's "Allow this time": closing the tab or leaving
-    /// the site asks again.
-    private struct Visit { weak var tab: Tab?; var site: String; var types: Set<PageCapture> }
-    private static var visits: [Tab.ID: Visit] = [:]
+    /// An Allow with the box unticked, or any Allow in a private tab, holds for
+    /// the tab while it stays on the page's origin, as a Chromium browser's
+    /// "Allow this time": closing the tab or leaving the site asks again.
+    private struct CaptureVisit { weak var tab: Tab?; var page: String; var grants: [String: Set<PageCapture>] }
+    private static var visits: [Tab.ID: CaptureVisit] = [:]
 
     static func allowThisVisit(_ tab: Tab, _ site: String, _ type: PageCapture) {
         visits = visits.filter { $0.value.tab.map { !$0.gone } ?? false }
-        var visit = visits[tab.id].flatMap { $0.site == site ? $0 : nil } ?? Visit(tab: tab, site: site, types: [])
-        visit.types.insert(type)
+        let page = origin(of: tab.address) ?? site
+        var visit = visits[tab.id].flatMap { $0.page == page ? $0 : nil } ?? CaptureVisit(tab: tab, page: page, grants: [:])
+        visit.grants[site, default: []].insert(type)
         visits[tab.id] = visit
         ChromiumPermissions.changed()
     }
 
     /// What Chromium holds of each live visit's yes, for the pages of one of
-    /// its profiles: Chrome keeps "Allow this time" in its own settings while
+    /// its profiles (including private profiles, strictly scoped to that
+    /// profile): Chrome keeps "Allow this time" in its own settings while
     /// it lasts, and its media code reads only those. Without it a call's
-    /// page that was given the microphone was still, to Chromium, a site
-    /// without it: enumerateDevices listed no speaker, and a speaker picked
-    /// with setSinkId or an AudioContext's sinkId was refused (register 2319).
+    /// page that was given the microphone or camera was still, to Chromium,
+    /// a site without it: permissions.query stayed "prompt", enumerateDevices
+    /// redacted device IDs and labels and listed no speaker, and setSinkId
+    /// was refused (register 2319).
     static func visitGrants(profile: String) -> [(site: String, types: Set<PageCapture>)] {
-        visits.values.compactMap { visit in
-            guard let tab = visit.tab, !tab.gone, !tab.shy, tab.engineKind == .chromium,
-                  origin(of: tab.address) == visit.site,
-                  ((tab.builtPage as? ChromiumPage)?.profile ?? tab.chromiumProfile) == profile else { return nil }
-            return (visit.site, visit.types)
+        visits.values.flatMap { visit -> [(site: String, types: Set<PageCapture>)] in
+            guard let tab = visit.tab, !tab.gone, tab.engineKind == .chromium,
+                  origin(of: tab.address) == visit.page,
+                  ((tab.builtPage as? ChromiumPage)?.profile ?? tab.chromiumProfile) == profile else { return [] }
+            return visit.grants.map { ($0.key, $0.value) }
         }
     }
 
     /// The tab closed or left the site: its visit's yes is over, here and in
-    /// Chromium, where a one-time grant ends the same way.
+    /// Chromium, as a Chromium browser's one-time grant ends.
     static func visitMoved(_ tab: Tab) {
-        guard let visit = visits[tab.id], tab.gone || origin(of: tab.address) != visit.site else { return }
+        guard let visit = visits[tab.id], tab.gone || origin(of: tab.address) != visit.page else { return }
         visits[tab.id] = nil
+        ChromiumPermissions.changed()
+    }
+
+    static func forgetVisit(_ tab: Tab) {
+        guard visits.removeValue(forKey: tab.id) != nil else { return }
         ChromiumPermissions.changed()
     }
 
     static func allowedThisVisit(_ tab: Tab, _ site: String, _ type: PageCapture) -> Bool? {
         guard let visit = visits[tab.id] else { return nil }
         // Gone to another site since: that yes is over.
-        if let now = origin(of: tab.address), now != site {
+        if let now = origin(of: tab.address), now != visit.page {
             visits[tab.id] = nil
             return nil
         }
-        guard visit.site == site else { return nil }
-        let types = visit.types
+        guard let types = visit.grants[site] else { return nil }
         let covered = types.contains(type) || types.contains(.cameraAndMicrophone)
             || (type == .cameraAndMicrophone && types.contains(.camera) && types.contains(.microphone))
         return covered ? true : nil
@@ -676,15 +769,16 @@ extension Browser {
     static func locationKey(_ site: String) -> String { "location.\(site)" }
 
     /// A Chromium page's Allow with the box unticked holds for the tab while
-    /// it stays on the site, as the camera's does and as Chromium's "Allow this
+    /// it stays on the site, as the camera's does and as a Chromium browser's "Allow this
     /// time": Chromium asks again for every connection a page opens (a
     /// watchPosition after a getCurrentPosition was a second card nobody
     /// expected, and the page timed out). WebKit asks once a document.
-    private static var locationVisits: [Tab.ID: Visit] = [:]
+    private struct LocationVisit { weak var tab: Tab?; var site: String }
+    private static var locationVisits: [Tab.ID: LocationVisit] = [:]
 
     static func allowLocationThisVisit(_ tab: Tab, _ site: String) {
         locationVisits = locationVisits.filter { $0.value.tab.map { !$0.gone } ?? false }
-        locationVisits[tab.id] = Visit(tab: tab, site: site, types: [])
+        locationVisits[tab.id] = LocationVisit(tab: tab, site: site)
     }
 
     static func allowedLocationThisVisit(_ tab: Tab, _ site: String) -> Bool {
@@ -712,6 +806,13 @@ extension Browser {
     private static func request(_ media: [AVMediaType], then done: @escaping @MainActor (Bool) -> Void) {
         guard let first = media.first else {
             done(true)
+            return
+        }
+        if let override = macRequestInTests {
+            override(first) { granted in
+                guard granted else { return done(false) }
+                request(Array(media.dropFirst()), then: done)
+            }
             return
         }
         AVCaptureDevice.requestAccess(for: first) { granted in
@@ -2012,7 +2113,8 @@ extension Tab {
             builtPage?.setCameraCapture(.none)
             builtPage?.setMicrophoneCapture(.none)
         }
-        guard let host = address?.host() else { return }
+        Browser.forgetVisit(self)
+        guard !shy, let host = address?.host() else { return }
         let site = Browser.origin(of: address)
         for type in [PageCapture.camera, .microphone, .cameraAndMicrophone] {
             if let site { Store.settings.removeObject(forKey: Browser.captureKey(site, type)) }

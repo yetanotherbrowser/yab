@@ -17,7 +17,7 @@ import SwiftUI
 enum ShareScript {
     static let name = "yabShare"
     static let asked = "yab-share-ask"
-    /// Where yab reaches the page's side: MediaDevices.prototype[Symbol.for(mark)].
+    /// Where yab reaches the page's side: navigator.mediaDevices[Symbol.for(mark)].
     static let mark = "yab.share"
 
     /// In the page's own world, before the site's first line, in every
@@ -39,7 +39,7 @@ enum ShareScript {
     /// What yab runs in the page's world to hand it something: false when
     /// the page's side is gone, the frame navigated or the share ended.
     static func call(_ body: String) -> String {
-        "var api = MediaDevices.prototype[Symbol.for('\(mark)')]; if (!api) return false; return \(body);"
+        "var api = navigator.mediaDevices && navigator.mediaDevices[Symbol.for('\(mark)')]; if (!api) return false; return \(body);"
     }
 }
 
@@ -161,9 +161,9 @@ final class SharePicker: ObservableObject {
         if body["screens"] as? String == "exclude" { kinds.remove(.screens) }
     }
 
-    /// Whether the sound comes with this: a tab's, as Chromium shares it
-    /// unless told not to. Never a window's, as Chromium on the Mac. A
-    /// screen's stays off: Chromium leaves its "Also share system audio" off
+    /// Whether the sound comes with this: a tab's, as a Chromium browser shares it
+    /// unless told not to. Never a window's, as on Chrome for the Mac. A
+    /// screen's stays off: Chrome leaves its "Also share system audio" off
     /// until it is pressed, and this box has no such switch. Asking for it
     /// also puts macOS's System Audio Recording question up, and the page's
     /// getDisplayMedia waits on that answer.
@@ -302,7 +302,8 @@ final class SharePicker: ObservableObject {
         }
     }
 
-    /// Yab's own windows a share may show: its browser windows. Panels and windows kept out of shares (the call's,
+    /// Yab's own windows a share may show: its browser windows, as a Chromium browser
+    /// lists its own. Panels and windows kept out of shares (the call's,
     /// the frame round a shown page) aren't windows to show.
     static func showable(_ number: CGWindowID) -> Bool {
         guard let window = NSApp.windows.first(where: { $0.windowNumber == Int(number) }) else { return false }
@@ -370,7 +371,7 @@ final class SharePicker: ObservableObject {
         }
     }
 
-    /// The open door's pictures stay live while the box is up, as Chromium's
+    /// The open door's pictures stay live while the box is up, as a Chromium browser's
     /// picker keeps its own, a look a second. The box's end drops the picker
     /// and this with it.
     private func keepPicturesLive() {
@@ -1353,6 +1354,9 @@ final class Share: ObservableObject {
 extension Browser {
     /// A question from a page's getDisplayMedia (ShareScript.page).
     func shareAsked(_ tab: Tab, _ body: [String: Any], _ frame: PageFrame) {
+        // Whether the page lets this frame capture the screen, as the engine
+        // counts it: the bridge's word, never the page's (share-bridge.js).
+        let capture = body["capture"] as? Bool == true
         switch body["kind"] as? String {
         case "ask":
             guard let token = body["token"] as? String else { return }
@@ -1368,9 +1372,10 @@ extension Browser {
                 return shareOwn(tab, frame: frame, token: token, most: most, label: grant.label, source: grant.source,
                                 recorder: grant.extensionName)
             }
-            // The page's own frames only, just after your click or key in its
-            // tab or in a window it draws (RelayGuard, shareHand).
-            guard let (hand, pressed) = shareHand(frame, on: tab) else { return shareAnswer(tab, frame, token, ["choice": "cancel"]) }
+            // The page's own frames, or one it lets capture the screen, just
+            // after your click or key in its tab or in a window it draws
+            // (RelayGuard, shareHand).
+            guard let (hand, pressed) = shareHand(frame, on: tab, capture: capture) else { return shareAnswer(tab, frame, token, ["choice": "cancel"]) }
             let host = frame.origin.host.isEmpty ? (tab.address?.host() ?? "This page") : frame.origin.host
             let picker = SharePicker(token: token, frame: frame, host: host, audio: body["audio"] as? Bool ?? false)
             let wide = body["width"] as? Double ?? 0, tall = body["height"] as? Double ?? 0
@@ -1406,12 +1411,12 @@ extension Browser {
         case "stop":
             if let id = body["id"] as? String { Share.shared.end(id, tellPage: false) }
         case "key":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.caller === tab else { return }
             session.feed?.key()
         case "fallback":
             Share.shared.note("fallback asked")
-            guard let id = body["id"] as? String, let token = body["token"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, let token = body["token"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.caller === tab, session.source != nil,
                   session.token == token else { return Share.shared.note("fallback refused") }
             if case .tab = session.source {
@@ -1426,10 +1431,10 @@ extension Browser {
                 shareSystem(tab, frame: session.frame, token: token)
             }
         case "started":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab) else { return }
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture) else { return }
             Share.shared.add(Share.Session(id: id, caller: tab, browser: self, frame: frame, source: nil))
         case "native":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.native, session.caller === tab else { return }
             nativeStarted(session, stay: body["stay"] as? Bool ?? false)
         default:
@@ -1444,9 +1449,9 @@ extension Browser {
     /// getDisplayMedia that follows is the opener's. Chrome asks no click
     /// for getDisplayMedia; Yab asks one, and finds it where it was made.
     /// A Document Picture-in-Picture window's click counts as its page's,
-    /// as Chromium hands its activation to the opener; the box stays on the tab.
-    func shareHand(_ frame: PageFrame, on tab: Tab) -> (RelayGuard.Hand, Tab?)? {
-        guard RelayGuard.ownFrame(frame, of: tab) else { return nil }
+    /// as a Chromium browser hands its activation to the opener; the box stays on the tab.
+    func shareHand(_ frame: PageFrame, on tab: Tab, capture: Bool = false) -> (RelayGuard.Hand, Tab?)? {
+        guard RelayGuard.shareFrame(frame, of: tab, capture: capture) else { return nil }
         if let hand = RelayGuard.take(tab.builtPage) { return (hand, nil) }
         for window in everyTab + outside where window !== tab && RelayGuard.drawn(window, by: tab) {
             if let hand = RelayGuard.take(window.builtPage) { return (hand, window) }
@@ -1624,7 +1629,7 @@ extension Browser {
                 return shareAnswer(consumer, frame, token, ["choice": "cancel"])
             }
             session.shown = shown
-            // Brought in front: a tab out of sight
+            // In front, as a Chromium browser brings a tab it shares: a tab out of sight
             // isn't drawn, and so can't be shown. Another space's comes with
             // its space, as ⌃Tab lands there.
             if !tabs.contains(where: { $0 === shown }), let space = spaceHolding(shown) { switchSpace(to: space) }
@@ -1641,7 +1646,8 @@ extension Browser {
                 session.window = window.windowNumber
                 Share.shared.add(session)
                 // A tab playing a video keeps its frames coming; any other
-                // keeps its size, as a shared tab's track should (request 1030: unhinted, a text tab reached the far
+                // keeps its size, as the system browser's and Chrome's own tab tracks
+                // do (request 1030: unhinted, a text tab reached the far
                 // end at a third of its size). WebKit reads the hint once,
                 // when the page adds the track, so it is decided here.
                 Share.playsVideo(web) { motion in
@@ -1717,7 +1723,7 @@ extension Browser {
 
 // MARK: - round the shown page
 
-/// The frame round a shown tab's page, marking the tab being shared,
+/// The frame round a shown tab's page, as a Chromium browser frames the tab it shares,
 /// and the tag when the window has nowhere else to say so (ShareChip.swift):
 /// in windows of their own over the page, children of the browser's, so the
 /// picture Yab takes of the browser's window never has them in it. Two: the

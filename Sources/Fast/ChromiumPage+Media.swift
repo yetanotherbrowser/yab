@@ -83,6 +83,9 @@ final class ChromiumMedia {
     var fullscreen: Bool { presenter != nil }
     var permitsAutomaticPiP: Bool { presenter == nil }
     fileprivate var presenter: ChromiumFullscreen?
+    /// What stands in the page's place on its stage while it is lent, for
+    /// the stage to keep there and sized (StageView, PageHolder).
+    var placeholder: ChromiumFullscreenPlaceholder? { presenter?.placeholder }
     /// The page made a sound, and its media or session is still there to be
     /// played again. A muted video playing on its own (a search's result
     /// previews), or a MediaSession a page sets up with nothing playing, is
@@ -92,6 +95,9 @@ final class ChromiumMedia {
     /// The native session document it was heard in: another document of
     /// the tab starts unheard.
     fileprivate var heardDocument: String?
+    /// There is something for macOS's media keys to play or pause here. A
+    /// page without a native session takes them through its own elements.
+    var takesKeys: Bool { nativeSessionKnown ? nativeSession?.controllable == true : true }
     var captureStatus: PageCaptureStatus { PageCaptureStatus(camera: camera, microphone: microphone, screen: screen) }
     nonisolated init() {}
 }
@@ -143,7 +149,10 @@ extension ChromiumPage {
             report.sessionState = native.playback
             report.playing = native.playback == "playing"
             report.hideMetadata = native.hideMetadata
-            if let position = native.position, let duration = native.duration {
+            // A site that resets its position state to a zero length (between
+            // tracks, behind an advert) says nothing about where the element
+            // is: the renderer's own clock stands, not a 0:00 laid over it.
+            if let position = native.position, let duration = native.duration, duration > 0 {
                 var current = report.media ?? .init()
                 current.time = position; current.duration = duration
                 current.paused = native.playback != "playing"
@@ -258,6 +267,8 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
     private let sourceFrame: NSRect
     private var ownsWindow: Bool { state.ownsWindow }
     private var sourceExit: NSObjectProtocol?
+    /// Left in the page's place on its stage while the page is away (#1214).
+    private(set) var placeholder: ChromiumFullscreenPlaceholder?
 
     init(page: ChromiumPage) {
         self.page = page
@@ -307,6 +318,11 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
         window.setFrame(sourceFrame, display: false)
         window.delegate = self
         let content = window.contentView ?? NSView()
+        if let stage {
+            let stand = ChromiumFullscreenPlaceholder(frame: page.frame) { [weak page] in page?.exitPageFullscreen() }
+            stand.place(in: stage, frame: page.frame, above: page)
+            placeholder = stand
+        }
         page.removeFromSuperview()
         page.frame = content.bounds
         page.autoresizingMask = [.width, .height]
@@ -343,7 +359,7 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
     }
 
     /// Native completion callbacks run while AppKit is ending the slide.
-    /// Reconcile the latest target on its next turn, as Chromium does; this
+    /// Reconcile the latest target on its next turn, as a Chromium browser does; this
     /// is a transition completion, never a timed retry of a failed toggle.
     private func afterNativeTransition(entered: Bool) {
         trace("completionQueued")
@@ -376,6 +392,8 @@ final class ChromiumFullscreen: NSObject, NSWindowDelegate {
             page.autoresizingMask = []
         }
         if let sourceExit { NotificationCenter.default.removeObserver(sourceExit); self.sourceExit = nil }
+        placeholder?.removeFromSuperview()
+        placeholder = nil
         stopWaitingToEnter()
         if ownsWindow {
             window.orderOut(nil)

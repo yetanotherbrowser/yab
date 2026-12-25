@@ -4,7 +4,7 @@ import SwiftUI
 import SyncKit
 
 // A new space, made in one tray that grows out of the + beside the space's
-// dot and changes height with each step: what to
+// dot and changes height with each step, the way a wallet app's trays do: what to
 // start with, a name and the window's color and grain, an emoji or a color
 // of your own, and whose sign-ins. The button at its foot never moves, the
 // title says what the step sets, and the card that shows the space is one
@@ -376,7 +376,7 @@ final class SpaceTray: NSView {
     }
 
     // Heights of the parts, and of each step: each step its own, so a
-    // change of step is seen as a change of height.
+    // change of step is seen as a change of height (a wallet app's P1).
     static let head: CGFloat = 48
     static let foot: CGFloat = ButtonSize.large.height + 2 * CardFrame.inset
     private static let row: CGFloat = 60
@@ -1279,15 +1279,15 @@ final class SpaceTray: NSView {
     /// away waits for this, not for the main thread's clock: a window server
     /// running a few hundred milliseconds behind was sent the removal with
     /// the motion, and the tray went at once.
-    private func shown(latest: CFTimeInterval, _ then: @escaping () -> Void) {
+    private func shown(latest: CFTimeInterval, _ then: @escaping @MainActor () -> Void) {
         let once = Once(then)
         CATransaction.setCompletionBlock { MainActor.assumeIsolated { once.run() } }
         done(after: latest) { once.run() }
     }
 
-    private final class Once {
-        private var then: (() -> Void)?
-        init(_ then: @escaping () -> Void) { self.then = then }
+    @MainActor private final class Once {
+        private var then: (@MainActor () -> Void)?
+        init(_ then: @escaping @MainActor () -> Void) { self.then = then }
         func run() {
             let now = then
             then = nil

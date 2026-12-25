@@ -192,9 +192,14 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         await withTaskGroup(of: Void.self) { group in
             for bridge in bridges {
                 group.addTask { @MainActor in
-                    do { try await bridge.synchronizeForSwitching() }
-                    catch { DebugLog.note("engine-switch-quit", ["error": String(describing: error)]) }
+                    do { try await bridge.synchronizeForSwitching(quitting: true) }
+                    catch {
+                        EngineSwitchQuit.mark("synchronize failed: \(error)")
+                        DebugLog.note("engine-switch-quit", ["error": String(describing: error)])
+                    }
+                    EngineSwitchQuit.mark("synchronized")
                     try? await bridge.saveNow()
+                    EngineSwitchQuit.mark("ledger saved")
                     bridge.carry?.saveNow()
                 }
             }
@@ -218,6 +223,8 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     private var queue: Task<Void, Error>?
     private var importing: Task<Void, Never>?
     private var importTried = false
+    /// This import is ChromiumCookieRecovery's: Chromium's own cookies stay.
+    private var recoveringImport = false
     /// The helper is new: the session cookies the ledger names aren't in it.
     private var lostSession = false
     /// Hosts settled while the import runs: its older copy never goes over them.
@@ -231,6 +238,11 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     private struct Framed { var site: String?; var engine: PageEngineKind; var hosts: [String] = [] }
     private var dirty = Set<String>()
     private var webKitChanged = false
+    /// How many times WebKit has said a cookie changed, and that count as each
+    /// host's WebKit cookies were last read. `webKitChanged` is let go once
+    /// the open hosts are due; this still tells for every other host.
+    private var webKitEdits = 0
+    private var webKitReadAt: [String: Int] = [:]
     private var paths: [String: Set<String>] = [:]
     private var settled: [String: (at: Date, engine: PageEngineKind?)] = [:]
     /// The engine each host's last first request was on.
@@ -327,6 +339,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     /// WebKit says only that something changed, so the hosts its pages are on.
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        webKitEdits += 1
         guard automaticSynchronization else { return }
         webKitChanged = true
         flushSoon(after: 2)
@@ -659,19 +672,26 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     }
 
     /// An engine hands over, or the app quits: every host this run has used.
-    func synchronizeForSwitching() async throws {
+    func synchronizeForSwitching(quitting: Bool = false) async throws {
         startImport()
-        try await synchronize()
+        try await synchronize(quitting: quitting)
     }
 
-    func synchronize() async throws {
+    /// Whether WebKit may hold a newer cookie for this host than the last
+    /// read: never read in this run, any cookie changed there since, or it
+    /// has used the host. Doubt reads again: a skipped change is a lost sign-in.
+    private func webKitMayHaveChanged(_ host: String) -> Bool {
+        webKitReadAt[host] != webKitEdits || usedSince[.webKit]?.contains(host) == true || webKitHosts.contains(host)
+    }
+
+    func synchronize(quitting: Bool = false) async throws {
         var hosts: [String] = []
         for host in visited + framed where !hosts.contains(host) { hosts.append(host) }
         dirty.subtract(hosts)
         guard !hosts.isEmpty else { try await serial { [weak self] in try await self?.load() }.value; return }
         var last: Task<Void, Error>?
         var failure: Error?
-        for host in hosts { last = serial { [weak self] in try await self?.reconcile(host) } }
+        for host in hosts { last = serial { [weak self] in try await self?.reconcile(host, quitting: quitting) } }
         // Each waits for the one before; the last one's end is everyone's.
         do { try await last?.value } catch { failure = error }
         if let failure { throw failure }
@@ -828,14 +848,25 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     /// Reads one host's cookies from both jars and settles them. Only what
     /// that host's addresses can see is compared, so nothing outside the read
-    /// looks deleted.
-    private func reconcile(_ host: String) async throws {
+    /// looks deleted. `quitting`: a host with nothing new on either side is
+    /// done once Chromium has answered. WebKit's network process has taken
+    /// seconds over one read, and Quit stood there for no cookie at all.
+    private func reconcile(_ host: String, quitting: Bool = false) async throws {
+        EngineSwitchQuit.mark("\(host): its turn")
         try await load()
         let (core, id) = try await endpoint()
+        EngineSwitchQuit.mark("\(host): helper page \(id)")
         let scope = book.scope(host: host, seen: paths[host] ?? [])
         importSkip.insert(host)
         var chromium = try await readChromium(core, id, scope)
+        EngineSwitchQuit.mark("\(host): Chromium read")
+        if quitting, !webKitMayHaveChanged(host), book.chromiumUnchanged(scope, chromium) {
+            EngineSwitchQuit.mark("\(host): nothing to carry")
+            return
+        }
+        let edits = webKitEdits
         var webKit = await readWebKit(scope)
+        EngineSwitchQuit.mark("\(host): WebKit read")
         guard !retired, !Task.isCancelled else { throw CancellationError() }
         var plan = ChromiumDRMCookieMerge.plan(webKit: webKit, chromium: chromium, previous: book.slice(scope),
                                                usedLast: settledBy[host] ?? activeEngine, fingerprint: { self.book.fingerprint($0) })
@@ -880,6 +911,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         // keychain after a crash: the kept copy follows now, not half a minute on.
         if endedSession { KeptCookies.keepSoon() }
         let changed = book.record(scope, webKit: webKit, chromium: chromium)
+        webKitReadAt[host] = edits
         settled[host] = (Date(), settledBy[host])
         reconciles += 1
         // Also what an earlier save failed to write.
@@ -946,7 +978,15 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         importTried = true
         do {
             try await serial { [weak self] in try await self?.load() }.value
-            guard book.ledger.imported != true else { return }
+            let recovering = ChromiumCookieRecovery.pending(profile)
+            guard book.ledger.imported != true || recovering else { return }
+            if recovering, book.ledger.imported == true {
+                // 0.56.0 lost Chromium's jar under a ledger that still names it
+                // (ChromiumCookieRecovery): WebKit's comes over again, from scratch.
+                book = ChromiumCookieBook()
+                NSLog("Chromium cookies: bringing WebKit's jar over again after Chromium 158")
+            }
+            recoveringImport = recovering
             let began = Date()
             // WebKit answers on the main thread; everything after it runs off it.
             let all = await store.httpCookieStore.allCookies()
@@ -967,6 +1007,8 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
             imported.seconds = (Date().timeIntervalSince(began) * 100).rounded() / 100
             importSkip = []
             try await saveNow()
+            if recovering { ChromiumCookieRecovery.finished(profile) }
+            recoveringImport = false
             NSLog("Chromium cookies: imported %d of %d in %.2f s, refused %d, partitioned %d",
                   imported.cookies, rows.count, imported.seconds, imported.refused, imported.partitioned)
         } catch is CancellationError {
@@ -979,11 +1021,31 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     /// Whether any row was noted in the ledger.
     private func send(_ part: [ChromiumCookieImportRow]) async throws -> Bool {
-        let unsettled = part.filter { row in
+        var unsettled = part.filter { row in
             book.ledger.webKit[row.cookie.key] == nil && !importSkip.contains { ChromiumCookieScope.matches(host: $0, key: row.cookie.key) }
         }
         guard !unsettled.isEmpty else { return false }
         let (core, id) = try await endpoint()
+        if recoveringImport {
+            // A cookie Chromium has now was set there since 0.56.0 (a sign-in
+            // made again): it stays. Only WebKit's side is noted, so the next
+            // reconcile reads Chromium's as the newer one.
+            var paths: [String: Set<String>] = [:]
+            for row in unsettled {
+                let parts = row.cookie.key.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+                guard parts.count == 3 else { continue }
+                let domain = parts[0].hasPrefix(".") ? String(parts[0].dropFirst()) : String(parts[0])
+                paths[domain, default: []].insert(String(parts[1]))
+            }
+            var present = Set<String>()
+            for (host, seen) in paths {
+                let held = try await readChromium(core, id, ChromiumCookieScope(host: host, paths: seen))
+                present.formUnion(held.keys)
+            }
+            for row in unsettled where present.contains(row.cookie.key) { book.note(row, accepted: false) }
+            unsettled.removeAll { present.contains($0.cookie.key) }
+            guard !unsettled.isEmpty else { return true }
+        }
         let answer = try await core.request("drm.cookies.setBatch", params: ["tab": .string(id), "cookies": .array(unsettled.map(\.payload))], timeout: 30)
         guard case .array(let results) = answer["results"], results.count == unsettled.count else {
             throw YabCoreError.remote("Missing cookie batch results")

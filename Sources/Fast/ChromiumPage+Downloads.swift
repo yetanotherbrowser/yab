@@ -44,6 +44,27 @@ final class ChromiumDownload: PageDownload {
         progress.kind = .file
         progress.fileOperationKind = .downloading
     }
+    // Resuming uses Chromium's original item, even after the source tab
+    // has gone. Keep its profile and provenance without retaining the page.
+    private init(resuming old: ChromiumDownload) {
+        page = old.page
+        remoteID = old.remoteID
+        tabID = old.tabID
+        originalRequest = old.originalRequest
+        isUserInitiated = old.isUserInitiated
+        isExtensionDownload = old.isExtensionDownload
+        profile = old.profile
+        nativeID = old.nativeID
+        publishesNativePath = old.publishesNativePath
+        pageURL = old.pageURL
+        pageTitle = old.pageTitle
+        progress.kind = .file
+        progress.fileOperationKind = .downloading
+        progress.totalUnitCount = old.progress.totalUnitCount
+        progress.completedUnitCount = old.progress.completedUnitCount
+        progress.fileURL = old.progress.fileURL
+    }
+
     static func byteCount(_ value: JSONValue?, unknown: Int64) -> Int64 {
         guard let number = value?.number, number.isFinite, number >= 0,
               number < Double(Int64.max) else { return unknown }
@@ -139,23 +160,26 @@ final class ChromiumDownload: PageDownload {
             done(nil)
         }
     }
+    func resumedItem(from data: Data?) -> ChromiumDownload? {
+        guard data == Self.resumeMark, resumable else { return nil }
+        resumable = false
+        return ChromiumDownload(resuming: self)
+    }
+
     func restartDownload(from resumeData: Data?, fallback: (any PageHandle)?,
                          done: @escaping @MainActor ((any PageDownload)?) -> Void) {
-        // Only Chromium's own resumable item goes on, in its partial file.
-        // Starting over would replay a request whose method/body is native.
-        guard resumeData == Self.resumeMark, resumable, let page = page as? ChromiumPage else { done(nil); return }
-        resumable = false
-        let next = ChromiumDownload(page: page, id: remoteID, tab: tabID, source: originalRequest?.url,
-                                    userInitiated: isUserInitiated, nativeID: nativeID, extensionDownload: isExtensionDownload, publishesNativePath: publishesNativePath)
-        next.progress.totalUnitCount = progress.totalUnitCount
-        next.progress.completedUnitCount = progress.completedUnitCount
-        next.progress.fileURL = progress.fileURL
+        guard let next = resumedItem(from: resumeData) else { done(nil); return }
+        ChromiumProcess.shared.keepDownload(next)
+        // Install the row's listener before the helper can report completion.
+        done(next)
         Task { @MainActor in
-            do {
-                ChromiumProcess.shared.keepDownload(next)
-                try await send("download.resume")
-                done(next)
-            } catch { done(nil) }
+            do { try await next.send("download.resume") }
+            catch {
+                ChromiumProcess.shared.forgetDownload(next)
+                guard !next.ended else { return }
+                next.resumable = true
+                next.fail(error)
+            }
         }
     }
 }
@@ -193,5 +217,35 @@ extension ChromiumPage {
         listener.download(download, decideDestinationUsing: response, suggestedFilename: p["name"]?.string ?? "download") {
             download.destination($0)
         }
+    }
+}
+
+/// Tabs closed while a file they started was still theirs to report. CEF
+/// tells a download's progress only to the browser that started it: its
+/// delegate's OnBrowserDestroyed stops the updates and lets the transfer
+/// run on unseen, so a closed source left the row in progress forever and
+/// the file in DownloadParts (row 3330, row 2977). Its native browser
+/// stays, blank, until its files end for good. An interrupted one Try
+/// Again can resume keeps it until the row is tried again or let go.
+struct DownloadSources {
+    var held: Set<String> = []
+    /// Interrupted, resumable downloads by id, with their tab.
+    private(set) var resting: [String: String] = [:]
+
+    /// The tab is closing; true when its native browser must stay.
+    mutating func closing(_ tab: String, live: [String]) -> Bool {
+        guard live.contains(tab) || resting.values.contains(tab) else { return false }
+        held.insert(tab)
+        return true
+    }
+    mutating func rest(_ download: String, tab: String) { resting[download] = tab }
+    mutating func resumed(_ download: String) { resting[download] = nil }
+    mutating func letGo(_ download: String) { resting[download] = nil }
+
+    /// True when a held tab has nothing left and its browser goes now.
+    mutating func release(_ tab: String, live: [String]) -> Bool {
+        guard held.contains(tab), !live.contains(tab), !resting.values.contains(tab) else { return false }
+        held.remove(tab)
+        return true
     }
 }

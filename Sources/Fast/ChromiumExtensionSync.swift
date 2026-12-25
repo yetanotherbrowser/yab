@@ -275,7 +275,7 @@ extension ChromiumExtensions {
     /// folder); Chrome doesn't check a store install's files in this build
     /// (content verification is a Google Chrome build's). Off and on is no
     /// install: Chrome tells it nothing (no runtime.onInstalled), and the
-    /// tabs it opens after are its own, as in Chromium.
+    /// tabs it opens after are its own, as in a Chromium browser.
     ///
     /// Never under a page of its own. Chrome doesn't reload an extension it
     /// has just installed, and closes the tabs of one it unloads; this reload
@@ -285,8 +285,10 @@ extension ChromiumExtensions {
     /// register 2358). While Chrome lists a page of it, the hook waits for a
     /// later pass, at the latest the next launch; set icons it misses until
     /// then still arrive from the hook put in over CDP when Yab reads it.
+    /// Nor under its popup: opened right after an install, Twos' went blank
+    /// as this reload took its page away.
     private func arm(_ row: Item) async {
-        guard let path = row.path, !row.hasOpenPages else { return }
+        guard let path = row.path, row.hookMayReload(popupUp: ChromiumPopupHost.shared.holdsPopup(of: row.id)) else { return }
         let roots = [Store.file("ChromiumPackages").path,
                      Store.file("Chromium").appendingPathComponent("space-" + profile).appendingPathComponent("Extensions").path]
         guard ChromiumStoreInstalls.armable(path, roots: roots),
@@ -333,7 +335,7 @@ extension ChromiumExtensions {
                         NSLog("Chromium extensions: %@ stays unpacked: the store has %@, Chrome %@", id, version, row.version)
                         continue
                     }
-                    // As Chromium judges an update: against what the copy it runs
+                    // As a Chromium browser judges an update: against what the copy it runs
                     // has (approved when it came), and what the list approved.
                     let running = row.path.flatMap { try? ChromiumExtensionPackages.manifest(in: URL(fileURLWithPath: $0)) }
                         .map(ChromiumExtensionGrants.required(in:)) ?? []
@@ -391,7 +393,7 @@ extension ChromiumExtensions {
     }
 
     /// Chrome's updater put in a version that asks for more and turned it
-    /// off until that is allowed, as Chromium does (where Chromium would show its
+    /// off until that is allowed, as a Chromium browser does (where Chrome would show its
     /// "needs new permissions" card). What the list approved already turns
     /// it on again at once, with the gesture Chrome wants and its re-enable
     /// question answered yes; anything beyond is asked about once, after the
@@ -582,7 +584,7 @@ extension ChromiumExtensions {
                     while converging { try await Task.sleep(for: .milliseconds(50)) }
                 }
                 if request["sweep"] as? Bool == true { await crossEach(request["force"] as? Bool == true ? Set(rows.map(\.id)) : nil) }
-                var out: [String: Any] = ["joined": joined != nil, "converging": converging, "rests": Extensions.restsForChromium,
+                var out: [String: Any] = ["joined": joined != nil, "converging": converging, "movingToStore": movingToStore, "rests": Extensions.restsForChromium,
                                           "pins": pinnedIDs, "unfetched": unfetched.sorted(), "asking": asking.sorted(),
                                           "items": items.map { ["id": $0.id, "name": $0.name, "state": $0.state, "version": $0.version] },
                                           "rows": rows.map { row -> [String: Any] in

@@ -42,6 +42,12 @@ extension PageSave {
         next(0)
     }
 
+    /// Whether `count` tabs saved as `format` are joined into one file:
+    /// Markdown or text, and more than one tab. One tab is saved as itself.
+    nonisolated static func joinsTabs(format: String, count: Int) -> Bool {
+        (format == "md" || format == "txt") && count > 1
+    }
+
     /// Tabs' Markdown or text one after another in one file, a rule between.
     static func joined(_ tabs: [Tab], as format: String, title: String?, in folder: URL,
                        done: @escaping @MainActor (Result<URL, Error>) -> Void) {
@@ -107,10 +113,20 @@ extension PageSave {
 
     /// PDFs one after another, an outline entry at each one's first page.
     nonisolated static func join(_ parts: [(title: String, file: URL)], into file: URL) throws {
-        let book = PDFDocument()
-        let outline = PDFOutline()
+        var documents: [(title: String, document: PDFDocument)] = []
         for part in parts {
             guard let document = PDFDocument(url: part.file), document.pageCount > 0 else { throw Failure("A page came out empty") }
+            documents.append((part.title, document))
+        }
+        // Copied, not drawn again: PDFKit's own joining turns a Chromium
+        // page's text into outlines (PDFJoin). It is left for a part the
+        // copying can't read, or a file that doesn't open with every page.
+        let count = documents.reduce(0) { $0 + $1.document.pageCount }
+        if (try? PDFJoin.write(parts, to: file)) != nil, PDFDocument(url: file)?.pageCount == count { return }
+        let book = PDFDocument()
+        let outline = PDFOutline()
+        for part in documents {
+            let document = part.document
             let start = book.pageCount
             for index in 0..<document.pageCount {
                 if let page = document.page(at: index) { book.insert(page, at: book.pageCount) }

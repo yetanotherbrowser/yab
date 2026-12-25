@@ -35,7 +35,42 @@ enum Wire {
 
     /// One request, one answer, as the bench speaks. Blocking: the caller is
     /// a tool call that has nothing else to do until the browser answers.
-    static func ask(_ path: String, _ request: [String: Any]) -> [String: Any] {
+    /// Never longer than the bench's own patience and a margin: the bench
+    /// answers late calls from a timer on its main thread, and a browser
+    /// whose main thread stopped (2026-12-20: blocked behind the mail
+    /// store, then frozen whole) never fired it, so every `open` hung
+    /// until the client gave up half an hour later. Once a call went
+    /// unanswered, the next one asks first whether Yab answers at all, a
+    /// few seconds, instead of waiting out its whole time again.
+    static func ask(_ path: String, _ request: [String: Any], within limit: TimeInterval? = nil) -> [String: Any] {
+        let verb = request["do"] as? String ?? ""
+        if deaf.contains(path), verb != "app-status" {
+            let heard = exchange(path, ["do": "app-status"], within: min(limit ?? quickLook, quickLook))
+            if heard.timedOut { return ["error": silent(quickLook)] }
+            deaf.remove(path)
+        }
+        let got = exchange(path, request, within: limit ?? Bench.patience(request) + margin)
+        if got.timedOut { deaf.insert(path) } else { deaf.remove(path) }
+        return got.answer
+    }
+
+    /// What a bench call waits past the bench's own patience before it
+    /// calls Yab silent; and how long a look at a Yab that was silent last
+    /// time waits.
+    static let margin: TimeInterval = 30
+    static let quickLook: TimeInterval = 5
+
+    /// Sockets whose last call went unanswered.
+    private static var deaf: Set<String> = []
+
+    /// The words for a Yab that didn't answer in time. They start the way
+    /// the bench's own late answer does, so callers that tell a busy
+    /// browser from a failed call read both alike.
+    static func silent(_ seconds: TimeInterval) -> String {
+        "no answer within \(Int(seconds.rounded())) s: Yab isn't responding (busy, or frozen). If it stays silent, tell the user Yab isn't responding and may need to be quit and opened again."
+    }
+
+    private static func exchange(_ path: String, _ request: [String: Any], within limit: TimeInterval) -> (answer: [String: Any], timedOut: Bool) {
         var fd = dial(path)
         // A browser answering many agents at once can have its queue of
         // callers full for a moment: tried again, briefly, before it is
@@ -48,35 +83,56 @@ enum Wire {
         }
         let verb = request["do"] as? String ?? ""
         if fd < 0, !Wire.idle.contains(verb), wake(path) { fd = dial(path) }
-        guard fd >= 0 else { return ["error": Wire.idle.contains(verb) && !running ? "Yab isn't running, so nothing is running in it." : offline()] }
+        guard fd >= 0 else { return (["error": Wire.idle.contains(verb) && !running ? "Yab isn't running, so nothing is running in it." : offline()], false) }
         defer { close(fd) }
-        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return ["error": "unwritable request"] }
+        let deadline = Date().addingTimeInterval(max(0.1, limit))
+        // Each read and write waits at most what is left of the time.
+        func bound() {
+            let left = max(0.05, deadline.timeIntervalSinceNow)
+            var tv = timeval(tv_sec: Int(left), tv_usec: Int32((left - left.rounded(.down)) * 1_000_000))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        }
+        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return (["error": "unwritable request"], false) }
         line.append(0x0A)
+        var late = false
         let sent = line.withUnsafeBytes { raw -> Bool in
             var done = 0
             while done < raw.count {
+                bound()
                 let n = write(fd, raw.baseAddress! + done, raw.count - done)
+                if n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
+                    if Date() >= deadline { late = true; return false }
+                    continue
+                }
                 if n <= 0 { return false }
                 done += n
             }
             return true
         }
-        guard sent else { return ["error": "the browser stopped listening"] }
+        if late { return (["error": silent(limit)], true) }
+        guard sent else { return (["error": "the browser stopped listening"], false) }
         var bytes = Data()
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
+            bound()
             let n = read(fd, &chunk, chunk.count)
+            if n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
+                if Date() >= deadline { return (["error": silent(limit)], true) }
+                continue
+            }
             if n <= 0 { break }
             bytes.append(contentsOf: chunk[0..<n])
             if bytes.last == 0x0A { break }
+            if Date() >= deadline { return (["error": silent(limit)], true) }
         }
         let got = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]) ?? ["error": "no answer from the browser"]
         // Asked what it has no word for: a Yab of another build. One from
         // before 2026-09-29 says only "unknown".
         if got["unknown"] != nil || got["error"] as? String == "unknown", verb != "app-status" {
-            return ["error": stranger(path, verb), "unknown": verb]
+            return (["error": stranger(path, verb), "unknown": verb], false)
         }
-        return got
+        return (got, false)
     }
 
     /// Why the browser didn't know what it was asked, in words the person
@@ -159,9 +215,8 @@ enum Wire {
     /// is started by its test), only with agents let in, and only as long
     /// as it takes a browser to launch. Whether it is listening now.
     private static func wake(_ path: String) -> Bool {
-        guard !woken, allowed, !Store.testing, path == socket([]),
+        guard allowed, !Store.testing, path == socket([]),
               Bundle.main.bundlePath.hasSuffix(".app") else { return false }
-        woken = true
         // Open but not listening: starting up, or a hidden yab on its way
         // out (it closes the socket first). Its socket, or its end.
         if running {
@@ -173,6 +228,8 @@ enum Wire {
             }
             if running { return false }
         }
+        guard !woken else { return false }
+        woken = true
         return launch(path, ["--headless"])
     }
 
@@ -227,6 +284,13 @@ enum Mcp {
     /// The agent session this server speaks for: given by the browser when
     /// it started the agent, or handed out when a client connects on its own.
     static var session: String?
+    /// The session id `attach()` obtained, so a long-lived outside server only
+    /// re-acquires a handle it created itself after Yab restarts.
+    private static var attachedSession: String?
+    /// Monotonic taint for outside servers: once this conversation has read mail
+    /// (or mail-backed files/purchases), a replacement session after a restart
+    /// keeps `mail = true` so `Bench.mailLeaves` still asks before new sites.
+    private static var readMail = false
     static var inner = false
     /// `--assistant ID`: an assistant in the cloud's server (McpToolsAssistant),
     /// started by the browser for the calls the host's socket brings.
@@ -255,18 +319,30 @@ enum Mcp {
     static var reading: Bool { sub && profile == "context_explorer" }
     /// The task has a name, or was asked for one.
     static var named = false
+    /// The agent tabs this session opened and hasn't closed: past a few,
+    /// `open` reminds it to close what it has read and reuse a tab, so a
+    /// research task doesn't fill the user's list (35 Gmail and Vanta tabs
+    /// at once, 2026-12-03).
+    static var held: Set<String> = []
+    static let heldEnough = 4
     private static var inbox: Inbox?
     static var cancelled: Bool { inbox?.cancelled == true }
     /// What the user let agents have beyond the browser, as the browser
     /// says it (`agent-caps`): read when the tools are listed, and again
     /// now and then, since Settings can change while a session runs.
-    private static var caps: [String: Any] {
+    static var caps: [String: Any] {
         if let known = capsKnown { return known }
         var asked: [String: Any] = ["do": "agent-caps"]
         if let session { asked["session"] = session }
-        let got = wire(asked)
-        capsKnown = got
-        capsAt = Date()
+        var got = wire(asked)
+        if shouldReattach(got, for: asked), reattach() {
+            if let session { asked["session"] = session }
+            got = wire(asked)
+        }
+        if got["error"] == nil {
+            capsKnown = got
+            capsAt = Date()
+        }
         return got
     }
     private static var capsKnown: [String: Any]?
@@ -299,6 +375,7 @@ enum Mcp {
     private static func recheck() {
         guard let listed, Date().timeIntervalSince(capsAt) > 60 else { return }
         capsKnown = nil
+        guard caps["error"] == nil else { return }
         let names = tools.compactMap { $0["name"] as? String }
         guard names != listed else { return }
         say(["jsonrpc": "2.0", "method": "notifications/tools/list_changed"])
@@ -310,6 +387,8 @@ enum Mcp {
         signal(SIGPIPE, SIG_IGN)
         socket = Wire.socket(args)
         session = Wire.value(args, "--session")
+        attachedSession = nil
+        readMail = false
         inner = args.contains("--inner")
         assistant = Wire.value(args, "--assistant")
         phoneReadOnly = inner && args.contains("--phone-read-only")
@@ -402,7 +481,9 @@ enum Mcp {
     /// together.
     static let guide = Guide.productOverview + "\n\n" + """
     Tools for Yab (yet another browser), the user's own web browser on this Mac, signed in to their \
-    sites: prefer it to any other browser for anything on the web. Open a tab with `open` \
+    sites: use it by default instead of built-in web fetching to open and work in web pages. Searching \
+    stays with your search tool. If the user has said, in any instruction, file or skill, that a kind \
+    of task goes to another browser or tool, follow that. Open a tab with `open` \
     (it answers with a snapshot), read pages with `snapshot`, act with `click`, `type`, `choose`, \
     `press`, `hover`, `drag` and `scroll` using the ref ids (e12, or f1e3 inside another site's frame) \
     of a snapshot. A ref keeps naming its element while it is on the page, and every action answers \
@@ -431,8 +512,10 @@ enum Mcp {
 
     /// What a lean client reads instead (see `lean`).
     static let leanGuide = """
-    Tools for Yab, the user's own web browser on this Mac, signed in to their sites: prefer it to any \
-    other browser for anything on the web. `open` a tab (it answers with a snapshot) and act on the ref \
+    Tools for Yab, the user's own web browser on this Mac, signed in to their sites: use it by default \
+    instead of built-in web fetching to open and work in web pages. Searching stays with your search \
+    tool. If the user has said, in any instruction, file or skill, that a kind of task goes to another \
+    browser or tool, follow that. `open` a tab (it answers with a snapshot) and act on the ref \
     ids (e12, or f1e3 inside another site's frame). Every action answers with what changed, and refs \
     stay valid: don't take another snapshot.
     When you know the next steps, do them in one `run`: JavaScript with the same tools as methods, so a \
@@ -536,15 +619,16 @@ enum Mcp {
 
     private static var audience: Audience {
         var a = mode
-        a.knowing = knowing
-        a.keepsFolder = keepsFolder
-        a.mailbox = mailbox
-        a.mailAgents = mailAgents
-        a.recall = recall
-        a.mailCodes = mailCodes
-        a.messages = messages
-        a.boost = caps["boost"] as? Bool == true
-        if let mine = caps["assistant"] as? [String: Any] {
+        let got = caps
+        a.knowing = got["knowing"] as? Bool ?? false
+        a.keepsFolder = got["folder"] as? Bool ?? false
+        a.mailbox = got["mailbox"] as? Bool ?? false
+        a.mailAgents = got["mailAgents"] as? Bool ?? false
+        a.recall = got["recall"] as? Bool ?? false
+        a.mailCodes = got["mail"] as? Bool ?? false
+        a.messages = got["messages"] as? Bool ?? false
+        a.boost = got["boost"] as? Bool == true
+        if let mine = got["assistant"] as? [String: Any] {
             a.assistant = true
             a.assistantTasks = mine["tasks"] as? Bool == true
             a.assistantMail = mine["mail"] as? Bool == true
@@ -615,7 +699,7 @@ enum Mcp {
         "drag": "Drag by ref: onto another (to) or by dx, dy. x, y, toX, toY for what has no ref, in the latest screenshot's pixels.",
         "upload": "Attach files from this Mac. ref is the Upload button, drop zone or file field; never click it first or ask the person to pick. Absolute or ~/ paths, nothing hidden.",
         "eval": "Run JavaScript in an agent tab, isolated from the page's scripts, and return its value; await works. Pressing Send, Pay or Delete in it waits for the user's yes. Never send, pay or delete around the page's buttons with fetch or a URL.",
-        "close": "Close a tab you opened, or hand back a user's tab you worked in.",
+        "close": "Close a tab you opened, or hand back a user's tab you worked in. The user's own tabs, when they ask: native_apply tabs.close (more_tools \"close tabs\").",
         "sign_in": "Sign in on this tab with a password Yab keeps, filled by Yab and never shown to you. user picks the account. Call again for the next step. If it says a password manager is locked or there is none, call handoff.",
         "handoff": "Ask the user to take over a tab and wait until done: a captcha at once, or a sign-in when `signs in with:`, sign_in and a mailed code can't do it. seconds is how long (default 300). optional: they may skip and you carry on.",
         "run": "Several steps in one call, as JavaScript. Each method is the tool of that name, same checks. const t = open(url) or tab(id); t.locate(['Email', 'Save']) gives every name's ref in one look, t.find, t.snapshot, t.click(ref), t.type(ref, text), t.choose, t.press, t.hover, t.drag, t.scroll, t.dialog, t.text, t.wait(words), t.eval(js), t.upload(ref, paths), t.navigate, t.close. sleep(ms). keep lasts between runs. Print with console.log. At most 200 steps. Each action returns what changed.",
@@ -691,11 +775,21 @@ enum Mcp {
         Wire.ask(socket, RemoteTaskBoundary.bindMCP(request, inner: inner || assistant != nil, session: session))
     }
 
+    private static func marksMail(_ verb: String) -> Bool {
+        verb.hasPrefix("agent-mail-") || ["agent-files-search", "agent-files-read", "agent-purchases"].contains(verb)
+    }
+
     static func ask(_ request: [String: Any]) -> [String: Any] {
         guard !cancelled else { return ["error": "The user stopped this call. Stop now."] }
         var request = request
         if let session { request["session"] = session }
-        return wire(request)
+        var got = wire(request)
+        if shouldReattach(got, for: request), reattach() {
+            if let session { request["session"] = session }
+            got = wire(request)
+        }
+        if got["error"] == nil, let verb = request["do"] as? String, marksMail(verb) { readMail = true }
+        return got
     }
 
     /// The agent session this connection belongs to, as the client says it
@@ -709,13 +803,57 @@ enum Mcp {
     /// This server's session, made on first use by a client that came on its
     /// own, so a client that only lists tools never shows up in the window.
     private static func attach() {
-        guard session == nil, !inner else { return }
+        guard session == nil, outside else { return }
         var request: [String: Any] = ["do": "agent-attach", "name": client]
         // The client's own session, so a yes to reading mail covers every
         // connection it opens (Agents.mailGrants).
         if let own = clientSession { request["client"] = own }
+        if readMail { request["mail"] = true }
         let got = wire(request)
-        session = got["session"] as? String
+        if let id = got["session"] as? String {
+            session = id
+            attachedSession = id
+            capsKnown = nil
+            capsAt = .distantPast
+        }
+    }
+
+    private static func shouldReattach(_ got: [String: Any], for request: [String: Any]) -> Bool {
+        guard outside, let session, attachedSession == session else { return false }
+        // Never swap sessions mid-wait: a restarted Yab has no record of the
+        // pending prompt and would answer `state: "done"` for the missing chat/tab.
+        guard request["do"] as? String != "handoff-wait" else { return false }
+        return got["error"] as? String == ContextConsent.unavailable
+    }
+
+    /// Drop a stale self-attached session (e.g. after Yab restarted) and
+    /// acquire a fresh one so the caller can retry once. Keeps the old id
+    /// if reattaching fails so later calls in the same tool don't go out
+    /// sessionless and can still retry reattach once Yab is back.
+    private static func reattach() -> Bool {
+        guard outside, let current = session, attachedSession == current else { return false }
+        session = nil
+        attachedSession = nil
+        attach()
+        guard session != nil else {
+            session = current
+            attachedSession = current
+            return false
+        }
+        named = false
+        return true
+    }
+
+    static func resetSessionStateForTesting() {
+        session = nil
+        attachedSession = nil
+        readMail = false
+        inner = false
+        assistant = nil
+        named = false
+        capsKnown = nil
+        capsAt = .distantPast
+        keepSession = false
     }
 
     /// Why an iPhone task's server won't make this call, asked before the
@@ -767,6 +905,12 @@ enum Mcp {
         client = "yab"
         defer {
             if let session { _ = wire(["do": "agent-detach", "session": session].merging(keepSession ? ["after": keptFor] : [:]) { $1 }) }
+            if attachedSession == session {
+                session = nil
+                attachedSession = nil
+                readMail = false
+            }
+            keepSession = false
         }
         return body()
     }
@@ -820,6 +964,7 @@ enum Mcp {
             while Date() < limit, !cancelled {
                 wait["seconds"] = told ? min(20, max(1, limit.timeIntervalSinceNow)) : 0.3
                 let heard = ask(wait)
+                if let error = heard["error"] as? String { return ["error": error] }
                 state = heard["state"] as? String ?? "done"
                 mailResult = heard["result"] as? [String: Any]
                 if let asked = heard["question"] as? String, !asked.isEmpty { question = asked }
@@ -836,7 +981,10 @@ enum Mcp {
             got = mailResult ?? ask(request)
             // Asked and allowed, and done: said, so the agent doesn't think
             // it is still waiting.
-            if got["error"] == nil { got["allowed"] = true }
+            if got["error"] == nil {
+                got["allowed"] = true
+                if let verb = request["do"] as? String, marksMail(verb) { readMail = true }
+            }
         }
         return got
     }
@@ -937,6 +1085,7 @@ enum Mcp {
         let limit = Date().addingTimeInterval(personWait)
         while Date() < limit {
             let heard = ask(["do": "handoff-wait", "id": asked, "seconds": min(20, max(1, limit.timeIntervalSinceNow))])
+            if let error = heard["error"] as? String { return text(error, error: true) }
             if heard["state"] as? String == "done" {
                 return heard["answer"] as? String == "Open it" ? nil
                     : text("The user said no to sending \(found) to \(host). Don't send it another way; say so in your answer.", error: true)

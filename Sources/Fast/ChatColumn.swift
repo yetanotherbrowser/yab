@@ -865,8 +865,8 @@ struct ChatColumn: View {
         removal: .opacity.animation(Motion.leave)
     )
 
-    /// The chats kept and a chat's turns trading places, as screens
-    /// should: what goes is washed out in a strong blur within a few frames, so
+    /// The chats kept and a chat's turns trading places, as a wallet app's screens
+    /// do: what goes is washed out in a strong blur within a few frames, so
     /// only what comes reads sharp. The chats sit behind (they go back a
     /// little as they go), the chat in front (it comes from a little nearer).
     /// What the browser says about the sheet and the open project, both at
@@ -1308,7 +1308,7 @@ struct ChatHead: View {
         // column's glass by its own mask (ChatTranscript, ChatHistory).
     }
 
-    /// The scrolling words disappear softly
+    /// Like the earlier app's profile: the scrolling words disappear softly
     /// beneath the floating controls, without a hard edge. Under the field
     /// from the foot.
     static func veil(from start: UnitPoint, to end: UnitPoint) -> some View {
@@ -2180,6 +2180,9 @@ struct ChatModelLine: View {
     let browser: Browser
     let chat: Chat?
     @ObservedObject private var defaults = ModelDefaults.shared
+    @ObservedObject private var gemini = GeminiAccount.shared
+    @ObservedObject private var setup = AgentSetupModel.shared
+    @ObservedObject private var accounts = PlanAccounts.shared
 
     private var cli: String { chat?.cli ?? browser.chatAgent }
     private var model: String? { chat.map { Agents.shared.session($0.id)?.model ?? $0.model } ?? browser.chatChoice.model }
@@ -2914,8 +2917,10 @@ extension Agents {
     /// (the last of `saying` are the queue's, in order).
     func unqueue(_ id: String, at index: Int) {
         guard let session = session(id), session.queue.indices.contains(index) else { return }
-        let words = session.saying.count - session.queue.count + index
-        if session.saying.indices.contains(words) { session.saying.remove(at: words) }
+        let offset = session.queue.count - index
+        if session.saying.count >= offset { session.saying.remove(at: session.saying.count - offset) }
+        if session.carrying.count >= offset { session.carrying.remove(at: session.carrying.count - offset) }
+        if session.attaching.count >= offset { session.attaching.remove(at: session.attaching.count - offset) }
         session.queue.remove(at: index)
         objectWillChange.send()
     }
@@ -2951,9 +2956,8 @@ extension Agents {
             session(root(of: id))?.nativeOriginTab = first.id
         }
         if let session = session(id), session.state.live {
-            session.saying.append(words)
-            session.carrying.append(carried)
-            session.attaching.append(sent)
+            // Cursor queues a steer too, after the rest.
+            session.stageFollowUp(words, labels: carried, attachments: sent, queued: later || session.cursor != nil)
             if later { queue(id, message) } else { _ = steer(id, message) }
             return
         }
@@ -2961,16 +2965,10 @@ extension Agents {
         guard let session else { return }
         if session.task {
             // Your words alone in the quote; what went with them, after it.
-            refine(session, words.isEmpty ? ChatAttachment.noWords : words, given: given, about: tabs)
-            // Its chat shows your words, not the tab said around them.
-            if !session.saying.isEmpty { session.saying[session.saying.count - 1] = words }
-            session.carrying.append(carried)
-            session.attaching.append(sent)
+            refine(session, words, given: given, about: tabs, labels: carried, attachments: sent)
             return
         }
-        session.saying.append(words)
-        session.carrying.append(carried)
-        session.attaching.append(sent)
+        session.stageFollowUp(words, labels: carried, attachments: sent)
         _ = run(prompt: message, cli: session.cli, model: session.model, effort: session.effort,
                 access: session.textOnly ? "text" : session.full ? "full" : "browser",
                 quiet: session.quiet, name: session.quiet ? session.name : nil, resume: session.id)

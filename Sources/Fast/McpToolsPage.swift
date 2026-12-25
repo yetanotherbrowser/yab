@@ -26,17 +26,17 @@ extension Mcp {
                 ["tab": tab],
                 required: ["tab"], call: devtoolsCall),
         McpTool("native_context", .read("Read Yab's Settings"),
-                "Read Yab's own current settings, spaces, tabs, folders, live folders, mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
+                "Read Yab's own current settings, spaces, tabs, folders, live folders, routines (scheduled tasks), mail accounts, permissions and this task's native operations. These are native controls, separate from website snapshots. Query narrows settings; tabs are paginated. Private tabs and credentials are excluded. Read this before changing Yab; use native_actions for supported operations.",
                 ["query": ["type": "string"], "section": ["type": "string", "enum": ["summary", "settings", "catalog"]],
-                  "includeCatalog": ["type": "boolean"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "tab", "space", "folder", "liveFolder", "mailAccount"]], "id": ["type": "string"]], "required": ["kind", "id"]],
+                  "includeCatalog": ["type": "boolean"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "tab", "space", "folder", "liveFolder", "mailAccount", "routine"]], "id": ["type": "string"]], "required": ["kind", "id"]],
                   "action": ["type": "string", "description": "Read-only action preview; give its target and arguments to get the exact resourceVersion. Required for aggregate actions such as pin, move, group, reorder, site zoom and space deletion"], "arguments": ["type": "object"],
                   "offset": ["type": "integer", "minimum": 0], "limit": ["type": "integer", "minimum": 1, "maximum": 50]], call: nativeCall),
         McpTool("native_actions", .read("List Yab's Actions"),
                 "List native Yab actions with their strict argument schemas, targetKind, undo support and permission requirements. Query matches the id or title. Only listed actions can be performed; settings marked user_only cannot be changed by an agent.",
                 ["query": ["type": "string"]], call: nativeCall),
         McpTool("native_apply", .risky("Change Yab", outside: false),
-                "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs and their folders, live folders, page fonts, a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
-                ["action": ["type": "string"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "space", "tab", "folder", "liveFolder", "mailAccount"]], "id": ["type": "string"]], "required": ["kind", "id"], "additionalProperties": false],
+                "Perform a native Yab action explicitly requested by the user: settings (mail's and sync's too), which space a site's links open in, spaces, tabs (closing the user's too) and their folders, live folders, routines (pause, resume, reschedule, rewrite, delete), page fonts, a mail account's notifications and read statuses, or connecting Gmail. Read native_context and native_actions first. Give the exact target id/kind and schema arguments, expectedVersion from context where available, and a unique requestId for this effect. Reuse the same requestId on retries, never for another payload. needs_user means a confirmation in Yab; running means OAuth is still pending. Follow native_operation until verified; never claim completion beforehand. This does not grant Mac access or permission to change the agent's own rules.",
+                ["action": ["type": "string"], "target": ["type": "object", "properties": ["kind": ["type": "string", "enum": ["application", "space", "tab", "folder", "liveFolder", "mailAccount", "routine"]], "id": ["type": "string"]], "required": ["kind", "id"], "additionalProperties": false],
                   "arguments": ["type": "object"], "expectedVersion": ["type": "string"], "requestId": ["type": "string", "maxLength": 128]],
                 required: ["action", "target", "arguments", "requestId"],
                 acts: true, subs: false,
@@ -67,7 +67,7 @@ extension Mcp {
             return done(got) { text(lines.isEmpty ? "No tabs." : lines.joined(separator: "\n")) }
         },
         McpTool("open", .change("Open Page", outside: true),
-                "Open a web page (URL) in an agent tab in Yab, signed in to the user's sites. Never reuses a user tab, even when its URL or domain matches. A disposable tab left by a finished agent may be reused. Never in front of the user: show puts it there when they asked to see it. To work in a user tab they explicitly named, use that tab's id instead. Waits for it to load and returns its id and an interactive snapshot. With urls, opens them all at once and returns each tab's id and title. With space, the tab is signed in where that space of the user's is (see spaces); without, where the user is signed in to the site, the space on screen first.",
+                "Open a web page (URL) in an agent tab in Yab, signed in to the user's sites. Never reuses a user tab, even when its URL or domain matches. A disposable tab left by a finished agent may be reused. Never in front of the user: show puts it there when they asked to see it. To work in a user tab they explicitly named, use that tab's id instead. Waits for it to load and returns its id and an interactive snapshot. With urls, opens them all at once and returns each tab's id and title: open only as many as you will read next, and close each once read. With space, the tab is signed in where that space of the user's is (see spaces); without, where the user is signed in to the site, the space on screen first.",
                 ["url": ["type": "string"], "urls": ["type": "array", "items": ["type": "string"]],
                   "space": ["type": "string", "description": "A space's name, as `spaces` lists it"]],
                 phone: true) { name, input, id in
@@ -96,8 +96,12 @@ extension Mcp {
                     // A browser too busy to answer in time is still opening
                     // the first: asked again it opened a second, and a busy
                     // browser with three agents doubled its tabs.
+                    // A Yab that doesn't answer at all (Wire.silent) says
+                    // so too, so the agent tells its user instead of
+                    // waiting on it again and again.
                     if error.hasPrefix("no answer within") {
-                        return text("Yab is busy and didn't open \(url) in time; wait a moment, then call tabs to see whether it opened before trying again.", error: true)
+                        let frozen = error.contains("isn't responding") ? " If tabs doesn't answer either, Yab isn't responding: tell the user it may need to be quit and opened again." : ""
+                        return text("Yab is busy and didn't open \(url) in time; wait a moment, then call tabs to see whether it opened before trying again.\(frozen)", error: true)
                     }
                     // Retry a failed open without reusing an agent leftover;
                     // one Yab refused or never heard would only be refused again.
@@ -107,6 +111,7 @@ extension Mcp {
                     }
                 }
                 if let tab = got["id"] as? String {
+                    held.insert(tab)
                     if let note = got["space_note"] as? String { notes[tab] = note }
                     if ask(["do": "agent-file", "id": tab])["unnamed"] as? Bool == true { unnamed = true }
                     opened.append((url, tab))
@@ -120,11 +125,12 @@ extension Mcp {
                 ? "\n\nThis task's tabs now sit in a folder in the user's tab list: call `name` once with two to four words for what the task is (e.g. Flights to Lisbon)."
                 : ""
             if !naming.isEmpty { named = true }
+            let tidy = Self.heldWords(held.count)
             if urls.count == 1 {
                 guard let tab = opened.first?.1 else { return text(Self.notOpened(urls[0], said: said[urls[0]]), error: true) }
                 if cancelled { return text("Stopped. Opened 1 tab: \(tab) · \(urls[0]). Read tabs before retrying.", error: true) }
                 _ = ask(["do": "wait", "id": tab, "seconds": 20])
-                return adding(naming, to: notes[tab].map { prefixing($0, to: snap(tab)) } ?? snap(tab))
+                return adding(naming + tidy, to: notes[tab].map { prefixing($0, to: snap(tab)) } ?? snap(tab))
             }
             // One wait for them all, not twenty seconds each: a batch of
             // twenty outlasted the client, which gave up and asked again
@@ -139,7 +145,7 @@ extension Mcp {
             let left = urls.count - opened.count
             let stopped = cancelled
             let rest = left > 0 ? "\nNot opened\(stopped ? " after cancellation" : ", past the first 20"), \(left): \(urls.suffix(left).joined(separator: " "))" : ""
-            return text("\(stopped ? "Stopped. " : "")Opened \(opened.filter { $0.1 != nil }.count) tabs; read each with snapshot or text.\n" + lines.joined(separator: "\n") + rest + naming, error: stopped)
+            return text("\(stopped ? "Stopped. " : "")Opened \(opened.filter { $0.1 != nil }.count) tabs; read each with snapshot or text.\n" + lines.joined(separator: "\n") + rest + naming + tidy, error: stopped)
         },
         McpTool("spaces", .read("List Spaces"),
                 "List the user's spaces: sets of tabs, some signed in as someone else, with cookies of their own. With site, says for each whether the user is signed in to that site there: ask it before ever telling the user they are signed out of a site. `open` and `fetch` without space already go where the site is signed in.",
@@ -303,7 +309,7 @@ extension Mcp {
             }
             return done(got) {
                 let value = got["value"] ?? NSNull()
-                let data = (try? JSONSerialization.data(withJSONObject: ["v": value], options: [.fragmentsAllowed]))
+                let data = (try? JSONSerialization.data(withJSONObject: ["v": value], options: [.fragmentsAllowed, .withoutEscapingSlashes]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "\(value)"
                 let said = String(data.dropFirst(5).dropLast())
                 let pressed = (got["pressed"] as? String).map { "\n(“\($0)” was pressed after the script.)" } ?? ""
@@ -316,6 +322,7 @@ extension Mcp {
                 required: ["tab"],
                 phone: true) { name, input, id in
             let got = ask(["do": "close", "id": id ?? ""])
+            if got["error"] == nil, let id { held.remove(id) }
             if got["handedBack"] as? Bool == true { return text("Done with the user's tab: handed back to them, still open, as it is.") }
             return done(got) { text("Closed.") }
         },
@@ -329,6 +336,13 @@ extension Mcp {
             return done(got) { text("In front of the user now, as their tab: \(got["title"] ?? "") · \(got["url"] ?? "")") }
         },
     ]
+
+    /// Said after `open` once the session holds more than a few tabs.
+    static func heldWords(_ count: Int) -> String {
+        count > heldEnough
+            ? "\n\nYou hold \(count) open tabs in the user's list. Close each one with close as soon as you have what you need from it, and send a tab you are done with to the next page with navigate instead of opening another."
+            : ""
+    }
 
     static func devtoolsCall(_ name: String, _ input: [String: Any], _ id: String?) -> [String: Any] {
         let got = ask(["do": "agent-devtools", "id": id ?? "", "kind": name, "limit": min(200, max(1, input["limit"] as? Int ?? 100))])
@@ -482,7 +496,8 @@ extension Mcp {
     /// Errors that are about reaching Yab, not about the page: the same
     /// call again gets the same answer.
     static func unreached(_ error: String) -> Bool {
-        error == BenchCaller.refusal || error == "This task's permission expired."
+        error == BenchCaller.refusal || error == ContextConsent.unavailable
+            || error.hasPrefix("This task's permission expired.")
             || ["Yab isn't running", "Yab is open, but agents are off", "Agents are off in Yab"].contains { error.hasPrefix($0) }
     }
 

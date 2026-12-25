@@ -298,6 +298,18 @@ enum ExtensionNative {
         Live.unwatchIfEmpty()
     }
 
+    /// Yab is quitting: every host it started ends with it, as Chrome ends
+    /// the hosts it started on its way out (NativeMessageProcessHost's
+    /// EnsureProcessTerminated). Their pipes closing is not enough: a host
+    /// that doesn't exit when its stdin ends (1Password-BrowserSupport,
+    /// waiting on its app) was left running under launchd at every quit,
+    /// a woken Yab's quit after half an hour alone too (feedback #3201).
+    @MainActor
+    static func endAll() {
+        for entry in Live.requests.values { entry.pipe.end() }
+        for entry in Live.pipes.values { entry.pipe.end() }
+    }
+
     /// Hosts that are connected, held until they end.
     @MainActor private enum Live {
         static var pipes: [ObjectIdentifier: (pipe: HostPipe, port: WKWebExtension.MessagePort, owner: ObjectIdentifier?)] = [:]
@@ -459,9 +471,21 @@ final class HostPipe: @unchecked Sendable {
     /// Yab asked it to stop, rather than it ending on its own.
     var stoppedByUs: Bool { lock.withLock { stoppedByYab } }
 
-    func stop() {
+    /// Ended now, Yab on its way out: no grace, nothing after this runs.
+    func end() {
         lock.withLock { stoppedByYab = true }
         finish()
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+
+    func stop() {
+        lock.withLock { stoppedByYab = true }
+        if finish() { reapAfterEOF() }
+    }
+
+    // A host may close stdout before exiting. The port's disconnect handler
+    // is already gone by then, so both EOF and explicit stop own cleanup.
+    private func reapAfterEOF() {
         // EOF is the native messaging host's normal way out. Foundation
         // reaps the child; a host that ignores EOF gets a bounded grace.
         let process = self.process
@@ -551,7 +575,7 @@ final class HostPipe: @unchecked Sendable {
             }
         }
         outputLock.unlock()
-        if ended { finish() }
+        if ended, finish(), process.isRunning { reapAfterEOF() }
     }
 
     private func take(_ chunk: Data) {
@@ -587,9 +611,9 @@ final class HostPipe: @unchecked Sendable {
     }
 
     /// Comes twice, once from each end, often at the same moment.
-    func finish() {
+    @discardableResult func finish() -> Bool {
         lock.lock()
-        guard !finished else { lock.unlock(); return }
+        guard !finished else { lock.unlock(); return false }
         finished = true
         let pending = waiters
         waiters = []
@@ -607,6 +631,7 @@ final class HostPipe: @unchecked Sendable {
         outputLock.unlock()
         pending.forEach { $0.reader.resume(throwing: ExtensionNative.Refused(why: "Native host has exited.")) }
         exit?()
+        return true
     }
 }
 

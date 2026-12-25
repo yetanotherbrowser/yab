@@ -62,8 +62,8 @@ final class HeadPeek: ObservableObject {
 /// inner corners squaring against the page, the shadow going
 /// while the page makes room in the same beat; putting the column away
 /// takes the same path back, into the card and then out past the edge. The
-/// way a tray grows into the full screen and back: one surface at two
-/// sizes.
+/// way a wallet app grows a tray into the full screen and back: one
+/// surface at two sizes.
 ///
 /// Coming in from the edge it arrives whole and already composed, and does
 /// nothing on the way but travel. Put away, it leaves as it was, flush,
@@ -502,7 +502,7 @@ final class ColumnView: NSView {
         // own layers hidden, a layer holding both kinds kept what it drew
         // itself: with glass or a see-through window (a shadow somewhere in
         // the head) the space's name, its pins or rows stood still over the
-        // row as it slid, the next space's drawn through them (a tester,
+        // row as it slid, the next space's drawn through them (Ganidhu,
         // 2026-10-10: "the tabs sort of overlap").
         var beside: CGImage?
         if !parts.casting.isEmpty {
@@ -630,6 +630,12 @@ final class ColumnView: NSView {
     var frostCount: Int { host.layer.map { Self.frosts(in: $0).count } ?? 0 }
     func groundCount(_ card: CGRect) -> Int { host.layer.map { Self.grounds(in: $0, card: card).count } ?? 0 }
 
+    /// Whether `layer` is the one a PagerStage draws into: a layer-backed
+    /// view is its layer's delegate, so the stage is found through that.
+    static func isPagerLayer(_ layer: CALayer) -> Bool {
+        (layer.delegate as AnyObject?) is PagerStage
+    }
+
     /// What of the window draws in `band` while the column's own drawing of
     /// it is masked, and is neither the pages over it nor under the mask:
     /// what would show through the row of spaces sliding. For the bench.
@@ -638,7 +644,7 @@ final class ColumnView: NSView {
         var found: [[String: Any]] = []
         func walk(_ layer: CALayer, masked: Bool) {
             if layer.isHidden || layer.opacity < 0.01 || found.count > 40 { return }
-            if layer.delegate is PagerStage { return }
+            if Self.isPagerLayer(layer) { return }
             let masked = masked || (layer === mine && layer.mask != nil)
             let frame = layer.convert(layer.bounds, to: mine)
             let draws = layer.contents != nil || (layer.backgroundColor.map { $0.alpha > 0.01 } ?? false) || layer is CATextLayer

@@ -418,7 +418,7 @@ enum MailAgent {
     }
 
     /// Whom a draft goes to and what it carries, in words: "to Anna, Cc
-    /// Lee, files: deck.pdf".
+    /// Morgan, files: deck.pdf".
     static func said(_ draft: MailDraft) -> String {
         var parts = ["to " + draft.to.map(\.said).joined(separator: ", ")]
         if !draft.cc.isEmpty { parts.append("Cc " + draft.cc.map(\.said).joined(separator: ", ")) }
@@ -563,7 +563,7 @@ enum MailAgent {
         /// Accept keeps one (MailRSVP), so the card shows it once it goes.
         var rsvp: MailRSVP?
 
-        /// Whom, in words: "Jakub Novak, Anna".
+        /// Whom, in words: "Jakub Hašek, Anna".
         var to: String { draft.to.map(\.said).joined(separator: ", ") }
 
         /// The line over its words on the card: every address and the subject.
@@ -843,7 +843,7 @@ enum MailAgent {
             // back in it. ⇧M turns it over, so only when it isn't so already.
             let on = request["act"] as? String == "mute"
             if engine.store.thread(thread)?.muted != on {
-                MailOps.mute([thread], in: engine.store)
+                _ = MailOps.mute([thread], in: engine.store)
                 if on { MailList.shared.settled(account: account, thread: thread) }
                 center.touch()
                 Task { try? await MailOps.flush(engine.store, provider: engine.provider) }

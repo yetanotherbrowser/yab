@@ -285,7 +285,7 @@ final class Updater: ObservableObject {
             missed = nil
             staged = nil
         }
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             let failure: String?
             do {
                 try await Swap.install(release, replacing: staged, allowDowngrade: allowDowngrade, deferUntilExit: true)
@@ -293,7 +293,7 @@ final class Updater: ObservableObject {
             } catch {
                 failure = Failure.reason(error)
             }
-            await MainActor.run { [weak self] in self?.landed(release, failure: failure) }
+            await MainActor.run { self?.landed(release, failure: failure) }
         }
     }
 
@@ -369,7 +369,12 @@ final class Updater: ObservableObject {
         if case .ready = stage, let waiting = Swap.prepared { build = waiting.release.build }
         else { build = nil }
         do { try Relaunch.start(bundle: Bundle.main.bundleURL, behind: behind, installing: build) }
-        catch { return }
+        catch {
+            Failure.keep(Failure.reason(error), in: Store.settings)
+            LaunchJournal.record("update.relaunch.failed")
+            UpdateNews.shared.restartFailed()
+            return
+        }
         finishing = true
         Links.leaving = true
         NSApp.terminate(nil)

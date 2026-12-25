@@ -117,7 +117,7 @@ private struct FileItems: View {
         }
             .shortcut(.pasteAndGo)
         Divider()
-        // Close Tab and Close Window in
+        // Close Tab and Close Window, as a Chromium browser and Arc have them in
         // File, in place of AppKit's own Close and Close All (see
         // .saveItem): those kept ⌘W behind Close Tab and shut the
         // whole window once Close Tab had another key. Another
@@ -674,7 +674,7 @@ private struct StripPlaced<Content: View>: View {
                                  travel: Metrics.row + (peek.card ? CardMotion.shadow : 0)))
             // Pressed while a page has the screen too: WebKit lends the page
             // to a window of its own, on a desktop of its own, and this
-            // window's other tabs are still there to use
+            // window's other tabs are still there to use, as in the system browser
             // (request 1007).
             .allowsHitTesting(out)
             .accessibilityHidden(!out)
@@ -926,7 +926,8 @@ struct ContentView: View {
 
     @State private var keys: Any?
     @State private var middle: Any?
-    @State private var window: NSWindow?
+    @State private var held = WeakWindow()
+    private var window: NSWindow? { held.window }
     /// Whether the page in front has the screen, as the window's body reads
     /// it: Browser's copy, which changes only when that does, not the tab
     /// itself, which is another object at every switch.
@@ -1036,11 +1037,21 @@ struct ContentView: View {
                     // given back.
                     Color.clear.frame(height: shelfRoom)
 
-                    // One stage, always, or two side by side (Split.swift).
-                    // Each tab on screen keeps its stage for as long as it is
-                    // there: a pair coming together keeps the page in front
-                    // on the stage it was on, so it can be held and drawn to
-                    // its half rather than handed to another view.
+                    // One stage, always, or two side by side (Split.swift);
+                    // with no tab in front, the page-shaped empty state in
+                    // its place. Each tab on screen keeps its stage for as
+                    // long as it is there: a pair coming together keeps the
+                    // page in front on the stage it was on, so it can be
+                    // held and drawn to its half rather than handed to
+                    // another view. The chat's column is the window's own
+                    // surface, standing beside a page or beside the empty
+                    // state alike, so a task's answer is there to read with
+                    // the last tab closed too (#1008).
+                    let devRim = DevRoom.Rim(card: laid)
+                    // A chat in full on the right, the page making room
+                    // as it does for the sheet, and the empty state as the
+                    // page it stands in (ChatColumn.swift).
+                    ChatRoom(open: browser.chatOpen, rim: devRim, width: chatShown, leading: browser.chatLeads) {
                     if let tab = browser.active {
                         // Developer Tools (DevTools.swift): a card of its own
                         // on the backdrop, under the page's card or beside
@@ -1049,10 +1060,6 @@ struct ContentView: View {
                         // reads the page's address, and the window's body
                         // ran again at every navigation for it.
                         let devHere = (!Narrow.dev || browser.devOpen || browser.devMoving) && browser.toolsFront != nil
-                        let devRim = DevRoom.Rim(card: laid)
-                        // A chat in full on the right, the page making room
-                        // as it does for the sheet (ChatColumn.swift).
-                        ChatRoom(open: browser.chatOpen, rim: devRim, width: chatShown, leading: browser.chatLeads) {
                         DevRoom(open: devHere && browser.devOpen && !browser.devDetached, side: browser.devSide, rim: devRim, height: devSize.height, width: devSize.width) {
                         SplitRoom(drag: browser.splitDrag, preview: browser.splitPreview, share: browser.stagePair?.share ?? 0.5, book: browser.splitBook, measured: { browser.floorWindow() }) {
                             ForEach(0..<2, id: \.self) { slot in
@@ -1077,65 +1084,6 @@ struct ContentView: View {
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                                 browser.measuredDevRoom(size.width)
                                 devSize.room = size.height
-                            }
-                            if browser.chatOpen || browser.chatMoving || !Extensions.all.allSatisfy({ $0.panelPages(in: browser).isEmpty }) {
-                                // Moved by Core Animation, in a hosting view
-                                // of its own, the air on its left its edge's.
-                                ChatColumnHost(browser: browser, shown: browser.chatOpen, corner: devRim.corner, width: chatShown, leading: browser.chatLeads)
-                                    .padding(browser.chatLeads ? .trailing : .leading, -Backdrop.inset)
-                            }
-                        }
-                            // How wide the column may be beside the page,
-                            // which keeps 400 as beside the developer tools.
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room in
-                                let widest = room - devRim.gap - devRim.inset - DevLook.pageBeside
-                                ChatLook.widest = widest
-                                let was = chatRoom.widest
-                                chatRoom.widest = widest
-                                if abs(min(browser.chatWidth, was) - min(browser.chatWidth, widest)) > 0.5 { chatWidest = widest }
-                            }
-                            // Where Open in Chat lands (ChatFlight).
-                            .background(FlightMark(kind: .room, inset: devRim.inset))
-                            .padding(margins)
-                            .overlay(alignment: .topTrailing) {
-                                // Its width measured here, where the find bar
-                                // is drawn: the half in front's corner follows
-                                // the room and the share as they change.
-                                GeometryReader { room in
-                                VStack(alignment: .trailing, spacing: 0) {
-                                    // The half in front's: ⌘F looks through that page.
-                                    if browser.finding, let tab = browser.active {
-                                        FindBar(finder: tab.finder) { browser.closeFind() }
-                                            .padding(.top, Metrics.rim)
-                                            .transition(.opacity.combined(with: .offset(y: -4)))
-                                    }
-                                    // One surface for every notice, coming
-                                    // out from under the page's top edge,
-                                    // or the find bar's, while it is up.
-                                    notices(top: browser.finding ? 8 : Metrics.rim, bar: barHeight)
-                                }
-                                // The page's own rim, top and right alike,
-                                // for everything that floats over it,
-                                // measured from the card's edge, not the
-                                // window's: this hangs on the page after
-                                // its margins, so they are added back. The
-                                // top rim is each one's own, so the notice
-                                // can be tucked away above it.
-                                .padding(.top, margins.top + barHeight)
-                                .padding(.trailing, margins.trailing + Metrics.rim + devTrail + frontTrail(in: room.size.width - margins.leading - margins.trailing - devTrail))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                                }
-                            }
-                            .overlay(alignment: .bottomTrailing) {
-                                // An agent's question with its home out of
-                                // sight stands at the page's bottom right,
-                                // its buttons in the corner (AskStand).
-                                GeometryReader { room in
-                                    AskStandView(browser: browser)
-                                        .padding(.bottom, margins.bottom + Metrics.rim)
-                                        .padding(.trailing, margins.trailing + Metrics.rim + devTrail + frontTrail(in: room.size.width - margins.leading - margins.trailing - devTrail))
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                                }
                             }
                     } else {
                         Group {
@@ -1168,20 +1116,66 @@ struct ContentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                             }
                         }
-                        .padding(margins)
-                        .overlay(alignment: .topTrailing) {
-                            notices(top: Metrics.rim)
-                                .padding(.top, margins.top)
-                                .padding(.trailing, margins.trailing + Metrics.rim)
-                        }
-                        // With no page in front too: a question asked of
-                        // a tab elsewhere, or of a chat, stands here.
-                        .overlay(alignment: .bottomTrailing) {
-                            AskStandView(browser: browser)
-                                .padding(.bottom, margins.bottom + Metrics.rim)
-                                .padding(.trailing, margins.trailing + Metrics.rim)
+                    }
+                        if browser.chatOpen || browser.chatMoving || !Extensions.all.allSatisfy({ $0.panelPages(in: browser).isEmpty }) {
+                            // Moved by Core Animation, in a hosting view
+                            // of its own, the air on its left its edge's.
+                            ChatColumnHost(browser: browser, shown: browser.chatOpen, corner: devRim.corner, width: chatShown, leading: browser.chatLeads)
+                                .padding(browser.chatLeads ? .trailing : .leading, -Backdrop.inset)
                         }
                     }
+                        // How wide the column may be beside the page,
+                        // which keeps 400 as beside the developer tools.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room in
+                            let widest = room - devRim.gap - devRim.inset - DevLook.pageBeside
+                            ChatLook.widest = widest
+                            let was = chatRoom.widest
+                            chatRoom.widest = widest
+                            if abs(min(browser.chatWidth, was) - min(browser.chatWidth, widest)) > 0.5 { chatWidest = widest }
+                        }
+                        // Where Open in Chat lands (ChatFlight).
+                        .background(FlightMark(kind: .room, inset: devRim.inset))
+                        .padding(margins)
+                        .overlay(alignment: .topTrailing) {
+                            // Its width measured here, where the find bar
+                            // is drawn: the half in front's corner follows
+                            // the room and the share as they change.
+                            GeometryReader { room in
+                            VStack(alignment: .trailing, spacing: 0) {
+                                // The half in front's: ⌘F looks through that page.
+                                if browser.finding, let tab = browser.active {
+                                    FindBar(finder: tab.finder) { browser.closeFind() }
+                                        .padding(.top, Metrics.rim)
+                                        .transition(.opacity.combined(with: .offset(y: -4)))
+                                }
+                                // One surface for every notice, coming
+                                // out from under the page's top edge,
+                                // or the find bar's, while it is up.
+                                notices(top: browser.finding ? 8 : Metrics.rim, bar: barHeight)
+                            }
+                            // The page's own rim, top and right alike,
+                            // for everything that floats over it,
+                            // measured from the card's edge, not the
+                            // window's: this hangs on the page after
+                            // its margins, so they are added back. The
+                            // top rim is each one's own, so the notice
+                            // can be tucked away above it.
+                            .padding(.top, margins.top + barHeight)
+                            .padding(.trailing, margins.trailing + Metrics.rim + devTrail + frontTrail(in: room.size.width - margins.leading - margins.trailing - devTrail))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            // An agent's question with its home out of
+                            // sight stands at the page's bottom right,
+                            // its buttons in the corner (AskStand).
+                            GeometryReader { room in
+                                AskStandView(browser: browser)
+                                    .padding(.bottom, margins.bottom + Metrics.rim)
+                                    .padding(.trailing, margins.trailing + Metrics.rim + devTrail + frontTrail(in: room.size.width - margins.leading - margins.trailing - devTrail))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            }
+                        }
                 }
                 // Under the card, so that going, the card comes up over it.
                 // Drawn where the strip has it while ⌘S moves the strip.
@@ -1222,7 +1216,7 @@ struct ContentView: View {
 
             // With the column on the right in a window, the lights and the
             // site's name in the room the page makes above itself while the
-            // pointer is at the window's top; the column
+            // pointer is at the window's top, as some browsers do; the column
             // keeps the whole height beside it (HeadBand, Brim).
             leaf { if sidebar && browser.headBand {
                 Group {
@@ -1642,15 +1636,41 @@ struct ContentView: View {
     /// and read as misplaced); in split view the half in front's, widened
     /// evenly and kept in the window where a half is narrower than the field.
     /// The field can overlap the column, so its width never pushes it away
-    /// from the window's middle.
+    /// from the window's middle. One exception: with no tab in front the
+    /// empty state is all there is beside the column, and the field
+    /// centers in the room the column leaves it (#1008), where the
+    /// window's middle stood the box over the chat's own field.
     private func fieldRoom(in width: CGFloat) -> (CGFloat, CGFloat) {
         guard browser.splitShown, let id = browser.activeID, let half = browser.splitBook.frames[id], width > 0 else {
-            return (0, 0)
+            guard browser.chatOpen, browser.active == nil, width > 0 else { return (0, 0) }
+            let room = ChatRoom.room(DevRoom.Rim(card: laid), width: chatShown)
+            let side = browser.flank == .left ? browser.sideShown : 0
+            let far = browser.flank == .left ? 0 : browser.sideShown
+            return Self.emptyWindowFieldRoom(in: width, side: side, far: far, margins: margins,
+                                             chatRoom: room, chatLeads: browser.chatLeads)
         }
         let need = Metrics.fieldWidth + 32
         guard half.width < need else { return (half.minX, max(0, width - half.maxX)) }
         let lead = min(max(half.midX - need / 2, 0), max(0, width - need))
         return (lead, max(0, width - lead - need))
+    }
+
+    /// Empty-window field insets beside an open chat column: center in the
+    /// remaining empty card when it holds the compact box width, keep the
+    /// chat column clear while the rest of the window still fits it, and
+    /// keep the box inside the window when the window is narrower than both.
+    static func emptyWindowFieldRoom(in width: CGFloat, side: CGFloat, far: CGFloat,
+                                     margins: EdgeInsets, chatRoom: CGFloat, chatLeads: Bool) -> (CGFloat, CGFloat) {
+        let lead = side + margins.leading + (chatLeads ? chatRoom : 0)
+        let trail = far + margins.trailing + (chatLeads ? 0 : chatRoom)
+        let need = Omnibox.compactWidth + 2 * Omnibox.margin
+        guard width - lead - trail < need else { return (lead, trail) }
+        if chatLeads {
+            let keptLead = max(0, min(lead, width - need))
+            return (keptLead, max(0, width - keptLead - need))
+        }
+        let keptTrail = max(0, min(trail, width - need))
+        return (max(0, width - keptTrail - need), keptTrail)
     }
 
     /// The panels. All the same kind of thing, so they are built the same way.
@@ -1776,7 +1796,7 @@ struct ContentView: View {
                 if let window = note.object as? NSWindow { browser.fullscreenSlide(window, started: false) }
             }
             .background(WindowSetup(prepare: { LaunchArrival.shared.prepare($0, primary: browser.windowID == nil) }) {
-                window = $0; dress($0)
+                held.window = $0; dress($0)
             })
             // The tab in front followed in a leaf of its own, not in the
             // window's body (LiveLeaf).
@@ -1810,14 +1830,12 @@ struct ContentView: View {
         .onDisappear { unwatchKeys() }
         // A window of its own closing goes for good, unlike the first, which
         // is shown again, yet nothing in it disappears: its watchers, which
-        // hold this view and with it the window and its browser, go with
-        // it, and so does the view's own hold on the window. Kept, they held
-        // every closed window for as long as Yab ran (#1046).
+        // hold this view and with it the browser, go with it. Kept, they
+        // held every closed window for as long as Yab ran (#1046).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard let window, note.object as? NSWindow === window,
                   (browser.windowID ?? BrowserWindows.primaryID) != BrowserWindows.primaryID else { return }
             unwatchKeys()
-            self.window = nil
         }
     }
 
@@ -1927,7 +1945,7 @@ struct ContentView: View {
                 .modifier(Presence(shown: browser.prefs.sidebar, edge: browser.flank.edge))
                 // Its rows choose tabs while a video plays full screen: the
                 // video is in WebKit's window, on its own desktop, and this
-                // one stays usable (request 1007).
+                // one stays usable, as the system browser's does (request 1007).
                 .transition(.move(edge: browser.flank.edge))
         }
     }
@@ -2147,8 +2165,9 @@ struct ContentView: View {
         }
         keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             // A page's own full screen, a video's, is WebKit's window over
-            // this one: its tab keys are this window's (register 939).
-            if event.window !== window, let window, Self.fromPageFullScreen(event, browser: browser, window: window) { return nil }
+            // this one: its tab keys are this window's (register 939). In a
+            // window already full screen, a Chromium page's is this window.
+            if let window, Self.fromPageFullScreen(event, browser: browser, window: window) { return nil }
             guard event.window === window else { return event }
             // The settings window has keys of its own.
             if event.window is SettingsFrame { return event }
@@ -2184,10 +2203,44 @@ struct ContentView: View {
         .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .tab9,
     ]
 
+    /// Whether a key leaves the page's full screen before it is pressed
+    /// again: one of `leavesPageFullScreen`, from the window the page in
+    /// front is shown in while it holds the screen. That is WebKit's window
+    /// or Chromium's, or this window itself: one already full screen lends
+    /// itself to a Chromium page, drawn over its own chrome
+    /// (ChromiumFullscreen). Its keys came from this window then, and the
+    /// tab they chose came in front under the video, unseen.
+    static func leavesFullScreenFirst(_ action: Shortcut.Action?, from shown: NSWindow?, page: NSWindow?, immersed: Bool) -> Bool {
+        guard immersed, let shown, page === shown, let action else { return false }
+        return leavesPageFullScreen.contains(action)
+    }
+
+    /// The key pressed again once the page gave the screen back, and the
+    /// window it was pressed in. A page that still has the screen is not
+    /// asked again for it, every 3 s, for ever.
+    struct Replay {
+        let code: UInt16
+        let time: TimeInterval
+        weak var window: NSWindow?
+    }
+    static var replayed: Replay?
+
+    /// Whether a window's key monitor lets a key by as the one pressed
+    /// again. Every window's monitor sees it; only the window it was
+    /// pressed in forgets it, so another window's monitor, seeing it first,
+    /// cannot leave that one to take it for a new press.
+    static func letsReplayBy(_ code: UInt16, at time: TimeInterval, in window: NSWindow) -> Bool {
+        guard let replayed, replayed.code == code, replayed.time == time else { return false }
+        if replayed.window === window { Self.replayed = nil }
+        return true
+    }
+
     private static func fromPageFullScreen(_ event: NSEvent, browser: Browser, window: NSWindow) -> Bool {
-        guard event.type == .keyDown, let shown = event.window, let tab = browser.active, tab.immersed,
-              tab.builtPage?.window === shown, !Keymap.shared.recording,
-              let action = Keymap.shared.action(for: event)?.action, leavesPageFullScreen.contains(action) else { return false }
+        guard event.type == .keyDown else { return false }
+        if letsReplayBy(event.keyCode, at: event.timestamp, in: window) { return false }
+        guard let tab = browser.active, !Keymap.shared.recording,
+              let action = Keymap.shared.action(for: event)?.action,
+              leavesFullScreenFirst(action, from: event.window, page: tab.builtPage?.window, immersed: tab.immersed) else { return false }
         if event.isARepeat { return true }
         let flags = event.modifierFlags, chars = event.characters ?? "", bare = event.charactersIgnoringModifiers ?? "", code = event.keyCode
         browser.leavePageFullScreen { [weak window] in
@@ -2197,6 +2250,7 @@ struct ContentView: View {
                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                context: nil, characters: chars, charactersIgnoringModifiers: bare,
                                                isARepeat: false, keyCode: code) else { return }
+            Self.replayed = Replay(code: code, time: again.timestamp, window: window)
             NSApp.postEvent(again, atStart: false)
             // ⌃ let go of while the page was coming back: a tap, which
             // lands on the tab it named rather than leaving the grid up.
@@ -2233,12 +2287,12 @@ struct ContentView: View {
     private static var passed: NSEvent?
 
     /// A key a page may want for itself, ⌘F in a Google Doc, ⌘K in Slack,
-    /// ⌘D in Figma, ⌘P in an editor, goes to the page first,
+    /// ⌘D in Figma, ⌘P in an editor, goes to the page first, as in a Chromium browser,
     /// and is yab's only if the page leaves it unused: WebKit then sends
     /// the same event back through the app, and it comes here a second
     /// time. Only while the page has the keyboard; in the address field or
     /// a panel, yab's keys are yab's. The keys that make, close and move
-    /// between tabs stay yab's first, as a browser keeps them its own, and so
+    /// between tabs stay yab's first, as a Chromium browser keeps them its own, and so
     /// does ⇧⌘V, which no page has a use for: `reserved`, for the ones
     /// Settings › Shortcuts can change whatever keys they have now
     /// (Shortcut.first).
@@ -2398,7 +2452,7 @@ struct ContentView: View {
            let tab = browser.active, let session = Agents.shared.session(tab.worker),
            session.state.live, !session.script, !AgentFeed.shared.driving.contains(tab.id),
            tab.handoff == nil {
-            AgentFeed.shared.drive(tab)
+            browser.takeOver(tab)
             return true
         }
         if Keymap.shared.matches(event, .agentStop), let tab = browser.active,
@@ -2866,7 +2920,7 @@ struct ContentView: View {
             return Keymap.shared.run(command, in: browser)
         }
         if chord, let action = Keymap.shared.action(for: event)?.action {
-            // F12 is the page's first (Shortcut.also).
+            // F12 is the page's first, as in a Chromium browser (Shortcut.also).
             let reserved = Shortcut.reservesPageKey(action, readAs: Hotkey(event))
             if pageFirst(event, reserved: reserved) { return false }
             return perform(action, event)
