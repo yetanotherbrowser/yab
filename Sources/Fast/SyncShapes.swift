@@ -116,7 +116,8 @@ enum SyncShapes {
         // was never in these files: it goes when the place it is of, which
         // they held under the key with the port, leaves them.
         let held = journal.shown(visit)
-        let olderOf: (SyncKit.Record) -> Bool = { record in
+        // With every place they held still here there is none to look for.
+        let olderOf: ((SyncKit.Record) -> Bool)? = held.keys.allSatisfy { now[$0] != nil } ? nil : { record in
             guard let place = SyncVisit.key(of: record), place != record.id else { return false }
             return held[place] != nil && now[place] == nil
         }
@@ -224,7 +225,12 @@ enum SyncShapes {
         var (now, held) = memoryFolder(folder)
         let started = journal.showing(memory)
         let base = journal.shown(memory)
-        let records = Dictionary(journal.all(memory).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // The pages here; every record there is, removed ones and all, is
+        // read only to name a copy.
+        let records = Dictionary(now.keys.filter { !$0.contains("#") }.compactMap { id in
+            journal.record(.init(collection: memory, id: id)).map { (id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        lazy var every = journal.all(memory)
         var seeded = Set<String>(), insist = Set<String>()
         for (id, fields) in now where !id.contains("#") {
             guard let text = fields["text"]?.string else { continue }
@@ -243,8 +249,8 @@ enum SyncShapes {
             // Changed here only (the journal still says what was shown): an edit.
             // Changed elsewhere only (the files still say it): no edit.
             if started, let was, was == theirs || was == mine { continue }
-            var copy = otherCopy(id, taken: Set(records.keys).union(now.keys).union(copies.keys))
-            if let same = records.values.first(where: { $0.alive() && $0.id.hasPrefix(String(id.dropLast(3)) + " (") && $0["text"]?.string == theirs }) { copy = same.id }
+            var copy = otherCopy(id, taken: Set(every.map(\.id)).union(now.keys).union(copies.keys))
+            if let same = every.first(where: { $0.alive() && $0.id.hasPrefix(String(id.dropLast(3)) + " (") && $0["text"]?.string == theirs }) { copy = same.id }
             copies[copy] = ["text": .string(theirs)]
         }
         // Nothing is removed until the folder was once read this way: before

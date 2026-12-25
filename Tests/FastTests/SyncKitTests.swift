@@ -342,6 +342,54 @@ struct SyncKitTests {
         #expect(back["url"] == "https://one.test/" && back["title"] == "One again")
     }
 
+    /// A three-way reconcile reads only what the files say or last said.
+    /// It does what one that reads the whole collection does (asked about
+    /// `orphaned`, it reads it all), whatever happened here and elsewhere.
+    @Test(arguments: ["test.mark", "test.tab"])
+    func aReconcileThatReadsOnlyItsOwnMissesNothing(_ collection: String) throws {
+        kinds()
+        for seed in 0..<20 as Range<UInt64> {
+            var random = Seeded(seed)
+            let own = try Journal(path: nil, device: "a"), whole = try Journal(path: nil, device: "a")
+            // Ahead of this Mac's clock, so the moment each journal stamps
+            // its own changes with decides nothing.
+            let start = Clock.wallNow() + 3_600_000
+            var files: [String: [String: Value]] = [:]
+            var elsewhere: [String: Record] = [:]
+            for step in 0..<60 as Range<Int64> {
+                let id = "\(Int.random(in: 0..<12, using: &random))"
+                let title = Value.string("T\(step)")
+                switch Int.random(in: 0..<7, using: &random) {
+                case 0, 1: files[id, default: ["url": "u"]]["title"] = title
+                case 2: files[id] = nil
+                case 3, 4, 5:
+                    // From elsewhere: an edit or a removal, now or late.
+                    let stamp = Stamp(wall: start + step - Int64.random(in: 0..<4, using: &random), device: "b")
+                    var record = elsewhere[id] ?? Record(collection: collection, id: id)
+                    if Bool.random(using: &random) { record.set("title", title, at: stamp) } else { record.remove(at: stamp) }
+                    elsewhere[id] = record
+                    let came = try own.receive([(record, step + 1)]), cameWhole = try whole.receive([(record, step + 1)])
+                    #expect(came.map(\.id) == cameWhole.map(\.id) && came.map(\.visible) == cameWhole.map(\.visible), "seed \(seed) step \(step)")
+                    // Drawn into the files, or not yet.
+                    if Bool.random(using: &random), let merged = own.record(record.key) {
+                        files[id] = merged.alive() ? merged.visible : nil
+                    }
+                default: break
+                }
+                let kept = "\(Int.random(in: 0..<12, using: &random))", back = Bool.random(using: &random)
+                let insist: Set<String> = Bool.random(using: &random) ? [id] : []
+                let a = try own.reconcile(collection, files, within: { $0.id != kept }, shown: true, insist: insist, revive: { _, _ in back })
+                let b = try whole.reconcile(collection, files, within: { $0.id != kept }, shown: true, orphaned: { _ in false },
+                                            insist: insist, revive: { _, _ in back })
+                #expect(a == b, "seed \(seed) step \(step)")
+                #expect(own.shown(collection) == whole.shown(collection), "seed \(seed) step \(step)")
+                #expect(own.all(collection).map(\.visible) == whole.all(collection).map(\.visible), "seed \(seed) step \(step)")
+                #expect(own.living(collection).map(\.id) == whole.living(collection).map(\.id), "seed \(seed) step \(step)")
+                #expect(own.pending().map(\.record.id) == whole.pending().map(\.record.id), "seed \(seed) step \(step)")
+            }
+        }
+    }
+
     @Test func aRemovalThatNowSaysWhyReachesTheMirrorAndAnEmptiedOneDoesNot() throws {
         kinds()
         let a = try Journal(path: nil, device: "a"), b = try Journal(path: nil, device: "b")

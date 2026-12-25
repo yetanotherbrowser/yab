@@ -146,7 +146,8 @@ public final class Journal: @unchecked Sendable {
     /// can't win by a stamp of now (register 2589). Until a collection was
     /// once reconciled this way, the journal stands in for what was shown.
     /// `orphaned`: records missing from `now` removed though the files never
-    /// held them.
+    /// held them. It is asked about every record there is, so it is given
+    /// only when it can say yes.
     /// `insist`: ids whose fields go up as the files have them even when the
     /// files didn't change them since they were shown (a seed that came from
     /// elsewhere over a page this device still holds, register 3060).
@@ -179,6 +180,16 @@ public final class Journal: @unchecked Sendable {
                              [collection, prefix, prefix + "\u{10FFFF}"])
                     }
                     for id in now.keys where have[id] == nil && !under.contains(where: { id.hasPrefix($0) }) {
+                        read("SELECT body, version FROM records WHERE collection = ? AND id = ?", [collection, id])
+                    }
+                } else if started, orphaned == nil {
+                    // Only what these files say or last said can change here.
+                    // The rest, most of it removed long ago and kept for good,
+                    // isn't decoded: a diary's old entries, words and all,
+                    // took most of every half minute's flush.
+                    read("SELECT body, version FROM records WHERE collection = ? AND id IN (SELECT id FROM shown WHERE collection = ?)",
+                         [collection, collection])
+                    for id in now.keys where have[id] == nil {
                         read("SELECT body, version FROM records WHERE collection = ? AND id = ?", [collection, id])
                     }
                 } else {
