@@ -185,7 +185,9 @@ static bool ContextMenuRequest(Tab& tab, NSString* method, NSDictionary* p, NSSt
   if ([method isEqual:@"page.download"] || [method isEqual:@"page.imageData"]) {
     NSURL* url = [NSURL URLWithString:S(p, @"url")];
     NSString* scheme = url.scheme.lowercaseString;
-    if (!url || !([scheme isEqual:@"http"] || [scheme isEqual:@"https"] || [scheme isEqual:@"data"] || [scheme isEqual:@"blob"])) {
+    // A file's picture is fetched by the page's own renderer, which gets files only for a page opened from disk.
+    bool local = [scheme isEqual:@"file"] && [method isEqual:@"page.imageData"];
+    if (!url || !(local || [scheme isEqual:@"http"] || [scheme isEqual:@"https"] || [scheme isEqual:@"data"] || [scheme isEqual:@"blob"])) {
       Reply(request, nil, @"A web URL is required"); return true;
     }
     if ([method isEqual:@"page.download"]) {
