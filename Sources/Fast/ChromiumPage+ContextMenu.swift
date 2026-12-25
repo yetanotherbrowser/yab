@@ -115,7 +115,7 @@ struct ChromiumMenuRow: Equatable {
     /// The rows, nil for a separator, in WebKit's order for the same press.
     /// `web`: a page of a site, where Capture and Hide Element mean something.
     @MainActor static func rows(for c: ChromiumMenuContext, searchName: String, canGoBack: Bool, canGoForward: Bool,
-                     askable: Bool, commands: [SelectionCommand] = [], website: Bool = false,
+                     askable: Bool, lensEnabled: Bool = false, commands: [SelectionCommand] = [], website: Bool = false,
                      privateLink: Bool = true) -> [ChromiumMenuRow?] {
         var out: [ChromiumMenuRow?] = []
         let section = { (rows: [ChromiumMenuRow]) in
@@ -175,6 +175,9 @@ struct ChromiumMenuRow: Equatable {
                 rows.append(ChromiumMenuRow(title: "Capture Image", id: "YabCaptureImage", action: .image(.capture, image)))
             }
             rows.append(ChromiumMenuRow(title: "Copy Image Address", id: "YabCopyImageAddress", action: .image(.address, image)))
+            if lensEnabled, ImageAct.googleLensURL(for: image) != nil {
+                rows.append(ChromiumMenuRow(title: "Search image with Google Lens", id: "YabSearchImageWithGoogleLens", action: .image(.lens, image)))
+            }
             if askable, c.hasImage {
                 rows.append(ChromiumMenuRow(title: "Ask About Image", id: "YabAskAboutImage", action: .image(.ask, image)))
             }
@@ -348,8 +351,16 @@ extension ChromiumPage {
         guard let context = ChromiumMenuContext(p) else { return }
         let session = ChromiumMenuSession(context: context, page: self)
         guard window != nil, let tab = navigationTab else { session.answer(nil); return }
+        if context.media == ChromiumMenuContext.mediaImage, let image = context.source {
+            tab.pointedImage = (image, ProcessInfo.processInfo.systemUptime)
+            tab.recordGoogleLensContextMenu(image)
+        } else {
+            tab.pointedImage = nil
+            tab.recordGoogleLensContextMenu(nil)
+        }
         let rows = ChromiumMenuRow.rows(for: context, searchName: tab.onSearchName?(tab) ?? Engine.name,
                                         canGoBack: canGoBack, canGoForward: canGoForward, askable: !tab.shy,
+                                        lensEnabled: tab.onGoogleLensImages?() == true,
                                         commands: tab.onSelectionMenu?(tab) ?? [],
                                         website: ["http", "https"].contains(url?.scheme?.lowercased() ?? ""),
                                         privateLink: !tab.shy)

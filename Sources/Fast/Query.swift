@@ -207,6 +207,7 @@ enum Command: String, CaseIterable {
     case bringCards
     case importYabPasswords
     case bookmarkPage, reader, find, print, capture, duplicate, copyAddress, copyMarkdownLink, pasteAndMatchStyle, floatVideo, hide, closeTab
+    case searchImageWithGoogleLens
     /// The site in front kept light, or dark again (DarkPages.swift).
     case darkPage
     case reload, hardReload, clearCookies, zoomIn, zoomOut, actualSize, pinTab, unpinTab, closeOthers, closeBefore, closeAfter, hidden, inspector, console
@@ -298,6 +299,7 @@ enum Command: String, CaseIterable {
         case .find: return "Find on Page"
         case .print: return "Print"
         case .capture: return "Capture Part of the Page"
+        case .searchImageWithGoogleLens: return "Search Image with Google Lens"
         case .duplicate: return "Duplicate Tab"
         case .copyAddress: return "Copy URL"
         case .copyMarkdownLink: return "Copy Markdown Link"
@@ -470,6 +472,7 @@ enum Command: String, CaseIterable {
         case .reader: return "reader"
         case .floatVideo: return "pip"
         case .capture: return "screenshot"
+        case .searchImageWithGoogleLens: return "google lens image search reverse image search"
         case .reload: return "refresh"
         case .hardReload: return "hard refresh"
         case .clearCookies: return "clear cookies"
@@ -519,6 +522,7 @@ enum Command: String, CaseIterable {
         case .find: return "search text page"
         case .print: return "pdf paper"
         case .capture: return "snapshot picture image frame portrait"
+        case .searchImageWithGoogleLens: return "right click picture photo visual search"
         case .duplicate: return "copy tab clone"
         case .copyAddress: return "url link"
         case .copyMarkdownLink: return "url link title md"
@@ -619,6 +623,7 @@ enum Command: String, CaseIterable {
         case .find: return "yab.page.search"
         case .print: return "yab.printer"
         case .capture: return "camera"
+        case .searchImageWithGoogleLens: return "viewfinder"
         case .duplicate: return "yab.tabs.plus"
         case .copyAddress: return "link"
         case .copyMarkdownLink: return "markdown"
@@ -766,7 +771,7 @@ enum Command: String, CaseIterable {
     /// and Return should never print it, or close it, or copy from it.
     var opens: Bool {
         switch self {
-        case .customizeSite, .boostStore, .newBoost, .arcBoosts, .newWindow, .newTab, .privateTab, .blankWindow, .reopen, .history, .downloads, .bookmarks, .passwords, .autofill, .bringCards, .settings, .manual, .feedback, .invite, .wrapped, .splitView, .mail, .jsonSetting:
+        case .customizeSite, .boostStore, .newBoost, .arcBoosts, .newWindow, .newTab, .privateTab, .blankWindow, .reopen, .history, .downloads, .bookmarks, .passwords, .autofill, .bringCards, .settings, .manual, .feedback, .invite, .wrapped, .splitView, .mail, .jsonSetting, .searchImageWithGoogleLens:
             return true
         // Only its picking starts: nothing is taken until a click, and esc
         // leaves it.
@@ -786,7 +791,7 @@ enum Command: String, CaseIterable {
     /// Only what makes sense from here: nothing that acts on a page while
     /// there is no page under the field.
     @MainActor
-    func available(in browser: Browser) -> Bool {
+    func available(in browser: Browser, contextTab: Tab? = nil) -> Bool {
         if let entry = MenuCommands.entries[self] {
             guard MenuCommands.everyone.contains(self) || browser.prefs.menuCommands else { return false }
             // These routes belong to the browser window. A field raised by a
@@ -796,6 +801,9 @@ enum Command: String, CaseIterable {
         }
         let page = browser.active.map { !$0.isBlank } ?? false
         switch self {
+        case .searchImageWithGoogleLens:
+            let tab = contextTab ?? browser.fieldGuest ?? browser.active
+            return browser.prefs.googleLensImages && tab?.googleLensImageForCommand != nil
         case .pasteAndMatchStyle: return browser.query.pasteStyleTarget.canPaste(restoring: true)
         case .importYabPasswords: return browser.passwordImportRoute.available
         case .customizeSite: return browser.fieldGuest == nil && browser.active.map { !$0.shy && BoostEditorLook.host($0.address) != nil } == true
@@ -884,9 +892,13 @@ enum Command: String, CaseIterable {
     }
 
     @MainActor
-    func run(in browser: Browser) {
-        guard available(in: browser) else { return }
+    func run(in browser: Browser, contextTab: Tab? = nil) {
+        guard available(in: browser, contextTab: contextTab) else { return }
         switch self {
+        case .searchImageWithGoogleLens:
+            guard let tab = contextTab ?? browser.fieldGuest ?? browser.active,
+                  let image = tab.googleLensImageForCommand else { return }
+            browser.imageAct(.lens, image, in: tab)
         case .pasteAndMatchStyle: browser.query.pasteStyleTarget.perform(restoring: true)
         case .newWindow: browser.newWindow()
         case .newTab:
@@ -1015,6 +1027,7 @@ enum Command: String, CaseIterable {
         case .inspector: aliases += ["devtools", "web inspector", "elements", "open elements panel"]
         case .console: aliases += ["console", "open console panel"]
         case .capture: aliases += ["screenshot", "capture page", "capture"]
+        case .searchImageWithGoogleLens: aliases += ["google lens image search", "reverse image search", "search by image with google lens"]
         case .makeDefault: aliases += ["make yab default browser"]
         case .downloads: aliases += ["search downloads"]
         case .history: aliases += ["search history"]
@@ -1032,7 +1045,7 @@ enum Command: String, CaseIterable {
     }
 
     @MainActor func matchesExactly(_ text: String, in browser: Browser) -> Bool {
-        guard expanded(in: browser) || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
+        guard expanded(in: browser) || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords, .searchImageWithGoogleLens,
                                         .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows].contains(self) else { return false }
         if matchesExactly(text) { return true }
         switch self {

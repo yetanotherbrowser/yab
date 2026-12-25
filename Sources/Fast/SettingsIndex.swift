@@ -79,6 +79,8 @@ struct SettingsItem: Identifiable, Hashable {
                      within: "updates", shown: { _ in !Links.isDefault }),
         SettingsItem(id: "search-engine", page: .search, title: "Search with",
                      words: "search engine google duckduckgo ddg bing ecosia startpage kagi brave qwant custom default"),
+        SettingsItem(id: "google-lens-images", page: .search, title: "Search images with Google Lens",
+                     words: "google lens image picture reverse visual search context menu"),
         SettingsItem(id: "search-suggest", page: .search, title: "Suggest searches from your search engine",
                      words: "autocomplete suggestions google duckduckgo bing ecosia startpage kagi brave qwant",
                      within: "search-engine", shown: { $0.engine != .custom }),
