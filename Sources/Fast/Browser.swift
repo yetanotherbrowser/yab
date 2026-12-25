@@ -111,13 +111,21 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// What the field searches with: the space on screen's own engine, or
     /// Settings › Search's while it has none (Space.search).
     var searchEngine: EngineChoice { spaces.first { $0.id == spaceID }?.engine ?? .global }
+    /// The profile the History place's state belongs to (resetHistoryForProfileChange).
+    @ObservationIgnored var lastProfileID: UUID = Space.firstID
     var spaceID: UUID = Space.firstID {
         willSet { relay.send(\.spaceID, newValue) }
         // Its sign-in's extensions on its buttons (ExtensionSignIns).
         didSet {
-            if #available(macOS 15.4, *), spaceID != oldValue {
+            guard spaceID != oldValue else { return }
+            if #available(macOS 15.4, *) {
                 DispatchQueue.main.async { ExtensionsHere.shared.refresh() }
             }
+            let currentProfile = space.profileID
+            if currentProfile != lastProfileID {
+                resetHistoryForProfileChange()
+            }
+            if !rowTurning, fieldShowing { guessAgain() }
         }
     }
     /// Observed, unlike the plain values beside it: the capsule draws
@@ -1207,6 +1215,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func history(for tab: Tab) -> History {
         historyOverride ?? History.profile(Spaces.ownSpace(of: tab.store) ?? Space.firstID)
     }
+
+    /// Full visit log and page text for the active profile.
+    var diary: Diary { Diary.profile(space.profileID) }
+
+    /// A background page keeps writing in its own profile after a Space switch.
+    func diary(for tab: Tab) -> Diary {
+        Diary.profile(Spaces.ownSpace(of: tab.store) ?? Space.firstID)
+    }
     /// The rows kept under Favorites in the empty field (FieldFavorites).
     @ObservationIgnored var favorites = FieldFavorites.shared
     @ObservationIgnored var pageRowSettings = Store.settings
@@ -1694,16 +1710,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The other browser's history, into this one's. Off the main thread for
     /// the reading and the keying; only the last merge is on it.
     func takePlaces(from source: Chromium.Source, then done: @escaping (Int) -> Void) {
+        let targetHistory = history
+        let targetDiary = diary
         DispatchQueue.global(qos: .userInitiated).async {
             let places = Chromium.places(in: source)
             let gathered = History.gather(places)
             // Brought in: its visits from now on are read too (OtherHistory).
             OtherHistory.brought(source.name)
             DispatchQueue.main.async {
-                Hangs.measure("history.merge") { self.history.take(gathered) }
-                Diary.shared.absorb(self.history.everything())
+                Hangs.measure("history.merge") { targetHistory.take(gathered) }
+                targetDiary.absorb(targetHistory.everything())
                 Task {
-                    await self.history.flush()
+                    await targetHistory.flush()
                     done(places.count)
                 }
             }
@@ -1713,14 +1731,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Zen's or Firefox's history, the same way. Hands how many places it
     /// had to `done`.
     func takePlaces(from source: Firefox.Source, then done: @escaping (Int) -> Void) {
+        let targetHistory = history
+        let targetDiary = diary
         DispatchQueue.global(qos: .userInitiated).async {
             let places = Firefox.places(in: source)
             let gathered = History.gather(places)
             DispatchQueue.main.async {
-                Hangs.measure("history.merge") { self.history.take(gathered) }
-                Diary.shared.absorb(self.history.everything())
+                Hangs.measure("history.merge") { targetHistory.take(gathered) }
+                targetDiary.absorb(targetHistory.everything())
                 Task {
-                    await self.history.flush()
+                    await targetHistory.flush()
                     done(places.count)
                 }
             }
@@ -1891,6 +1911,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// held no history.
     func takePlaces(file url: URL, quiet: Bool = false, on corner: Toaster? = nil,
                     then done: @escaping (Int?) -> Void = { _ in }) {
+        let targetHistory = history
+        let targetDiary = diary
         DispatchQueue.global(qos: .userInitiated).async {
             let written = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
             let places = HistoryFile.text(of: url).flatMap { HistoryFile.places(in: $0, fallback: written) } ?? []
@@ -1904,10 +1926,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
                     done(nil)
                     return
                 }
-                let added = Hangs.measure("history.add") { self.history.add(gathered) }
-                Diary.shared.absorb(traces)
+                let added = Hangs.measure("history.add") { targetHistory.add(gathered) }
+                targetDiary.absorb(traces)
                 Task {
-                    await self.history.flush()
+                    await targetHistory.flush()
                     if quiet { return done(added) }
                     switch added {
                     case 0: self.announce("Nothing new in that file", mark: "clock.arrow.circlepath", on: corner)
@@ -1972,17 +1994,22 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
     }
 
-    func clearHistory(on corner: Toaster? = nil) {
-        history.forget()
-        Diary.shared.forgetEverything()
+    func clearHistory(on corner: Toaster? = nil, profile: UUID? = nil) {
+        // One profile's (History's Forget), or all of this Mac's (Settings).
+        let profiles = profile.map { [$0] } ?? Array(Set(spaces.map(\.profileID)).union([Space.firstID]))
+        for id in profiles {
+            History.profile(id).forget()
+            Diary.profile(id).forgetEverything()
+        }
         // What agents found in the places you go, snippets of mail and
         // drafts among it, goes with the record of going there.
         Hints.shared.forgetFound()
         // It names pages deleted from the bookmarks, which is history too.
         Bookmarks.forgetBrought()
         // Chromium keeps its own record for visited links, and what was typed.
+        let stores = profile.map { [Spaces.store(for: $0)] }
         Task { @MainActor [weak self] in
-            let whole = await ChromiumSiteData.clear([.history, .downloads, .forms])
+            let whole = await ChromiumSiteData.clear([.history, .downloads, .forms], in: stores)
             self?.announce(whole ? "History cleared" : "Some history could not be cleared", mark: "clock.arrow.circlepath",
                            feedback: whole ? .success : nil, on: corner)
         }
@@ -3004,6 +3031,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 if self.typed == pending.typed { self.submit(pending.way, copyingTabs: pending.copyingTabs) }
             }
         }.store(in: &bag)
+        NotificationCenter.default.publisher(for: Diary.seeded).sink { [weak self] note in
+            guard let self, let ready = note.object as? Diary, self.diary === ready, self.query.place == .history else { return }
+            self.refreshHistoryPlace()
+        }.store(in: &bag)
         // What the app starts once a run comes with the first window, in
         // stages, each where it always was (AppStartup.swift).
         if windowID == nil { AppStartup.links(for: self) }
@@ -3291,6 +3322,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         if windowID == nil { Spaces.current = spaceID }
         Spaces.sharing = Set(spaces.filter { !$0.ownSignIns }.map(\.id))
         Spaces.healLinked()
+        lastProfileID = space.profileID
         // The space on screen wears its own look. The window's color keys
         // are one set every window writes, holding whichever window wore a
         // look last: kept into this space, they painted it in another
@@ -4443,7 +4475,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
               let index = parked[space]?.tabs.firstIndex(where: { $0 === tab }) else { return }
         remember(tab, at: index)
         if tab.pin == nil {
-            Diary.shared.closed(tab.id)
+            diary(for: tab).closed(tab.id)
             DiaryPage.noted[tab.id] = nil
         }
         AgentPage.forget(tab)
@@ -4514,7 +4546,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             Teach.shared.shutSoon(in: self)
         }
         if tab.pin == nil {
-            Diary.shared.closed(tab.id)
+            diary(for: tab).closed(tab.id)
             DiaryPage.noted[tab.id] = nil
         }
         // In a folder of today's, the rows below close up on Dia's spring;
@@ -7311,7 +7343,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             .sink { [weak self, weak tab] title in
                 guard let tab, !tab.shy, !tab.bench, let url = tab.address else { return }
                 self?.history(for: tab).retitle(url, title)
-                Diary.shared.retitle(url, title)
+                self?.diary(for: tab).retitle(url, title)
                 QuickActions.shared.noticed(url, title: title)
             }
         let engineWatch = tab.changes(\.engineKind)
@@ -8272,7 +8304,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             history.forget(offer.key)
         }
         // Gone from History's list as well, as its own Delete does there.
-        if offer.frequent == nil, let url = offer.url { Diary.shared.forget(keys: [Diary.key(url)]) }
+        if offer.frequent == nil, let url = offer.url { diary.forget(keys: [Diary.key(url)]) }
         picked = nil
         query.pointed = nil
         query.acting = nil
@@ -9473,7 +9505,7 @@ extension Browser {
         if codeList?.tab == tab.id { codeList = nil; codeWatch.stop() }
         if loginWaiting?.tab == tab.id { loginWaiting = nil }
         outside.removeAll { $0.id == tab.id }
-        Diary.shared.closed(tab.id)
+        diary(for: tab).closed(tab.id)
         dropAsks(tab)
         tab.close()
     }
