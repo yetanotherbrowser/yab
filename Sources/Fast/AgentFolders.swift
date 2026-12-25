@@ -469,8 +469,10 @@ final class Folders: ObservableObject {
     }
     /// The folder of yours whose name is being typed, just made or Rename…
     @Published var naming: UUID?
-    /// The last folder selected in this window's column, for ⌘I.
-    @Published var focused: UUID?
+    /// The last folder selected in this window's column, for ⌘I. No view
+    /// draws it, so it is not published: every tab picked puts it down, and
+    /// that write had every folder row, space name and the column drawn again.
+    var focused: UUID?
     /// Rows put out of sight by a shut folder's minus, including opened
     /// tabs while focus is outside it. Kept by folder so list changes and
     /// unrelated selections cannot reveal them again.

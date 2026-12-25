@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Fast
@@ -29,6 +30,28 @@ struct FolderOpenTabsTests {
             #expect(w.seo.open)
             #expect(b.folderBook.place(of: inside)?.shown == true)
         }
+    }
+
+    /// A tab picked puts down the folder ⌘I was for. No row is drawn from
+    /// it, so no folder row or space name is told of it.
+    @Test func pickingATabPutsDownTheChosenFolderWithoutRedrawingTheFolders() throws {
+        let w = NestedFoldersBrowserTests.world()
+        defer { w.done() }
+        let b = w.browser
+        b.takeOwnFolders()
+        let first = try #require(w.tabs["hn"])
+        let second = try #require(w.tabs["sem"])
+        w.seo.open = true
+        b.select(first)
+        b.folderBook.refresh()
+        b.folderBook.focused = w.seo.id
+        var told = 0
+        let watch = b.folderBook.objectWillChange.sink { told += 1 }
+        defer { watch.cancel() }
+        b.select(second)
+        #expect(b.folderBook.focused == nil)
+        b.select(first)
+        #expect(told == 0)
     }
 
     @Test(arguments: [false, true])
