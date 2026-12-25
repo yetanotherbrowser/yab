@@ -2656,8 +2656,31 @@ final class Extensions: NSObject, ObservableObject {
             try? FileManager.default.removeItem(at: Extensions.folder(for: id))
             try? FileManager.default.removeItem(at: ExtensionFiles.kept(id))
             if let native = ChromiumExtensionPackages.existingUnpacked(id) { try? FileManager.default.removeItem(at: native) }
+            Extensions.reclaimChromiumPackages(id, signIn: signIn)
         }
         forgetData(of: id, context: context)
+    }
+
+    /// Drops what Chromium kept for an extension being removed, unless
+    /// another sign-in still has it. While an install or update is using the
+    /// package, the drop waits for it to finish; a reinstall keeps it.
+    static func reclaimChromiumPackages(_ id: String, signIn: UUID?, root: URL = Store.file("ChromiumPackages")) {
+        guard !installedOrPending(id, signIn: signIn) else { return }
+        guard ChromiumExtensions.packageInUse(id) else {
+            try? ChromiumExtensionPackages.remove(id, root: root)
+            return
+        }
+        Task { @MainActor in
+            while ChromiumExtensions.packageInUse(id), !installedOrPending(id, signIn: signIn) {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard !installedOrPending(id, signIn: signIn), !ChromiumExtensions.packageInUse(id) else { return }
+            try? ChromiumExtensionPackages.remove(id, root: root)
+        }
+    }
+
+    private static func installedOrPending(_ id: String, signIn: UUID?) -> Bool {
+        installedElsewhere(id, than: signIn) || (unread(signIn) ?? []).contains { $0.id == id }
     }
 
     /// Everything a removed extension kept, gone with it, as its card says
