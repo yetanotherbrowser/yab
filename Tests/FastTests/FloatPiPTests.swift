@@ -12,6 +12,16 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct FloatPiPTests {
+    /// WebKit pauses a hidden canvas video on an ordinary PiP exit.
+    /// Model the visible source window when testing an app return.
+    @MainActor
+    private final class FixtureWindow: NSWindow {
+        var reportsVisible = false
+        override var occlusionState: NSWindow.OcclusionState {
+            reportsVisible ? [.visible] : super.occlusionState
+        }
+    }
+
     @MainActor
     private final class Fixture {
         let browser: Browser
@@ -19,7 +29,7 @@ struct FloatPiPTests {
         let window: NSWindow
         let windowID = UUID()
 
-        init() {
+        init(visible: Bool) {
             browser = Browser(windowID: windowID)
             // This fixture exercises WebKit's native video PiP callbacks.
             tabs = [Tab(bench: true, factory: .webKitOnly), Tab(bench: true, factory: .webKitOnly)]
@@ -29,8 +39,10 @@ struct FloatPiPTests {
                 tab.go(to: URL(string: "about:blank#float-pip-\(i)")!)
             }
             browser.activeID = tabs[0].id
-            window = NSWindow(contentRect: NSRect(x: -30000, y: 0, width: 1000, height: 600),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+            let window = FixtureWindow(contentRect: NSRect(x: -30000, y: 0, width: 1000, height: 600),
+                                       styleMask: [.titled], backing: .buffered, defer: false)
+            window.reportsVisible = visible
+            self.window = window
             window.isReleasedWhenClosed = false
             let both = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
             for (i, tab) in tabs.enumerated() {
@@ -88,8 +100,8 @@ struct FloatPiPTests {
         try #require(try await condition(), "WebKit fixture did not settle")
     }
 
-    private func make() async throws -> Fixture {
-        let fixture = Fixture()
+    private func make(visible: Bool = false) async throws -> Fixture {
+        let fixture = Fixture(visible: visible)
         do {
             for (i, tab) in fixture.tabs.enumerated() {
                 let url = URL(string: "https://float-pip.test/watch/\(i)")!
@@ -297,6 +309,16 @@ struct FloatPiPTests {
         try await wait { try await gone(tab) }
     }
 
+    private func prepareAutomaticVideo(_ tab: Tab) async throws {
+        // Listed-site policy; the actual document remains the local fixture.
+        tab.setAddressOptimistically(URL(string: "https://vimeo.com/fixture")!)
+        tab.noisy = true
+        _ = try await run("const v=document.querySelector('video');v.muted=false;v.volume=.02;return true", in: tab)
+        try await wait {
+            (try await run("const v=document.querySelector('video');return v.played.length>0 && v.played.end(0)>=1", in: tab)) as? Bool == true
+        }
+    }
+
     /// The automatic path used to isolate and reparent the entire WKWebView,
     /// unlike the shortcut. Returning to its tab must use the same native
     /// video lifetime, with the document and its layout left on the stage.
@@ -308,13 +330,7 @@ struct FloatPiPTests {
         let oldMaster = fixture.browser.prefs.floatsOnLeave
         defer { fixture.browser.prefs.floatsOnLeave = oldMaster }
         fixture.browser.prefs.floatsOnLeave = true
-        // Listed-site policy; the actual document remains the local fixture.
-        tab.setAddressOptimistically(URL(string: "https://vimeo.com/fixture")!)
-        tab.noisy = true
-        _ = try await run("const v=document.querySelector('video');v.muted=false;v.volume=.02;return true", in: tab)
-        try await wait {
-            (try await run("const v=document.querySelector('video');return v.played.length>0 && v.played.end(0)>=1", in: tab)) as? Bool == true
-        }
+        try await prepareAutomaticVideo(tab)
         let box = try await run("return JSON.stringify(document.querySelector('video').getBoundingClientRect())", in: tab) as? String
         let frame = web.frame
         fixture.browser.activeID = tab.id
@@ -332,6 +348,44 @@ struct FloatPiPTests {
         // Wait for the same DOM endpoint as the other native close controls.
         try await wait { try await gone(tab) }
         #expect(try await gone(tab))
+    }
+
+    /// #1449: the app comes back after take but before WebKit's video has
+    /// moved into the panel. The original window must give clicks back to
+    /// the page, and the next presentation must still work.
+    @Test func returningBeforeTheVideoMovesIntoThePanelRestoresPageClicks() async throws {
+        let fixture = try await make(visible: true)
+        defer { fixture.close() }
+        let browser = fixture.browser, tab = fixture.tabs[0]
+        let oldMaster = browser.prefs.floatsOnLeave
+        defer { browser.prefs.floatsOnLeave = oldMaster }
+        browser.prefs.floatsOnLeave = true
+        try await prepareAutomaticVideo(tab)
+        let root = try #require(fixture.window.contentView)
+        let point = NSPoint(x: 240, y: root.bounds.height - 135) // Center of the first video.
+        let original = try #require(root.hitTest(point))
+        browser.floater.benchHoldArrival = true
+        browser.leftNow()
+        try await wait { browser.picturing != nil }
+        let picture = try #require(browser.picturing)
+        try #require(!tab.pictureInPicture && picture.view.window === fixture.window)
+        try #require(root.hitTest(point) === picture.view)
+
+        browser.appBack()
+        browser.floater.benchHoldArrival = false
+        #expect(!browser.floater.showing && browser.picturing == nil)
+        try await wait { browser.pendingVideoRequestsForBench == 0 && picture.view.window == nil }
+        #expect(root.hitTest(point) === original)
+        try await wait { (try await run("return heard.join(',')", in: tab)) as? String == "enter:window,leave" }
+
+        #expect(try await run("return !document.querySelector('video').paused", in: tab) as? Bool == true)
+        browser.leftNow()
+        try await wait { tab.pictureInPicture && browser.floating == tab.id }
+        browser.appBack()
+        try await wait { !tab.pictureInPicture && browser.floating == nil }
+        try await wait { try await gone(tab) }
+        try await wait { (try await run("return heard.join(',')", in: tab)) as? String == "enter:window,leave,enter:window,leave" }
+        #expect(root.hitTest(point) === original)
     }
 
     /// ⇧⌘P on a paused video puts it out too, as the system browser's button does:
