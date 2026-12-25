@@ -173,10 +173,7 @@ enum SharedPins {
         let loose = shape.tabs.indices.filter { shape.tabs[$0].pin == nil }
         guard loose.count != shape.tabs.count else { return shape }
         let at = Dictionary(uniqueKeysWithValues: loose.enumerated().map { ($1, $0) })
-        let pairs = (shape.pairs ?? []).compactMap { pair -> Session.Pair? in
-            guard let a = at[pair.first], let b = at[pair.second] else { return nil }
-            return Session.Pair(first: a, second: b, share: pair.share)
-        }
+        let pairs = (shape.pairs ?? []).compactMap { $0.remapped { at[$0] } }
         return Session.Shape(tabs: loose.map { shape.tabs[$0] }, front: shape.front.flatMap { at[$0] }, pairs: pairs.isEmpty ? nil : pairs)
     }
 
@@ -193,8 +190,8 @@ enum SharedPins {
         let front = first.front.flatMap { at in
             at < 0 ? min(-1 - at, count - 1) : first.tabs.indices.contains(at) ? at + count : nil
         }
-        let own = (pinPairs ?? []).filter { $0.first < count && $0.second < count && $0.first >= 0 && $0.second >= 0 }
-        let pairs = own + (first.pairs ?? []).map { Session.Pair(first: $0.first + count, second: $0.second + count, share: $0.share) }
+        let own = (pinPairs ?? []).compactMap { $0.remapped { (0..<count).contains($0) ? $0 : nil } }
+        let pairs = own + (first.pairs ?? []).compactMap { $0.remapped { $0 + count } }
         return Session.Shape(tabs: pins + first.tabs, front: front, pairs: pairs.isEmpty ? nil : pairs)
     }
 
@@ -203,10 +200,7 @@ enum SharedPins {
     nonisolated static func pinPairs(_ shape: Session.Shape) -> [Session.Pair] {
         let pinned = shape.tabs.indices.filter { shape.tabs[$0].pin != nil }
         let at = Dictionary(uniqueKeysWithValues: pinned.enumerated().map { ($1, $0) })
-        return (shape.pairs ?? []).compactMap { pair in
-            guard let a = at[pair.first], let b = at[pair.second] else { return nil }
-            return Session.Pair(first: a, second: b, share: pair.share)
-        }
+        return (shape.pairs ?? []).compactMap { $0.remapped { at[$0] } }
     }
 
     /// The first space's row as sync brings it, apart again: its pins for
@@ -217,10 +211,7 @@ enum SharedPins {
         let loose = shape.tabs.indices.filter { shape.tabs[$0].pin == nil }
         let at = Dictionary(uniqueKeysWithValues: loose.enumerated().map { ($1, $0) })
         let front = shape.front.flatMap { front in pinned.firstIndex(of: front).map { -1 - $0 } ?? at[front] }
-        let pairs = (shape.pairs ?? []).compactMap { pair -> Session.Pair? in
-            guard let a = at[pair.first], let b = at[pair.second] else { return nil }
-            return Session.Pair(first: a, second: b, share: pair.share)
-        }
+        let pairs = (shape.pairs ?? []).compactMap { $0.remapped { at[$0] } }
         return (pinned.map { shape.tabs[$0] }, Session.Shape(tabs: loose.map { shape.tabs[$0] }, front: front, pairs: pairs.isEmpty ? nil : pairs))
     }
 
@@ -272,17 +263,18 @@ enum SharedPins {
         // one of its tabs differently. A tab can be in only one pair.
         let pairs = (row.pairs ?? []).filter {
             row.tabs.indices.contains($0.first) && row.tabs.indices.contains($0.second)
-        }.map {
-            Session.Pair(first: $0.first + pins.tabs.count, second: $0.second + pins.tabs.count, share: $0.share)
+        }.compactMap {
+            $0.remapped { $0 + pins.tabs.count }
         } + (pins.pairs ?? []).filter {
             pins.tabs.indices.contains($0.first) && pins.tabs.indices.contains($0.second)
         }
         var paired = Set<Int>()
         let kept = pairs.compactMap { pair -> Session.Pair? in
-            guard let a = indices[pair.first], let b = indices[pair.second], a != b,
-                  !paired.contains(a), !paired.contains(b) else { return nil }
-            paired.formUnion([a, b])
-            return Session.Pair(first: a, second: b, share: pair.share)
+            guard let mapped = pair.remapped({ indices[$0] }) else { return nil }
+            let members = [mapped.first, mapped.second] + (mapped.more ?? [])
+            guard members.allSatisfy({ !paired.contains($0) }) else { return nil }
+            paired.formUnion(members)
+            return mapped
         }
         return Session.Shape(tabs: tabs, front: joined.front.flatMap { indices[$0] }, pairs: kept.isEmpty ? nil : kept)
     }
@@ -308,6 +300,7 @@ enum SharedPins {
         var pin: String?
         var name: String?
         var customMark: String?
+        var note: String?
         var pair: PairMark?
 
         init(_ entry: Session.Entry) {
@@ -315,13 +308,18 @@ enum SharedPins {
             pin = entry.pin
             name = entry.name
             customMark = entry.customMark
+            note = entry.note
         }
     }
 
     struct PairMark: Equatable {
         var first: String?
         var second: String?
+        var more: [String?]
         var share: Double
+        var name: String?
+        var customMark: String?
+        var sizes: [Double]?
     }
 
     /// Pair membership and its divider are shared metadata too. A pair can
@@ -329,9 +327,13 @@ enum SharedPins {
     static func marks(_ entries: [Session.Entry], pairs: [Session.Pair]) -> [Mark] {
         var marks = entries.map(Mark.init)
         for pair in pairs where entries.indices.contains(pair.first) && entries.indices.contains(pair.second) {
-            let mark = PairMark(first: entries[pair.first].id, second: entries[pair.second].id, share: pair.share)
-            marks[pair.first].pair = mark
-            marks[pair.second].pair = mark
+            let members = [pair.first, pair.second] + (pair.more ?? [])
+            guard members.allSatisfy({ entries.indices.contains($0) }) else { continue }
+            let mark = PairMark(first: entries[pair.first].id, second: entries[pair.second].id,
+                                more: (pair.more ?? []).map { entries[$0].id }, share: pair.share,
+                                name: pair.name, customMark: pair.customMark,
+                                sizes: pair.sizes.map { sizes in members.map { sizes[$0] ?? 1 } })
+            for member in members { marks[member].pair = mark }
         }
         return marks
     }
@@ -467,7 +469,9 @@ extension Browser {
         guard let url = URL(string: entry.url) else { return nil }
         let tab = Tab(id: Tab.returning(entry.id), configuration: Web.configuration(store: Spaces.store(for: Space.pinsID)), engine: entry.restoredEngine)
         prepare(tab)
-        tab.restore(url: url, title: entry.title)
+        if !takeNote(entry.note, at: url, into: tab) {
+            tab.restore(url: url, title: entry.title)
+        }
         tab.pin = entry.pin ?? Tab.monogram(for: url)
         tab.name = entry.name
         tab.customMark = entry.customMark
@@ -518,8 +522,13 @@ extension Browser {
         var row = back
         row.tabs = shared + back.tabs.filter { tab in !stray.contains { $0 === tab } }
         let ids = Set(row.tabs.map(\.id))
-        let paired = Set(back.pairs.flatMap { [$0.first, $0.second] })
-        row.pairs = back.pairs + sharedPairs.filter { ids.contains($0.first) && ids.contains($0.second) && !paired.contains($0.first) && !paired.contains($0.second) }
+        var paired = Set(back.pairs.flatMap(\.members))
+        let joined = sharedPairs.filter { pair in
+            guard pair.members.allSatisfy({ ids.contains($0) && !paired.contains($0) }) else { return false }
+            paired.formUnion(pair.members)
+            return true
+        }
+        row.pairs = back.pairs + joined
         if let at = back.sharedFront, front == nil || !row.tabs.contains(where: { $0.id == front }), shared.indices.contains(at) {
             front = shared[at].id
         }
@@ -715,7 +724,8 @@ extension Browser {
                 if tab.name != entry.name { tab.name = entry.name }
                 if tab.customMark != entry.customMark { tab.customMark = entry.customMark }
                 tab.takeHome(entry)
-                if addresses, tab.asleep, tab.id != activeID, let url = URL(string: entry.url), tab.pending != url {
+                if let url = URL(string: entry.url), !takeNote(entry.note, at: url, into: tab),
+                   addresses, tab.asleep, tab.id != activeID, tab.pending != url {
                     tab.restore(url: url, title: entry.title)
                 }
                 next.append(tab)
@@ -730,12 +740,12 @@ extension Browser {
         })
         let restored = Pair.restore(savedPairs, made: made)
         let sharedIDs = Set(mine.map(\.id) + next.map(\.id))
-        let pairedIDs = Set(restored.flatMap { [$0.first, $0.second] })
+        let pairedIDs = Set(restored.flatMap(\.members))
         // Replace the shared pins' pairs, including an explicit separation;
         // leave this window's other splits alone.
-        let retained = pairs.filter {
-            !(sharedIDs.contains($0.first) && sharedIDs.contains($0.second))
-                && !pairedIDs.contains($0.first) && !pairedIDs.contains($0.second)
+        let retained = pairs.filter { pair in
+            !pair.members.allSatisfy { sharedIDs.contains($0) }
+                && pair.members.allSatisfy { !pairedIDs.contains($0) }
         }
         // Gone elsewhere: closed here, but a call or an agent's work in one
         // stays, a tab of the row it is in.
@@ -753,9 +763,9 @@ extension Browser {
             pairs = retained + restored
         } else {
             let here = Set(tabs.map(\.id))
-            pairs = retained + restored.filter { here.contains($0.first) && here.contains($0.second) }
+            pairs = retained + restored.filter { $0.members.allSatisfy(here.contains) }
             parked[Space.pinsID] = Parked(tabs: next.filter { tab in !tabs.contains { $0 === tab } }, active: nil,
-                                         pairs: restored.filter { !here.contains($0.first) || !here.contains($0.second) }, order: next.map(\.id))
+                                         pairs: restored.filter { !$0.members.allSatisfy(here.contains) }, order: next.map(\.id))
         }
         writeSession(now: true)
     }

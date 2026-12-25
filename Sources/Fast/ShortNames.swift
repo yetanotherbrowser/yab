@@ -43,8 +43,8 @@ final class ShortNames: ObservableObject {
     /// What a kept tab's row says in place of its title, or nil for the
     /// title as it is. The rule's answer at once; the model's once it has
     /// one, the tab told so it draws again.
-    func name(for tab: Tab) -> String? {
-        guard Self.enabled, tab.kept, tab.name == nil, tab.live == nil, let url = tab.address, let host = url.host(), !tab.title.isEmpty else { return nil }
+    func name(for tab: Tab, inSplit: Bool = false) -> String? {
+        guard !tab.shy, Self.enabled, (tab.kept || inSplit), tab.name == nil, tab.live == nil, let url = tab.address, let host = url.host(), !tab.title.isEmpty else { return nil }
         let ruled = MarkdownLink.title(tab.title, host: host)
         guard ruled.count > Self.long else { return ruled == tab.title ? nil : ruled }
         let key = Self.key(url, ruled)
@@ -80,10 +80,13 @@ final class ShortNames: ObservableObject {
     /// row drawn now has its old name go to dust first, while it still
     /// shows it, then the new one comes in behind (Rename.swift).
     private func landed(_ name: String, key: String, for tab: Tab?) {
+        // A private tab must never enter the persistent title cache, even if
+        // a request finishes after the tab changes its place in the window.
+        guard let tab, !tab.shy else { return }
         // An answer belongs to the address and title it was asked for. A
         // navigation, a hand-written name or switching the feature off
         // while it worked must not animate a different row.
-        if !name.isEmpty, let tab, Self.enabled, tab.kept, tab.name == nil,
+        if !name.isEmpty, Self.enabled, tab.kept, tab.name == nil,
            let url = tab.address, let host = url.host(),
            Self.key(url, MarkdownLink.title(tab.title, host: host)) == key,
            let browser = BrowserWindows.shared.browsers.first(where: { $0.tabs.contains { $0 === tab } }),
@@ -93,14 +96,14 @@ final class ShortNames: ObservableObject {
         known[key] = name
         if known.count > 800 { known = Dictionary(uniqueKeysWithValues: known.suffix(600).map { ($0.key, $0.value) }) }
         save()
-        tab?.objectWillChange.send()
+        tab.objectWillChange.send()
     }
 
     /// A test run's stand-in for the model (bench "tidy-name"): this name
     /// for the kept tab, by the same way an answer lands. False when the
     /// tab has no title to tidy.
     func stand(_ name: String, for tab: Tab) -> Bool {
-        guard Store.testing, Self.enabled, tab.kept, tab.name == nil, let url = tab.address, let host = url.host(), !tab.title.isEmpty else { return false }
+        guard Store.testing, !tab.shy, Self.enabled, tab.kept, tab.name == nil, let url = tab.address, let host = url.host(), !tab.title.isEmpty else { return false }
         Rename.warm()
         landed(name, key: Self.key(url, MarkdownLink.title(tab.title, host: host)), for: tab)
         return true

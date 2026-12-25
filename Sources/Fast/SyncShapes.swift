@@ -14,7 +14,7 @@ import SyncKit
 // - tab: every written tab of every space, by its own id (Session.Entry.id);
 //   `parent` is its space. A closed tab stays closed (removalWins).
 // - folder: a folder of yours, a search's or one of today's, by its Nest id.
-// - pair: two tabs side by side, by both their ids.
+// - pair: a split, keyed by its first two tab ids.
 // - bookmark: each bookmark and folder of bookmarks; `parent` is its folder
 //   or "root".
 // - setting: one per key of the allowed list.
@@ -473,7 +473,7 @@ enum SyncShapes {
                                    name: entry.name, seen: entry.seen, kept: entry.kept == true, folder: entry.folder,
                                    live: entry.live.flatMap { try? Value(encoding: $0) }, customMark: entry.customMark,
                                    depth: entry.depth, home: entry.home, homeTitle: entry.homeTitle,
-                                   device: owner[id] ?? device).fields
+                                   device: owner[id] ?? device, note: entry.note).fields
                 // A folder is written on each of its tabs; it is one record,
                 // standing where its first tab stands. The folders it is in,
                 // written on its tabs as a path, are records too, each saying
@@ -491,11 +491,22 @@ enum SyncShapes {
                                                  customMark: entry.folderMark, color: entry.folderColor, folder: path.last?.id).fields
                 }
             }
+            func tabID(_ index: Int) -> String? {
+                shape.tabs.indices.contains(index) ? shape.tabs[index].id : nil
+            }
             for pair in shape.pairs ?? [] {
-                guard shape.tabs.indices.contains(pair.first), shape.tabs.indices.contains(pair.second),
-                      let a = shape.tabs[pair.first].id, let b = shape.tabs[pair.second].id
-                else { continue }
-                let value = SyncPair(first: a, second: b, space: parent, share: pair.share)
+                let indices = [pair.first, pair.second] + (pair.more ?? [])
+                let ids = indices.compactMap(tabID)
+                guard Set(ids).count == indices.count, pair.share.isFinite else { continue }
+                var value = SyncPair(first: ids[0], second: ids[1], space: parent, share: pair.share)
+                value.more = Array(ids.dropFirst(2))
+                value.minimized = pair.minimized.flatMap(tabID)
+                value.parked = (pair.parked ?? []).compactMap(tabID)
+                value.name = pair.name
+                value.customMark = pair.customMark
+                for (index, id) in zip(indices, ids) {
+                    if let size = pair.sizes?[index], size.isFinite, size > 0 { value.sizes[id] = size }
+                }
                 pairs[value.id] = value.fields
             }
         }
@@ -606,6 +617,9 @@ enum SyncShapes {
         let ordered = pins + kept + today
         let entries = ordered.map { tab -> Session.Entry in
             let folder = tab.folder.flatMap { byFolder[$0] }
+            // A record from before notes synced can still have the local
+            // note's address. Never overwrite that document with a missing field.
+            let note = NotePage.matches(URL(string: tab.url)) ? tab.note ?? local[tab.id]?.note : nil
             return Session.Entry(
                 url: tab.url,
                 title: tab.title,
@@ -630,17 +644,25 @@ enum SyncShapes {
                 id: tab.id,
                 depth: tab.depth,
                 home: tab.home,
-                homeTitle: tab.homeTitle)
+                homeTitle: tab.homeTitle,
+                note: note)
         }
         let at = Dictionary(ordered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        var used = Set<Int>()
-        let kept2 = pairs.compactMap(SyncPair.init).filter { $0.space == parent }.sorted { $0.id < $1.id }.compactMap { pair -> Session.Pair? in
-            guard let a = at[pair.first], let b = at[pair.second], !used.contains(a), !used.contains(b) else { return nil }
-            used.formUnion([a, b])
-            return Session.Pair(first: a, second: b, share: pair.share)
+        let splits = SyncPair.inRow(pairs, space: parent, tabs: Set(at.keys)).compactMap { pair -> Session.Pair? in
+            guard let first = at[pair.first], let second = at[pair.second] else { return nil }
+            var sizes: [Int: Double] = [:]
+            for (id, size) in pair.sizes {
+                if let index = at[id] { sizes[index] = size }
+            }
+            return Session.Pair(first: first, second: second, share: pair.share,
+                                minimized: pair.minimized.flatMap { at[$0] },
+                                more: pair.more.isEmpty ? nil : pair.more.compactMap { at[$0] },
+                                parked: pair.parked.isEmpty ? nil : pair.parked.compactMap { at[$0] },
+                                name: pair.name, customMark: pair.customMark,
+                                sizes: sizes.isEmpty ? nil : sizes)
         }
         let placed = front.flatMap { $0 < 0 ? $0 : active.flatMap { at[$0] } }
-        return Session.Shape(tabs: entries, front: placed, pairs: kept2.isEmpty ? nil : kept2)
+        return Session.Shape(tabs: entries, front: placed, pairs: splits.isEmpty ? nil : splits)
     }
 
     // MARK: Bookmarks

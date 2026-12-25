@@ -70,8 +70,8 @@ enum PinList {
         }
         // A pinned pair's card: its two halves, each opening the pair with
         // it in front (PinPairs.swift).
-        if let mate = browser.pinMate(of: tab), let pair = browser.pinPair(of: tab.id) {
-            return done([tab, mate].map { half in
+        if browser.pinMate(of: tab) != nil, let pair = browser.pinPair(of: tab.id) {
+            return done(browser.pinMembers(of: tab).map { half in
                 let host = (half.pending ?? half.address)?.host()
                 let site = host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? ""
                 return PinItem(id: "half:" + half.id.uuidString, title: half.rowLabel,

@@ -329,6 +329,39 @@ struct SharedPinsTests {
         }
     }
 
+    @MainActor @Test func aMultiPaneFavoriteStaysTogetherAcrossSpaces() throws {
+        let world = World()
+        defer { world.close() }
+        let browser = world.browser
+        browser.splitBook.place = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let work = world.space("Favorite Work")
+        world.share(true)
+        let before = browser.open(URL(string: "https://favorite.test/before")!, foreground: false)
+        browser.pin(before)
+        let a = browser.open(URL(string: "https://favorite.test/a")!, foreground: true)
+        let b = browser.open(URL(string: "https://favorite.test/b")!, foreground: false)
+        let c = browser.open(URL(string: "https://favorite.test/c")!, foreground: false)
+        browser.split(b, with: a)
+        browser.split(c, with: a)
+        let split = try #require(browser.pair(of: a.id))
+        #expect(split.members.count == 3 && browser.canPinPair(split))
+        browser.pinPair(split, cell: 0)
+        #expect(split.members.allSatisfy { browser.tab(id: $0)?.everywhere != nil })
+        #expect(browser.gridPins.map(\.id) == [a.id, before.id])
+        #expect(browser.pinMembers(of: a).map(\.id) == split.members)
+        browser.movePinGroup(a, toCell: 1)
+        #expect(browser.gridPins.map(\.id) == [before.id, a.id])
+        browser.writePins(now: true)
+        let saved = try #require(Session.read(space: Space.pinsID).pairs?.first)
+        #expect(saved.more?.count == 1)
+        browser.switchSpace(to: work)
+        #expect(browser.pinPair(of: a.id)?.members == split.members)
+        #expect(browser.gridPins.map(\.id) == [before.id, a.id])
+        browser.unpinPair(split)
+        #expect(split.members.allSatisfy { browser.tab(id: $0)?.pin == nil })
+        #expect(browser.pair(of: a.id)?.members == split.members)
+    }
+
     // MARK: a window
 
     @MainActor @Test func theSharedPinsGoAlongAndAreParkedInASpaceWithItsOwnSignIns() throws {

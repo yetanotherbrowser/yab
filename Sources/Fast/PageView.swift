@@ -221,6 +221,12 @@ final class PageView: QuietWebView, NSTextContent {
         // WebKit showed the menu (readBeforeMenu): a row put into a menu
         // already up is drawn over its neighbors.
         let read = Self.currentMenuWords(menuWords, source: source)
+        if menu.items.contains(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierSearchWeb" }) {
+            menu.addItem(noteMenu("Send Selection to Note", action: #selector(sendSelectionToNote(_:))))
+        }
+        if menu.items.contains(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierOpenLinkInNewWindow" }) {
+            menu.addItem(noteMenu("Send Link to Note", action: #selector(sendLinkToNote(_:))))
+        }
         menuWords = nil
         let goTo = { [weak self] (words: String) in
             guard let self, let item = SelectedURLMenu.insert(words, source: source, into: menu, target: self,
@@ -400,6 +406,39 @@ final class PageView: QuietWebView, NSTextContent {
     static let splitLinkID = "YabOpenLinkInSplitView"
     /// Puts a link in Split View beside this page's tab.
     var onSplitLink: ((URL) -> Void)?
+    var onSendNote: ((String, Bool, UUID) -> Void)?
+    var onNoteChoices: (() -> [NoteDestination])?
+
+    private func noteMenu(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: title)
+        for note in onNoteChoices?() ?? [] {
+            let row = NSMenuItem(title: note.title, action: action, keyEquivalent: "")
+            row.target = self
+            row.representedObject = note.id
+            menu.addItem(row)
+        }
+        if menu.items.isEmpty {
+            let empty = NSMenuItem(title: "No named notes", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        }
+        item.submenu = menu
+        return item
+    }
+
+    @objc private func sendSelectionToNote(_ item: NSMenuItem) {
+        guard let destination = item.representedObject as? UUID else { return }
+        let words = selection ?? Self.webKitSelection(of: self)
+        if !words.isEmpty { onSendNote?(words, false, destination) }
+    }
+
+    @objc private func sendLinkToNote(_ item: NSMenuItem) {
+        if let destination = item.representedObject as? UUID, let link = currentContextLink,
+           ["http", "https"].contains(link.scheme?.lowercased() ?? "") {
+            onSendNote?(link.absoluteString, true, destination)
+        }
+    }
 
     /// The link menu's Open Link in Private Window, under Open in Split
     /// View: a private window of its own, as ⇧⌘N opens. Not from a private

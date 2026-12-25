@@ -28,6 +28,205 @@ struct SplitPinCloseTests {
     private let held = URL(string: "https://example.test/held")!
     private let page = URL(string: "https://example.test/page")!
 
+    @Test(arguments: [0, 1, 2])
+    func draggingAnyPanePinsTheWholeSplitAndCmdWClosesIt(pane: Int) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let a = browser.open(held, foreground: true)
+        let b = browser.open(page, foreground: false)
+        let c = browser.open(URL(string: "https://example.test/third")!, foreground: false)
+        browser.split(b, with: a)
+        browser.split(c, with: a)
+        try await settle(browser)
+        let split = try #require(browser.pair(of: a.id))
+        let pages = [a, b, c]
+        #expect(browser.pinDraggedSplit(pages[pane], cell: 0))
+        #expect(pages.allSatisfy { $0.pin != nil })
+        #expect(browser.pinPair(of: a.id)?.members == split.members)
+        browser.select(pages[pane])
+        browser.shut([pages[pane]], byKey: true)
+        try await settle(browser)
+        #expect(pages.allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: a.id)?.members == split.members)
+        #expect(browser.active === landing)
+    }
+
+    @Test func cmdWOnAPinnedSplitPutsDownEveryPane() async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let a = browser.open(held, foreground: true)
+        let b = browser.open(page, foreground: false)
+        let c = browser.open(URL(string: "https://example.test/third")!, foreground: false)
+        browser.split(b, with: a)
+        browser.split(c, with: a)
+        try await settle(browser)
+        let split = try #require(browser.pair(of: a.id))
+        browser.pinPair(split)
+        browser.select(a)
+        browser.shut([a], byKey: true)
+        try await settle(browser)
+        #expect([a, b, c].allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: a.id)?.members == split.members)
+        #expect(browser.active === landing)
+    }
+
+    /// Keyboard close acts on the focused pinned split even if the caller's
+    /// selection contains only part of its panes. This is the failure mode
+    /// that made a 3+ pane split close one pane at a time.
+    @Test(arguments: [0, 1, 2])
+    func cmdWOnAnyPinnedPaneClosesAndRestoresTheWholeSplitWithPartialSelection(focusedPane: Int) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let a = browser.open(held, foreground: true)
+        let b = browser.open(page, foreground: false)
+        let c = browser.open(URL(string: "https://example.test/third")!, foreground: false)
+        let pages = [a, b, c]
+        browser.split(b, with: a)
+        browser.split(c, with: a)
+        try await settle(browser)
+        let split = try #require(browser.pair(of: a.id))
+        browser.pinPair(split)
+
+        let focused = pages[focusedPane]
+        browser.select(focused)
+        let partialSelection = [focused, pages[(focusedPane + 1) % pages.count]]
+        browser.shut(partialSelection, byKey: true)
+        try await settle(browser)
+
+        #expect(pages.allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: focused.id)?.members == split.members)
+        #expect(browser.active === landing)
+
+        browser.select(focused)
+        try await settle(browser)
+        #expect(pages.allSatisfy { $0.pin != nil && !$0.asleep })
+        #expect(browser.pair(of: focused.id)?.members == split.members)
+    }
+
+    /// The sidebar pin command receives the current picked tabs, which may
+    /// include all three panes. Keep the extra member through the pin file,
+    /// then exercise the exact ⌘W selection route used by the key handler.
+    @Test(arguments: [0, 1, 2])
+    func pinPickedThreePaneSplitThenCmdWClosesWholeGroup(focusedPane: Int) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let pages = [
+            browser.open(held, foreground: true),
+            browser.open(page, foreground: false),
+            browser.open(URL(string: "https://example.test/third")!, foreground: false),
+        ]
+        browser.split(pages[1], with: pages[0])
+        browser.split(pages[2], with: pages[0])
+        try await settle(browser)
+        let original = try #require(browser.pair(of: pages[0].id))
+        browser.select(pages[focusedPane])
+
+        browser.pin(pages)
+        try await settle(browser)
+        let pinned = try #require(browser.pinPair(of: pages[focusedPane].id))
+        #expect(pinned.members == original.members)
+        #expect(pages.allSatisfy { $0.pin != nil })
+        let saved = Session.read(space: browser.spaceID, window: id)
+        let written = try #require(saved.pairs?.first)
+        #expect(written.more?.count == 1)
+
+        browser.shut(browser.chosen, byKey: true)
+        try await settle(browser)
+        #expect(pages.allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: pages[focusedPane].id)?.members == original.members)
+        #expect(browser.active === landing)
+    }
+
+    /// A close reaching Browser.close directly must still put down the
+    /// entire 3+ pane pin. This is the fallback path that previously parked
+    /// one pane at a time until only two members remained.
+    @Test(arguments: [0, 1, 2])
+    func directCloseOnAnyPinnedThreePaneMemberPutsDownWholeGroup(focusedPane: Int) async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let pages = [
+            browser.open(held, foreground: true),
+            browser.open(page, foreground: false),
+            browser.open(URL(string: "https://example.test/third")!, foreground: false),
+        ]
+        browser.split(pages[1], with: pages[0])
+        browser.split(pages[2], with: pages[0])
+        try await settle(browser)
+        let original = try #require(browser.pair(of: pages[0].id))
+        browser.pinPair(original)
+        browser.select(pages[focusedPane])
+
+        browser.close(pages[focusedPane])
+        try await settle(browser)
+
+        #expect(pages.allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: pages[focusedPane].id)?.members == original.members)
+        #expect(browser.active === landing)
+    }
+
+    /// The close path must count every member, including a pane on the
+    /// minimized shelf. Only two visible panes used to take the legacy
+    /// two-pane branch and drop the third member from the stored pin.
+    @Test func initiallyPinningAndClosingSplitWithParkedThirdPaneKeepsAllMembers() async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let pages = [
+            browser.open(held, foreground: true),
+            browser.open(page, foreground: false),
+            browser.open(URL(string: "https://example.test/third")!, foreground: false),
+        ]
+        browser.split(pages[1], with: pages[0])
+        browser.split(pages[2], with: pages[0])
+        try await settle(browser)
+        let original = try #require(browser.pair(of: pages[0].id))
+        #expect(original.members.count == 3)
+        #expect(browser.setPaneParked(pages[2].id, parked: true))
+        #expect(browser.pair(of: pages[0].id)?.visible.count == 2)
+
+        browser.pin(pages[0])
+        try await settle(browser)
+        #expect(browser.pinPair(of: pages[0].id)?.members == original.members)
+        browser.select(pages[0])
+        browser.close(pages[0])
+        try await settle(browser)
+
+        #expect(pages.allSatisfy { $0.pin != nil && $0.asleep })
+        #expect(browser.pinPair(of: pages[0].id)?.members == original.members)
+        #expect(browser.active === landing)
+
+        browser.select(pages[0])
+        try await settle(browser)
+        #expect(pages.allSatisfy { $0.pin != nil })
+        #expect(browser.pair(of: pages[0].id)?.members == original.members)
+    }
+
+    @Test func cmdWOnASidebarPinnedSplitPutsDownEveryPane() async throws {
+        let (browser, id) = window()
+        defer { forget(id) }
+        let landing = browser.open(URL(string: "https://example.test/landing")!, foreground: false)
+        let a = browser.open(held, foreground: true)
+        let b = browser.open(page, foreground: false)
+        let c = browser.open(URL(string: "https://example.test/third")!, foreground: false)
+        browser.split(b, with: a)
+        browser.split(c, with: a)
+        try await settle(browser)
+        let split = try #require(browser.pair(of: a.id))
+        browser.keepTabs([a])
+        #expect([a, b, c].allSatisfy { $0.kept })
+        browser.select(a)
+        browser.shut([a], byKey: true)
+        try await settle(browser)
+        #expect([a, b, c].allSatisfy { $0.kept && $0.asleep })
+        #expect(browser.storedSplit(of: a.id)?.members == split.members)
+        #expect(browser.active === landing)
+    }
+
     /// A pin or kept tab in a pair itself, as Arc's splits brought in make
     /// one (SpaceImport.adopt) and older sessions hold: ⌘W puts it down,
     /// out of the pair, and the other half has the width.

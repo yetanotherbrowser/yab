@@ -44,6 +44,66 @@ struct SyncShapesTests {
         #expect(back.pairs?.first?.first == 4 && back.pairs?.first?.second == 5 && back.pairs?.first?.share == 0.4)
     }
 
+    @Test func notesKeepTheirContentsOnAFreshMacAndThroughAnOlderRecord() throws {
+        let space = UUID()
+        let saved = "yab-doc-v1:" + Data(#"{"type":"doc","content":[{"type":"text","text":"Draft"}]}"#.utf8).base64EncodedString()
+        let note = Session.Entry(url: NotePage.url(UUID()).absoluteString, title: "Draft", kept: true, id: "draft", note: saved)
+        let shape = Session.Shape(tabs: [note, entry(1)], active: 0)
+        var out = SyncShapes.rows([space: shape], orders: [:])
+        func read(here: Session.Shape) throws -> Session.Shape {
+            SyncShapes.row(space, tabs: try records(SyncShapes.tab, out.tabs), folders: [], pairs: [], here: here)
+        }
+        let fresh = try read(here: .init(tabs: [], front: nil))
+        #expect(fresh.tabs.map(\.note) == [saved, nil])
+        #expect(out.tabs["tab-1"]?["note"] == nil)
+
+        // An older writer has no note field. An intentional empty note does.
+        out.tabs["draft"]?["note"] = nil
+        #expect(try read(here: shape).tabs.first?.note == saved)
+        out.tabs["draft"]?["note"] = .string("")
+        #expect(try read(here: shape).tabs.first?.note == "")
+    }
+
+    @Test func splitLayoutFollowsTabIDsThroughSyncAndReordering() throws {
+        let space = UUID()
+        let pair = Session.Pair(first: 0, second: 1, share: 0.4, minimized: 2, more: [2, 3], parked: [3],
+                                name: "Research", sizes: [0: 0.8, 1: 1.2, 2: 1.5, 3: 0.5])
+        let shape = Session.Shape(tabs: (0..<4).map { entry($0) }, active: 0, pairs: [pair])
+        var out = SyncShapes.rows([space: shape], orders: [:])
+        out.tabs["tab-3"]?["order"] = "0"
+        let tabs = try records(SyncShapes.tab, out.tabs)
+        let pairs = try records(SyncShapes.pair, out.pairs)
+        let back = SyncShapes.row(space, tabs: tabs, folders: [], pairs: pairs, here: shape)
+        #expect(back.tabs.compactMap(\.id) == ["tab-3", "tab-0", "tab-1", "tab-2"])
+        let split = try #require(back.pairs?.first)
+        #expect(split.first == 1 && split.second == 2 && split.share == 0.4)
+        #expect(split.more == [3, 0])
+        #expect(split.minimized == 3 && split.parked == [0])
+        #expect(split.name == "Research")
+        #expect(split.sizes == [1: 0.8, 2: 1.2, 3: 1.5, 0: 0.5])
+        #expect(SyncShapes.rows([space: back], orders: [:]).pairs == out.pairs)
+
+        // A later page of sync may hold the last tab. Never publish a smaller group in its place.
+        let partial = tabs.filter { $0.id != "tab-3" }
+        #expect(SyncShapes.row(space, tabs: partial, folders: [], pairs: pairs, here: shape).pairs == nil)
+    }
+
+    @Test func anExtraPaneOwnedByAnotherMacKeepsItsSplitDuringSave() throws {
+        let space = UUID()
+        let shape = Session.Shape(tabs: [entry(1, kept: true), entry(2, kept: true), entry(3)], active: 0,
+                                  pairs: [.init(first: 0, second: 1, share: 0.5, more: [2])])
+        let source = try Journal(path: nil, device: "source")
+        _ = try SyncCenter.receive([], into: source, localRows: [space: shape], device: "source")
+        let records = source.all(SyncShapes.tab) + source.all(SyncShapes.pair)
+        let other = try Journal(path: nil, device: "other")
+        _ = try SyncCenter.receive(records.map { ($0, 1) }, into: other, localRows: nil, device: "other")
+        let local = SyncShapes.row(space, tabs: other.all(SyncShapes.tab), folders: [], pairs: other.all(SyncShapes.pair),
+                                   here: .init(tabs: [], front: nil), device: "other")
+        #expect(local.tabs.count == 2 && local.pairs == nil)
+        _ = try SyncCenter.receive([], into: other, localRows: [space: local], device: "other")
+        #expect(other.living(SyncShapes.pair).count == 1)
+    }
+
     @Test func aLateUpdateCannotReopenATabClosedBeforeTheRowWasPublished() throws {
         let space = UUID()
         let a = try Journal(path: nil, device: "a")

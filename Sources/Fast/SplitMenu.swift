@@ -8,7 +8,7 @@ struct SplitMenu: View {
     let browser: Browser
     let pair: Pair
 
-    private var halves: [Tab] { [pair.first, pair.second].compactMap { browser.tab(id: $0) } }
+    private var halves: [Tab] { pair.members.compactMap { browser.tab(id: $0) } }
     private var pinned: Bool { browser.pinPair(of: pair.first) != nil }
 
     var body: some View {
@@ -20,6 +20,8 @@ struct SplitMenu: View {
                 .disabled(!browser.canPinPair(pair))
         }
         Button("Separate All Tabs", mark: "yab.split.slash") { separate() }
+        Button("Rename Split…", mark: "pencil") { browser.beginSplitEdit(pair) }
+        ChangeIconItem(target: .split(pair.first), mark: "face.smiling")
         Divider()
         Button("Tab Options") {}.disabled(true)
         ForEach(halves, id: \.id) { half in
@@ -28,7 +30,7 @@ struct SplitMenu: View {
         Divider()
         Button("Duplicate", mark: "yab.tabs.plus") { browser.duplicateSplit(pair) }
             .shortcut(.duplicate)
-            .disabled(halves.count != 2 || halves.contains(where: \.isBlank))
+            .disabled(halves.count != pair.members.count || halves.contains(where: \.isBlank))
         Menu("Move to", mark: "arrow.right") {
             if pinned {
                 Button("Today", mark: "pin.slash") { browser.unpinPair(pair) }
@@ -45,7 +47,7 @@ struct SplitMenu: View {
         }
         Divider()
         Button("Archive Item", mark: "yab.tabs.x") {
-            if pinned { browser.closePinPair(pair) } else { browser.shut(halves) }
+            browser.shut(halves, byKey: true)
         }.shortcut(.closeTab)
         Button("Archive Tabs Below", mark: "yab.tabs.down") { browser.closeAfter(halves) }
             .shortcut(.closeAfter)
@@ -55,9 +57,9 @@ struct SplitMenu: View {
         // handlers act on the split, never the half that was right-clicked.
         Menu(ActionMenu.tabSearchActions) {
             Button("Swap Halves", mark: "arrow.left.arrow.right") { browser.swapHalves(pair) }
-                .disabled(browser.stagePair?.contains(pair.first) != true)
-            Button("Copy 2 URLs", mark: "link") { browser.copyAddresses(halves) }.shortcut(.copyAddress)
-            Button("Copy 2 Markdown Links", mark: "markdown") { browser.copyMarkdownLink(halves) }.shortcut(.copyMarkdownLink)
+                .disabled(pair.members.count != 2 || browser.stagePair?.contains(pair.first) != true)
+            Button("Copy \(halves.count) URLs", mark: "link") { browser.copyAddresses(halves) }.shortcut(.copyAddress)
+            Button("Copy \(halves.count) Markdown Links", mark: "markdown") { browser.copyMarkdownLink(halves) }.shortcut(.copyMarkdownLink)
         }
     }
 
@@ -91,17 +93,25 @@ struct SplitMenu: View {
 }
 
 extension Browser {
-    /// Duplicate the two pages using the normal tab duplication, then keep
-    /// the copies together with the original divider position.
+    /// Duplicate every page and retain the group's layout and shelf state.
     func duplicateSplit(_ pair: Pair) {
-        let halves = [pair.first, pair.second].compactMap { tab(id: $0) }
-        guard pairs.contains(pair), halves.count == 2, halves.allSatisfy({ !$0.isBlank }) else { return }
+        let halves = pair.members.compactMap { tab(id: $0) }
+        guard pairs.contains(pair), halves.count == pair.members.count, halves.allSatisfy({ !$0.isBlank }) else { return }
         duplicate(halves)
         // The copies alone: `chosen` also counts the tab in front.
         let copies = tabs.filter { gathered.contains($0.id) }
-        guard copies.count == 2, copies.allSatisfy({ copy in !halves.contains { $0 === copy } }) else { return }
-        pairs.append(Pair(first: copies[0].id, second: copies[1].id, share: pair.share))
-        select(copies[1])
+        guard copies.count == halves.count, copies.allSatisfy({ copy in !halves.contains { $0 === copy } }) else { return }
+        let ids = Dictionary(uniqueKeysWithValues: zip(halves, copies).map { ($0.0.id, $0.1.id) })
+        var duplicate = pair
+        duplicate.arrange(copies.map(\.id))
+        duplicate.minimized = pair.minimized.flatMap { ids[$0] }
+        duplicate.parked = pair.parked?.compactMap { ids[$0] }
+        duplicate.sizes = pair.sizes.map { sizes in
+            Dictionary(uniqueKeysWithValues: sizes.compactMap { id, size in ids[id].map { ($0, size) } })
+        }
+        duplicate.share = pair.share
+        pairs.append(duplicate)
+        select(copies.first(where: { !duplicate.resting.contains($0.id) }) ?? copies[0])
         restage()
         writeSession(now: true)
     }

@@ -106,6 +106,8 @@ enum TaskWords {
     /// Explanations and proposals stay answers, even when they name a setting.
     static func nativeRequest(_ text: String) -> Bool {
         let text = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["take a note", "take notes", "write a note", "create a note", "create a new note",
+            "make a note", "save a note", "open a split", "split this tab", "split these tabs"].contains(where: { text.hasPrefix($0) }) { return true }
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty, !text.contains("://") else { return false }
         if ["dark mode", "light mode"].contains(text) { return true }
@@ -122,6 +124,7 @@ enum TaskWords {
         // the steps to change it by hand (feedback #84).
         let subjects = ["profile", "sign-ins", "sign ins", "ctrl-tab", "ctrl tab", "recent tabs", "switcher", "theme", "dark", "light", "sidebar", "space", "spaces", "tabs", "tab", "font", "zoom", "gmail", "mail", "bookmark",
                         "setting", "search engine", "address bar", "full url", "background", "grain", "transparen", "peek", "player",
+                        "note", "split", "routine",
                         "picture in picture", "float", "developer", "devtools", "quit", "animation",
                         // Small Window and Air Traffic Control (links.*).
                         "small window", "window", "link", "domain", "site", "open in", "opens in",
@@ -482,6 +485,10 @@ extension Agents {
                 if let text = item.text { lines.append("They selected this on the page: «\(text.prefix(4000))».") }
             case .tab:
                 guard let id = item.tab, let tab = browser.chatTab(id), !tab.shy else { continue }
+                if let note = tab.note {
+                    lines.append("They gave you note tab \(Bench.short(tab)) (\(tab.label)): " + String(note.text.prefix(20000)))
+                    continue
+                }
                 lines.append("They gave you their tab \(Bench.short(tab)) (\(tab.address?.absoluteString ?? ""), \(tab.label)): what they ask is about it, "
                     + "and what is to be done on it you do there, not on another page. " + PageWords.said(tab))
             case .file:
@@ -497,7 +504,11 @@ extension Agents {
         if context.contains(where: { $0.kind == .mail }) { lines.append(MailChat.rules) }
         if let page = context.first(where: { $0.kind == .page }), let id = page.tab,
            let tab = browser.chatTab(id), !tab.shy, !context.isEmpty, lines.count < context.count {
-            lines.insert("They were on their tab \(Bench.short(tab)) (\(tab.address?.absoluteString ?? "")) and gave it to you to read. " + PageWords.said(tab), at: 0)
+            if let note = tab.note {
+                lines.insert("They are on note tab \(Bench.short(tab)) (\(tab.label)): " + String(note.text.prefix(20000)), at: 0)
+            } else {
+                lines.insert("They were on their tab \(Bench.short(tab)) (\(tab.address?.absoluteString ?? "")) and gave it to you to read. " + PageWords.said(tab), at: 0)
+            }
         }
         return lines.isEmpty ? "" : lines.joined(separator: " ") + " "
     }

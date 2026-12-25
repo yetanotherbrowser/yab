@@ -10,13 +10,16 @@ struct PageContent: View {
     let corner: CGFloat
     let showBar: Bool
     let front: Bool
+    var noteBandHeight: CGFloat = 36
 
     var body: some View {
-        Page(tab: tab, corner: corner, flatTop: showBar, holding: browser.reshaping || preview.moving,
+        Page(tab: tab, corner: corner, flatTop: showBar, concealed: browser.flyingPane == tab.id,
+             holding: browser.reshaping || preview.moving,
              following: browser.followingSize || preview.moving, tracking: browser.trackingSize,
              protectsViewportGrowth: browser.devMoving,
              sidebarPin: browser.sidebarPins,
-             paned: (browser.inMail && MailPage.isMail(tab.address)))
+             paned: (browser.inMail && MailPage.isMail(tab.address)),
+             noteFront: front && !browser.fieldShowing, noteBandHeight: noteBandHeight)
             .overlay { SelectionLayer(commands: browser.selectionCommands, tab: tab) }
             .overlay { PageMail(browser: browser, tab: tab, corner: corner, flatTop: showBar) }
             .overlay(alignment: .topLeading) { PageSuggestions(browser: browser, tab: tab) }

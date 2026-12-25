@@ -423,6 +423,7 @@ struct TabsPage: View {
     /// ⌃Tab's reach as picked, empty until it is (SwitchReach.current).
     @AppStorage(SwitchReach.key, store: Store.settings) private var reach = ""
     @AppStorage(PeekClick.key, store: Store.settings) private var peekClick = PeekClick.shift.rawValue
+    @AppStorage(SplitCrossAction.key, store: Store.settings) private var splitCross = SplitCrossAction.remove.rawValue
     @AppStorage(Floater.snapToEdgesKey, store: Store.settings) private var snapPiPToEdges = true
 
     var body: some View {
@@ -440,6 +441,13 @@ struct TabsPage: View {
                     .fixedSize()
             }
             .settingsAnchor("peek-click")
+            SettingsRow("Split pane × button") {
+                DropMenu("Split pane × button", options: SplitCrossAction.allCases.map {
+                    (title: SettingsWords.text($0.title), value: $0.rawValue)
+                }, selection: $splitCross)
+                    .fixedSize()
+            }
+            .settingsAnchor("split-cross")
             SettingsRow("Close agent tabs", detail: "Close inactive tabs after a task ends. Unread results and kept tabs stay open.") {
                 DropMenu("Close agent tabs", options: AgentTabsAfter.allCases.map { (title: $0.title, value: $0) },
                          selection: $prefs.agentTabsAfter)

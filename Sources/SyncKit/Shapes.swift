@@ -136,6 +136,8 @@ public struct SyncTab: Equatable, Sendable, Identifiable {
     /// carries them, so its writes never drop the Mac's.
     public var home: String?
     public var homeTitle: String?
+    /// The Mac editor's saved document, carried unchanged by other devices.
+    public var note: String?
     /// The device a tab of today's is open on: each device keeps its own
     /// Today (docs/sync.md, "Today is each device's own"). Nil for pins and
     /// kept tabs, which every device shares, and for today's tabs written
@@ -164,10 +166,10 @@ public struct SyncTab: Equatable, Sendable, Identifiable {
 
     public init(id: String = UUID().uuidString, space: String, order: String? = nil, url: String, title: String, pin: String? = nil, name: String? = nil,
                 seen: Double? = nil, kept: Bool = false, folder: String? = nil, live: Value? = nil, customMark: String? = nil,
-                depth: Double? = nil, home: String? = nil, homeTitle: String? = nil, device: String? = nil) {
+                depth: Double? = nil, home: String? = nil, homeTitle: String? = nil, device: String? = nil, note: String? = nil) {
         self.id = id; self.space = space; self.order = order; self.url = url; self.title = title; self.pin = pin; self.name = name
         self.seen = seen; self.kept = kept; self.folder = folder; self.live = live; self.customMark = customMark
-        self.depth = depth; self.home = home; self.homeTitle = homeTitle; self.device = device
+        self.depth = depth; self.home = home; self.homeTitle = homeTitle; self.device = device; self.note = note
     }
 
     /// As SyncShapes.row reads one: there, in a space, with an address.
@@ -177,7 +179,7 @@ public struct SyncTab: Equatable, Sendable, Identifiable {
                   pin: record["pin"]?.string, name: record["name"]?.string, seen: record["seen"]?.number,
                   kept: record["kept"]?.bool == true, folder: record["folder"]?.string, live: record["live"],
                   customMark: record["customMark"]?.string, depth: record["depth"]?.number, home: record["home"]?.string,
-                  homeTitle: record["homeTitle"]?.string, device: record["device"]?.string)
+                  homeTitle: record["homeTitle"]?.string, device: record["device"]?.string, note: record["note"]?.string)
     }
 
     /// The Mac rounds `seen` down to five minutes: the tab on screen is
@@ -205,6 +207,7 @@ public struct SyncTab: Equatable, Sendable, Identifiable {
             "homeTitle": Value(home == nil ? nil : homeTitle),
         ]
         if list == .today, let device { out["device"] = .string(device) }
+        if let note { out["note"] = .string(note) }
         return out
     }
 }
@@ -305,13 +308,20 @@ public struct SyncFolder: Equatable, Sendable, Identifiable {
     }
 }
 
-/// Two tabs side by side on a Mac (Split View). The iPhone has no split,
-/// but keeps them so a Mac's pairs survive the iPhone's writes.
+/// A Mac split keeps its original two-tab key. Every pane is identified
+/// by tab ID so the layout survives a different row order on another Mac.
 public struct SyncPair: Equatable, Sendable, Identifiable {
     public var first: String
     public var second: String
     public var space: String
     public var share: Double
+    public var more: [String] = []
+    public var minimized: String?
+    public var parked: [String] = []
+    public var name: String?
+    public var customMark: String?
+    public var sizes: [String: Double] = [:]
+    public var members: [String] { [first, second] + more }
     public var id: String { "\(first)|\(second)" }
 
     public init(first: String, second: String, space: String, share: Double) {
@@ -322,9 +332,41 @@ public struct SyncPair: Equatable, Sendable, Identifiable {
         let ids = record.id.split(separator: "|").map(String.init)
         guard record.alive(), ids.count == 2, let space = record["parent"]?.string else { return nil }
         self.init(first: ids[0], second: ids[1], space: space, share: record["share"]?.number ?? 0.5)
+        more = record["more"]?.array?.compactMap(\.string) ?? []
+        let panes = Set(members)
+        guard panes.count == members.count, share.isFinite else { return nil }
+        minimized = record["minimized"]?.string.flatMap { panes.contains($0) ? $0 : nil }
+        var resting = Set([minimized].compactMap { $0 })
+        parked = (record["parked"]?.array ?? []).compactMap(\.string).filter {
+            panes.contains($0) && resting.count < panes.count - 1 && resting.insert($0).inserted
+        }
+        name = record["name"]?.string
+        customMark = record["customMark"]?.string
+        sizes = (record["sizes"]?.object ?? [:]).compactMapValues(\.number).filter {
+            panes.contains($0.key) && $0.value.isFinite && $0.value > 0
+        }
     }
 
-    public var fields: SyncFields { ["parent": .string(space), "share": .number(share)] }
+    public var fields: SyncFields {
+        var out: SyncFields = ["parent": .string(space), "share": .number(share)]
+        if !more.isEmpty { out["more"] = .array(more.map(Value.string)) }
+        if let minimized { out["minimized"] = .string(minimized) }
+        if !parked.isEmpty { out["parked"] = .array(parked.map(Value.string)) }
+        if let name { out["name"] = .string(name) }
+        if let customMark { out["customMark"] = .string(customMark) }
+        if !sizes.isEmpty { out["sizes"] = .object(sizes.mapValues(Value.number)) }
+        return out
+    }
+
+    /// Wait for every member to arrive. A tab can belong to only one split.
+    public static func inRow(_ records: [Record], space: String, tabs: Set<String>) -> [SyncPair] {
+        var available = tabs
+        return records.compactMap(SyncPair.init).filter { $0.space == space }.sorted { $0.id < $1.id }.filter { pair in
+            guard pair.members.allSatisfy(available.contains) else { return false }
+            available.subtract(pair.members)
+            return true
+        }
+    }
 }
 
 /// One space's row as the Mac shows it: pins, then the kept, then today's,
@@ -368,13 +410,7 @@ public struct SyncRow: Equatable, Sendable {
         self.kept = shown.filter { $0.list == .kept }
         self.today = shown.filter { $0.list == .today }
         self.folders = byFolder
-        let at = Set(shown.map(\.id))
-        var taken = Set<String>()
-        self.pairs = pairs.compactMap(SyncPair.init).filter { $0.space == space }.sorted { $0.id < $1.id }.filter { pair in
-            guard at.contains(pair.first), at.contains(pair.second), !taken.contains(pair.first), !taken.contains(pair.second) else { return false }
-            taken.formUnion([pair.first, pair.second])
-            return true
-        }
+        self.pairs = SyncPair.inRow(pairs, space: space, tabs: Set(shown.map(\.id)))
     }
 }
 
@@ -574,7 +610,7 @@ public enum RecordShapes {
             }
         }
         let ids = Set(tabs.map(\.id))
-        for var pair in pairs where ids.contains(pair.first) && ids.contains(pair.second) {
+        for var pair in pairs where pair.members.allSatisfy(ids.contains) {
             pair.space = space
             outPairs[pair.id] = pair.fields
         }

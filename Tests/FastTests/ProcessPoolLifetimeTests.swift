@@ -37,6 +37,17 @@ struct ProcessPoolLifetimeTests {
         #expect(pool == nil, "the view's own pool outlived it")
     }
 
+    @Test func noteEditorsShareOnlyTheLongLivedPool() {
+        let first = NoteWebView(frame: .zero, configuration: NoteWebView.editorConfiguration())
+        let second = NoteWebView(frame: .zero, configuration: NoteWebView.editorConfiguration())
+        #expect(first.configuration.processPool === Web.pool)
+        #expect(second.configuration.processPool === Web.pool)
+        #expect(!first.configuration.websiteDataStore.isPersistent)
+        #expect(!second.configuration.websiteDataStore.isPersistent)
+        #expect(first.configuration.websiteDataStore !== second.configuration.websiteDataStore)
+        #expect(first.configuration.userContentController !== second.configuration.userContentController)
+    }
+
     /// An article printed to a PDF makes its view in the kept pool: no pool
     /// is made, so none is freed.
     @Test func offscreenPrintMakesNoPool() async throws {

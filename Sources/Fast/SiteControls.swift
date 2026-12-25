@@ -1173,9 +1173,10 @@ struct SidePlate: View {
         let chip = facts.isSite && !tab.windows.blocked.isEmpty
         let link = facts.isSite && up && !chip
         let sliders = up || extensions.dotted || live != nil
-        let doors = (blocker ? 1 : 0) + shownPins.count + (link ? 1 : 0) + (sliders ? 1 : 0)
+        let add = !browser.splitShown && !tab.isBlank && browser.canHost(tab)
+        let doors = (blocker ? 1 : 0) + shownPins.count + (add && up ? 1 : 0) + (link ? 1 : 0) + (sliders ? 1 : 0)
         // What the doors cover of the site's end, the site fading out under it.
-        let cover = chip ? WindowChip.cover(after: (blocker ? 1 : 0) + shownPins.count)
+        let cover = chip ? WindowChip.cover(after: (blocker ? 1 : 0) + shownPins.count + (add && up ? 1 : 0))
             : doors == 0 ? 0 : CGFloat(doors) * (Self.door + 2) - 2 + Self.air
 
         // The site's own inset is under the doors' cover too.
@@ -1207,6 +1208,11 @@ struct SidePlate: View {
                     }
                     if chip {
                         WindowChip(browser: browser, tab: tab)
+                    }
+                    if add {
+                        SplitAddDoor(browser: browser, tab: tab, inBand: false)
+                            .opacity(up ? 1 : 0)
+                            .allowsHitTesting(up)
                     }
                     if facts.isSite && !chip {
                         PlateDoor(tip: "Copy URL", shortcut: "Copy URL", tint: ticked ? Palette.ink : nil) {

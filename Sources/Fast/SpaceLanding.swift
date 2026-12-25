@@ -90,7 +90,7 @@ extension Browser {
         let ids = Set(arrived.map(\.id))
         if case .pin(let at) = landing {
             if let first = arrived.first, let pair = pair(of: first.id),
-               Set([pair.first, pair.second]) == ids, canPinPair(pair) {
+               Set(pair.members) == ids, canPinPair(pair) {
                 pinPair(pair, cell: at)
             } else {
                 pin(arrived, at: at)

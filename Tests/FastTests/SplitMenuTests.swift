@@ -58,12 +58,14 @@ struct SplitMenuTests {
             let list = ActionMenuList(menu: root, falls: true)
             #expect(list.compact && list.searchVisible)
             let pinTitle = pinned ? "Unpin Pair" : "Pin Pair"
-            #expect(list.lines.map(\.title) == [pinTitle, "Separate All Tabs", "Tab Options", "Left", "Right", "Duplicate", "Move to", "Archive Item", "Archive Tabs Below"])
+            #expect(list.lines.map(\.title) == [pinTitle, "Separate All Tabs", "Rename Split…", "Change Icon…",
+                                               "Tab Options", "Left", "Right", "Duplicate", "Move to", "Archive Item", "Archive Tabs Below"])
             #expect(try item(root, [pinTitle]).image === MenuMark.image(pinned ? "pin.slash" : "pin"))
             #expect(list.lines.first { $0.title == "Tab Options" }?.enabled == false)
             #expect(list.lines.first { $0.title == "Left" }?.image != nil)
             #expect(list.lines.first { $0.title == "Right" }?.image != nil)
-            for (title, mark) in [("Separate All Tabs", "yab.split.slash"), ("Duplicate", "yab.tabs.plus"),
+            for (title, mark) in [("Separate All Tabs", "yab.split.slash"), ("Rename Split…", "pencil"),
+                                  ("Change Icon…", "face.smiling"), ("Duplicate", "yab.tabs.plus"),
                                   ("Move to", "arrow.right"), ("Archive Item", "yab.tabs.x"),
                                   ("Archive Tabs Below", "yab.tabs.down")] {
                 #expect(try item(root, [title]).image === MenuMark.image(mark))

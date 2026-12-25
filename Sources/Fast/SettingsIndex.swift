@@ -49,6 +49,7 @@ struct SettingsItem: Identifiable, Hashable {
 
     private static let fixed: [SettingsItem] = [
         SettingsItem(id: "peek-click", page: .tabs, title: "Peek links with", words: "shift option click modifier preview split"),
+        SettingsItem(id: "split-cross", page: .tabs, title: "Split pane × button", words: "split pane close tab remove unsplit cross x button"),
         SettingsItem(id: "peek-address", page: .appearance, title: "Show address bar in Peek", words: "peek preview url site address bar toolbar link"),
         SettingsItem(id: "link-routes-default", page: .spaces, title: "Default Space", words: "air traffic control recent fallback external links"),
         SettingsItem(id: "shield-lists", page: .privacy, title: "Filter lists", words: "ad blocker easylist privacy custom subscription update"),

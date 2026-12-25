@@ -7,6 +7,14 @@ import Testing
 struct RoutineTests {
     static let us = Locale(identifier: "en_US")
 
+    @MainActor @Test func routinePromptKeepsRequestedResults() {
+        let routine = Routine(id: "safety", when: "daily 9:00", prompt: "Report the actual tool result.", last: nil)
+        let prompt = Routines.shared.prompt(for: routine)
+        #expect(prompt.contains("Report the actual tool result."))
+        #expect(prompt.contains("include it even if no change was made"))
+        #expect(prompt.contains("only for a monitoring task"))
+    }
+
     /// Said with the narrow spaces a Mac puts before AM, read as plain ones.
     static func say(_ when: String) -> String {
         Routines.say(when, locale: us).replacingOccurrences(of: "\u{202F}", with: " ")

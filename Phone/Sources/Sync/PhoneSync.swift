@@ -866,15 +866,15 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
         return tab
     }
 
-    /// A Mac's split view is a pair under its tabs' space. Once both of its
+    /// A Mac's split view is a pair under its tabs' space. Once all of its
     /// tabs are in the new space it goes there too, whichever spaces they
     /// came through: left under another, no row shows it and that space's
     /// delete takes it with it.
     private func carryPairs(of id: String, to target: String) throws -> [SyncChange] {
         var changes: [SyncChange] = []
         for record in journal.living(SyncCollection.pair) {
-            guard var pair = SyncPair(record), pair.space != target, pair.first == id || pair.second == id,
-                  tab(pair.first == id ? pair.second : pair.first)?.space == target else { continue }
+            guard var pair = SyncPair(record), pair.space != target, pair.members.contains(id),
+                  pair.members.allSatisfy({ tab($0)?.space == target }) else { continue }
             try write(SyncCollection.pair, record.id, ["parent": .string(target)])
             pair.space = target
             changes.append(.pair(pair))

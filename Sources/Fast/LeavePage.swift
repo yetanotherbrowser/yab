@@ -107,7 +107,7 @@ enum Leaving {
 
     /// The page asked whether it may go, `heard` with the answer: true at
     /// once for a page with nothing to say, later for one that asks.
-    static func ask(_ web: WKWebView, heard: @escaping (Bool) -> Void) {
+    static func ask(_ web: WKWebView, preflighted: (() -> Void)? = nil, heard: @escaping (Bool) -> Void) {
         let id = ObjectIdentifier(web)
         if let wait = waits[id] {
             wait.heard.append(heard)
@@ -116,7 +116,16 @@ enum Leaving {
         guard web.responds(to: trySelector) else { return heard(true) }
         typealias Try = @convention(c) (AnyObject, Selector) -> Bool
         let tryClose = unsafeBitCast(web.method(for: trySelector), to: Try.self)
-        if tryClose(web, trySelector) { return heard(true) }
+        // _tryClose can also deliver webViewDidClose after returning true.
+        // That callback belongs to this preflight, not to a page-initiated
+        // close. Otherwise it unpins and removes individual panes while a
+        // pinned split is being put down as a group.
+        preflightAsked.insert(id)
+        if tryClose(web, trySelector) {
+            preflighted?()
+            return heard(true)
+        }
+        preflightAsked.remove(id)
         let wait = Wait(heard)
         waits[id] = wait
         let timer = Timer(timeInterval: patience, repeats: false) { [weak web] _ in
@@ -154,20 +163,26 @@ enum Leaving {
         guard !pages.isEmpty else { return done(true) }
         var left = pages.count
         var over = false
+        var preflighted = Set<ObjectIdentifier>()
         for web in pages {
-            ask(web) { leave in
+            ask(web, preflighted: { preflighted.insert(ObjectIdentifier(web)) }) { leave in
                 guard !over else { return }
                 if !leave {
                     over = true
                     // The rest stay as well, and nobody is asked about them.
                     for other in pages { waits[ObjectIdentifier(other)]?.dropped = true }
                     done(false)
+                    for id in preflighted { preflightAsked.remove(id) }
                     return
                 }
                 left -= 1
                 if left == 0 {
                     over = true
                     done(true)
+                    // The batch callback commits or abandons this exact
+                    // close check. Any synchronous WebKit close callback
+                    // has already consumed its marker by this point.
+                    for id in preflighted { preflightAsked.remove(id) }
                 }
             }
         }
@@ -178,13 +193,17 @@ enum Leaving {
     /// asked for an engine switch answers late past `patience` and must not
     /// close its tab for it.
     static func closed(_ web: WKWebView) -> Bool {
-        guard waits[ObjectIdentifier(web)] != nil else { return switchAsked.contains(ObjectIdentifier(web)) }
+        guard waits[ObjectIdentifier(web)] != nil else {
+            let id = ObjectIdentifier(web)
+            return preflightAsked.remove(id) != nil || switchAsked.contains(id)
+        }
         finish(web, true)
         return true
     }
 
     /// Pages asked for an engine switch, for a while after their answer.
     private static var switchAsked = Set<ObjectIdentifier>()
+    private static var preflightAsked = Set<ObjectIdentifier>()
 
     /// May this page be replaced by the other engine? Asks and never closes.
     /// `each` can't be used for a Chromium page: its batch commits the close.
@@ -194,6 +213,7 @@ enum Leaving {
         guard let web = tab.webKitOnly("WebKit unload prompts", build: false) else { return .leave }
         let id = ObjectIdentifier(web)
         switchAsked.insert(id)
+        defer { preflightAsked.remove(id) }
         let leave = await withCheckedContinuation { done in
             ask(web) { done.resume(returning: $0) }
         }

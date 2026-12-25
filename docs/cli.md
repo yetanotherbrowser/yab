@@ -145,7 +145,12 @@ Exec also uses 124 for a timeout. After an interrupted action, inspect the state
 
 `yab --help` lists commands and task options. `yab guide mcp` describes page tools;
 `yab guide setup` covers installation and removal. Tool schemas are the parameter reference.
-Use `native_context` and `native_actions` to inspect Yab settings and tabs before `native_apply`.
+Use `native_context` and `native_actions` to inspect Yab before `native_apply`. Note tab targets
+include content; use `notes.append` to preserve formatting or `notes.capture` for sourced quotes
+and links. Tab details include split members and parked IDs. Use `split.open`, `split.add`,
+`split.park`, `split.restore`, `split.rename`, `split.reorder`, `split.resize` and `split.close` to manage them.
+Read the routines list in `native_context`. Use `routine.set` to edit, pause or resume a routine
+and `routine.delete` to delete one. Both `routines.create` and `routines.run` require confirmation.
 `more_tools("help")` gives product help; `more_tools` also discovers mail, files and other tools.
 
 Files and mail commands use ids from their search results or tool output:

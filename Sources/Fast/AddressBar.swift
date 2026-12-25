@@ -75,6 +75,8 @@ struct AddressBar: View {
 
     @Environment(\.tone) private var tone
     @State private var hovering = false
+    @AppStorage(SplitCrossAction.key, store: Store.settings) private var splitCross = SplitCrossAction.remove.rawValue
+    private var splitCrossAction: SplitCrossAction { SplitCrossAction(rawValue: splitCross) ?? .remove }
 
     /// A half behind the one in front keeps back, forward, its site and its
     /// cross, as Arc's does; the rest comes up under the pointer, in the
@@ -105,7 +107,71 @@ struct AddressBar: View {
     private var doorLeads: Bool { hiddenColumn && browser.flank == .left }
     private var doorTrails: Bool { hiddenColumn && browser.flank == .right }
 
+    @ViewBuilder
     var body: some View {
+        if half && browser.compactSplitBand(tab.id) {
+            compactBand
+        } else {
+            fullBand
+        }
+    }
+
+    private var compactBand: some View {
+        HStack(spacing: 6) {
+            let width = browser.splitBandWidth(tab.id)
+            if width >= 130 {
+                SplitBandHandle(tab: tab, browser: browser)
+                    .frame(width: 20, height: 24)
+                    .overlay { SplitGrip().allowsHitTesting(false) }
+            }
+            SplitTitle(browser: browser, tab: tab)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            if width >= 300, !tab.isBlank {
+                SiteControlsDoor(browser: browser, tab: tab, side: Door.Size.band.side, glyph: Door.Size.band.glyph)
+                    .bandControl()
+            }
+            if width >= 300 {
+                Door(icon: "minus", help: "Minimize split pane") { browser.minimizePane(tab.id) }
+                    .bandControl()
+                if let leave { Door(icon: "xmark", help: splitCrossAction.title, act: leave).bandControl() }
+                if !browser.splitAddAtTop, browser.stagePair?.visible.last == tab.id {
+                    SplitAddDoor(browser: browser, tab: tab, inBand: true).bandControl()
+                }
+            } else {
+                Menu {
+                    Button("Back") { browser.back(tab) }
+                    Button("Forward") { browser.forward(tab) }
+                    Button("Reload") { browser.reload(tab) }
+                    Button("Copy URL") { browser.focus(tab); browser.copyAddress(door: true) }
+                    Divider()
+                    Button("Minimize") { browser.minimizePane(tab.id) }
+                    if let leave { Button(splitCrossAction.title, action: leave) }
+                } label: {
+                    Symbol("ellipsis", size: 15, weight: .semibold).frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Pane controls")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .background {
+            UnevenRoundedRectangle(
+                topLeadingRadius: corner, bottomLeadingRadius: CGFloat.zero,
+                bottomTrailingRadius: CGFloat.zero, topTrailingRadius: corner,
+                style: .continuous
+            )
+            .fill(tone?.color ?? Palette.ground)
+        }
+        .contentShape(Rectangle())
+        .modifier(SplitBandCarry(tab: tab, browser: browser))
+    }
+
+    private var fullBand: some View {
         // The doors at each end and the site in the middle, laid out by
         // BandLayout in one pass from their sizes: measured into state, as
         // they were, every change of the band's width, a divider under the
@@ -120,6 +186,11 @@ struct AddressBar: View {
                 // Appearance › Back and forward), as Arc's toolbar has them.
                 if helmed || doorLeads {
                     HStack(spacing: Door.Size.band.gap) {
+                        if half {
+                            SplitBandHandle(tab: tab, browser: browser)
+                                .frame(width: 20, height: 24)
+                                .overlay { SplitGrip().allowsHitTesting(false) }
+                        }
                         if doorLeads {
                             ColumnDoor(browser: browser, prefs: browser.prefs)
                                 .environment(\.doorSize, .header)
@@ -201,22 +272,26 @@ struct AddressBar: View {
                         .opacity(quiet ? 0 : 1)
                         .allowsHitTesting(!quiet)
                 }
-                // Split View, last at the band's end, as Arc keeps its own:
-                // in a half that place is the half's way out below.
-                if leave == nil, !half, !browser.inMail, !tab.isBlank, browser.canHost(tab) {
-                    Door(icon: "split.view", help: "Split View", shortcut: "Split View") { browser.focus(tab); browser.splitView() }
-                        .bandControl()
-                }
                 if let leave {
-                    Door(icon: "xmark", help: "Leave Split View", act: leave)
+                    Door(icon: "minus", help: "Minimize split pane") { browser.minimizePane(tab.id) }
+                        .bandControl()
+                    Door(icon: "xmark", help: splitCrossAction.title, act: leave)
                         .bandControl()
                         // Under the pointer: the half dims and its chip is
                         // outlined, the one that goes back to the list, and
                         // its picture is taken for the way there.
                         .onHover { [browser, tab] on in
-                            browser.splitHint.leave(tab.id, on)
-                            if on { SplitDeck.shared.ready(tab.id, in: browser) }
+                            let leaving = on && splitCrossAction == .remove
+                            browser.splitHint.leave(tab.id, leaving)
+                            if leaving { SplitDeck.shared.ready(tab.id, in: browser) }
                         }
+                }
+                // Add a page, note, or chat from the end of the band.
+                if !browser.inMail, !tab.isBlank, !browser.splitAddAtTop,
+                   (leave == nil && !half && browser.canHost(tab)) ||
+                   (half && browser.stagePair?.visible.last == tab.id) {
+                    SplitAddDoor(browser: browser, tab: tab, inBand: true)
+                        .bandControl()
                 }
                 if doorTrails {
                     ColumnDoor(browser: browser, prefs: browser.prefs)
@@ -224,7 +299,9 @@ struct AddressBar: View {
                         .bandControl()
                 }
             }
-            if !tab.isBlank {
+            if half {
+                SplitTitle(browser: browser, tab: tab).bandControl()
+            } else if !tab.isBlank {
                 Site(browser: browser, tab: tab, copies: browser.copies, handles: !half)
                     .bandControl()
             }
@@ -243,11 +320,11 @@ struct AddressBar: View {
         // A half's band is its handle: carried over the other half, the two
         // change places (SplitDeck, as a pair's chip carried there does).
         .contentShape(Rectangle())
-        .gesture(carry, including: half ? .all : .subviews)
+        .modifier(SplitBandCarry(tab: half ? tab : nil, browser: browser))
         .background {
             UnevenRoundedRectangle(
-                topLeadingRadius: corner, bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0, topTrailingRadius: corner,
+                topLeadingRadius: corner, bottomLeadingRadius: CGFloat.zero,
+                bottomTrailingRadius: CGFloat.zero, topTrailingRadius: corner,
                 style: .continuous
             )
             // The card's top corners are this fill's own soft edge, and only
@@ -282,30 +359,6 @@ struct AddressBar: View {
         .steadyMenu(actions: true) { AddressMenu(browser: browser, tab: tab) }
     }
 
-    /// The band taken by the hand: the deck has the half from the first
-    /// move, and every move after is its alone, nothing here changes until
-    /// it is let go.
-    private var carry: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .onChanged { value in
-                if !carryTried {
-                    carryTried = true
-                    let start = value.startLocation
-                    carrying = SplitDeck.shared.begin(tab, in: browser, at: start,
-                                                      home: CGRect(x: start.x - 90, y: start.y - 14, width: 180, height: 28))
-                }
-                if carrying { SplitDeck.shared.move(to: value.location) }
-            }
-            .onEnded { _ in
-                if carrying, let drop = SplitDeck.shared.end() { browser.dropSplit(tab, drop) }
-                carrying = false
-                carryTried = false
-            }
-    }
-
-    @State private var carrying = false
-    @State private var carryTried = false
-
     /// The bookmarks' row keeps the doors' old air at its ends.
     static let shelfRim: CGFloat = 6
 
@@ -326,6 +379,39 @@ struct AddressBar: View {
     static func height(sidebar: Bool, carded: Bool) -> CGFloat {
         guard sidebar else { return 36 }
         return carded ? Metrics.strip - 2 * Backdrop.inset : Metrics.row
+    }
+}
+
+/// The title is also the address door for this pane, even when another pane
+/// is active. Focus it before raising the shared command field.
+private struct SplitTitle: View {
+    let browser: Browser
+    @ObservedObject var tab: Tab
+    @Environment(\.tone) private var tone
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            if browser.fieldShowing, browser.fieldGuest == nil, browser.activeID == tab.id {
+                browser.dismiss()
+            } else {
+                browser.focus(tab)
+                browser.edit()
+            }
+        } label: {
+            Text(tab.label)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 4)
+                .frame(height: Door.Size.band.side, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Radius.control).fill(hovering ? Palette.hover(on: tone) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("Edit address for \(tab.label)")
     }
 }
 

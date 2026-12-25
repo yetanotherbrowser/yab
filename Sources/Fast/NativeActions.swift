@@ -178,6 +178,13 @@ struct NativeSetting {
             guard case .string(let raw) = value, PeekClick(rawValue: raw) != nil else { throw NativeFailure("invalid_arguments", "shift or option") }
             Store.settings.set(raw, forKey: PeekClick.key)
         },
+        stored("split-cross", "Split pane × button", ["type": "string", "enum": SplitCrossAction.allCases.map(\.rawValue)],
+               read: { .string(SplitCrossAction.read(in: Store.settings).rawValue) }) { value in
+            guard case .string(let raw) = value, SplitCrossAction(rawValue: raw) != nil else {
+                throw NativeFailure("invalid_arguments", "remove or close")
+            }
+            Store.settings.set(raw, forKey: SplitCrossAction.key)
+        },
         stored("energy-saver", "Energy Saver: off, when battery is at 20% or lower, or when unplugged", ["type": "string", "enum": EnergySaver.allCases.map(\.rawValue)],
                read: { .string(EnergySaver.current.rawValue) }) { value in
             guard case .string(let raw) = value, let choice = EnergySaver(rawValue: raw) else { throw NativeFailure("invalid_arguments", "off, low or unplugged") }
@@ -323,6 +330,27 @@ enum NativeActions {
             action("space.delete", "Delete a space and its local data", "space", [:], permission: "confirm"),
             action("tabs.pin", "Pin a tab", "tab", ["value": ["type": "boolean"]], required: ["value"], undo: true),
             action("tabs.rename", "Rename a tab", "tab", ["name": string], required: ["name"], undo: true),
+            action("notes.create", "Create a note, optionally beside a tab", "application",
+                   ["markdown": ["type": "string", "maxLength": 100000], "beside": string], required: ["markdown"]),
+            action("notes.replace", "Replace a note's contents with Markdown", "tab",
+                   ["markdown": ["type": "string", "maxLength": 100000]], required: ["markdown"], undo: true),
+            action("notes.append", "Append plain text to a note without replacing its formatting", "tab",
+                   ["text": ["type": "string", "maxLength": 50000]], required: ["text"], undo: true),
+            action("notes.capture", "Append a quote or link to an existing note, with its source", "tab",
+                   ["text": ["type": "string", "maxLength": 50000], "source": string, "link": ["type": "boolean"]],
+                   required: ["text", "source"], undo: true),
+            action("split.open", "Place two open tabs side by side", "tab",
+                   ["other": string], required: ["other"]),
+            action("split.add", "Add an open tab to this split", "tab", ["other": string], required: ["other"]),
+            action("split.close", "Separate a split, keeping all its tabs open", "tab", [:]),
+            action("split.park", "Minimize one split pane to the shelf", "tab", [:]),
+            action("split.restore", "Restore a minimized split pane", "tab", [:]),
+            action("split.reorder", "Set the left-to-right order of all split panes, including parked panes", "tab",
+                   ["tabs": ["type": "array", "items": string, "minItems": 2]], required: ["tabs"], undo: true),
+            action("split.resize", "Set the left pane's share in a two-pane split", "tab",
+                   ["share": ["type": "number", "minimum": 0.25, "maximum": 0.75]], required: ["share"], undo: true),
+            action("split.rename", "Name a split; an empty name restores the joined titles", "tab",
+                   ["name": string], required: ["name"], undo: true),
             action("tabs.move", "Move selected tabs, or a whole folder with its folders, to a space", "space",
                    ["tabs": ["type": "array", "items": string, "minItems": 1, "maxItems": 50], "folder": string], undo: true, permission: "confirm_if_sign_ins_change"),
             action("tabs.reorder", "Reorder the current space's user tabs", "space", ["tabs": ["type": "array", "items": string, "minItems": 1, "maxItems": 50]], required: ["tabs"], undo: true, permission: "ask_if_user_tabs"),
@@ -372,6 +400,10 @@ enum NativeActions {
             action("live.stop", "Stop updating a live folder; its tabs stay as a plain folder", "liveFolder", [:], permission: "confirm"),
             // A routine as its menu and editor in Settings › AI › Routines
             // change it. What it may do without asking stays the person's.
+            action("routines.create", "Create a scheduled routine, optionally for an open page", "application",
+                   ["name": string, "when": string, "prompt": ["type": "string", "maxLength": 10000], "beside": string],
+                   required: ["when", "prompt"], permission: "confirm"),
+            action("routines.run", "Run a saved routine now", "routine", [:], permission: "confirm"),
             action("routine.set", "Change a routine", "routine",
                    ["on": ["type": "boolean", "description": "false pauses it, kept and not run (what \u{201C}stop my routine\u{201D} means); true resumes it at its next time"],
                     "when": ["type": "string", "maxLength": 160, "description": "On local time: weekdays 9:00, daily 9:00,18:00, mon,thu 8:15, monthly 1 9:00, first monday 9:00, every 2 weeks mon 9:00, every 2h"],

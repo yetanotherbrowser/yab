@@ -63,6 +63,12 @@ enum Session {
         /// Missing in older sessions means WebKit. Unknown future names are
         /// retained as text and resolve to WebKit in this version.
         var engine: String? = nil
+        /// Local note content. Nil for ordinary web tabs.
+        var note: String? = nil
+        var attachedNote: String? = nil
+        var attachedNoteShown: Bool? = nil
+        var attachedNoteLeading: Bool? = nil
+        var attachedNoteShare: Double? = nil
         var engineKind: PageEngineKind { engine.flatMap(PageEngineKind.init(rawValue:)) ?? .webKit }
         /// The engine this entry's tab comes back on.
         @MainActor var restoredEngine: PageEngineKind {
@@ -75,6 +81,30 @@ enum Session {
         var first: Int
         var second: Int
         var share: Double
+        var minimized: Int? = nil
+        var more: [Int]? = nil
+        var parked: [Int]? = nil
+        var name: String? = nil
+        var customMark: String? = nil
+        var sizes: [Int: Double]? = nil
+
+        /// Carry the whole split along when a window's tab indices change.
+        nonisolated func remapped(_ index: (Int) -> Int?) -> Pair? {
+            let members = ([first, second] + (more ?? [])).compactMap(index)
+            guard members.count >= 2, Set(members).count == members.count else { return nil }
+            let kept = Set(members)
+            let minimum = minimized.flatMap(index).flatMap { kept.contains($0) ? $0 : nil }
+            let shelf = (parked ?? []).compactMap(index).filter { kept.contains($0) && $0 != minimum }
+            let widths = sizes.map { values in
+                Dictionary(values.compactMap { old, size -> (Int, Double)? in
+                    guard let new = index(old), kept.contains(new) else { return nil }
+                    return (new, size)
+                }, uniquingKeysWith: { a, _ in a })
+            }
+            return Pair(first: members[0], second: members[1], share: share, minimized: minimum,
+                        more: members.count > 2 ? Array(members.dropFirst(2)) : nil,
+                        parked: shelf.isEmpty ? nil : shelf, name: name, customMark: customMark, sizes: widths)
+        }
     }
 
     struct Shape: Codable {
@@ -109,6 +139,7 @@ enum Session {
     /// every other tab with no such page is, deleted it at the next
     /// relaunch, and with sync on, on every device.
     @MainActor static func address(of tab: Tab) -> URL? {
+        if tab.note != nil, let url = tab.address, NotePage.matches(url) { return url }
         if let url = tab.pending ?? tab.address, writes(url, pinned: tab.pin != nil) { return url }
         guard tab.pin != nil || tab.kept, let home = tab.home, writes(home, pinned: true) else { return nil }
         return home

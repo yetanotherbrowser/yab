@@ -46,7 +46,7 @@ struct FieldSplitTests {
         #expect(browser.tabs.count == 2 && !browser.fieldShowing)
     }
 
-    /// In a pair already, the other half gives way and stays a tab.
+    /// In a pair already, the other half closes and can be reopened.
     @Test func optionReturnInAPairReplacesTheOtherHalf() async throws {
         let (browser, id) = window()
         defer { forget(browser, id) }
@@ -63,7 +63,9 @@ struct FieldSplitTests {
         let pair = try #require(browser.pair(of: page.id))
         #expect(browser.tab(id: pair.other(than: page.id))?.address == url("new"))
         #expect(browser.pairs.count == 1)
-        #expect(browser.tabs.contains { $0 === old } && browser.pair(of: old.id) == nil)
+        #expect(!browser.tabs.contains { $0 === old } && browser.pair(of: old.id) == nil)
+        browser.reopen()
+        #expect(browser.active?.address == url("old"))
     }
 
     /// An open tab's row, ⌥-clicked: that tab goes beside, no copy made.
@@ -76,6 +78,88 @@ struct FieldSplitTests {
         browser.take(Suggestion(key: other.label, title: "", url: other.address, kind: .open, tab: other.id), .split)
         #expect(browser.pair(of: page.id)?.contains(other.id) == true)
         #expect(browser.tabs.count == 2 && !browser.fieldShowing)
+    }
+
+    @Test func sidebarOptionClickAddsToAnExistingSplit() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let page = browser.open(url("page"), foreground: true)
+        let second = browser.open(url("second"), foreground: false)
+        let third = browser.open(url("third"), foreground: false)
+        browser.split(second, with: page)
+        browser.settleNow()
+        browser.select(page)
+        browser.splitClick(third)
+        browser.settleNow()
+        let pair = try #require(browser.pair(of: page.id))
+        #expect(Set(pair.visible) == Set([page.id, second.id, third.id]))
+    }
+
+    @Test func optionOnAnOpenTabReplacesTheLeftPaneAndKeepsItsWidth() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let old = browser.open(url("old"), foreground: false)
+        let page = browser.open(url("page"), foreground: true)
+        let other = browser.open(url("other"), foreground: false)
+        browser.lay([old, page, other])
+        browser.pairs = [Pair(first: old.id, second: page.id, share: 0.4, name: "Work", sizes: [old.id: 0.8, page.id: 1.2])]
+        browser.newTab()
+        browser.take(Suggestion(key: other.label, title: "", url: other.address, kind: .open, tab: other.id), .split)
+        let pair = try #require(browser.pair(of: page.id))
+        #expect(pair.members == [other.id, page.id])
+        #expect(pair.name == "Work" && pair.sizes == [other.id: 0.8, page.id: 1.2])
+        #expect(browser.tabs.map(\.id) == [other.id, page.id])
+    }
+
+    @Test func addPickerStillAddsAThirdPane() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let page = browser.open(url("page"), foreground: true)
+        let old = browser.open(url("old"), foreground: false)
+        browser.split(old, with: page)
+        browser.settleNow()
+        #expect(browser.splitOpen(url("added"), beside: page))
+        let pair = try #require(browser.pair(of: page.id))
+        #expect(pair.members.count == 3 && pair.contains(old.id))
+        #expect(browser.active?.address == url("added"))
+    }
+
+    @Test func optionReturnFromAddressReplacesTheOtherVisiblePane() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let page = browser.open(url("page"), foreground: true)
+        let old = browser.open(url("old"), foreground: false)
+        browser.split(old, with: page)
+        browser.settleNow()
+        browser.select(page)
+        browser.edit()
+        browser.typed = "https://example.test/replacement"
+        browser.submitAlternate()
+        browser.settleNow()
+        let pair = try #require(browser.pair(of: page.id))
+        #expect(pair.members.count == 2)
+        #expect(pair.contains(browser.activeID))
+        #expect(browser.active?.address == url("replacement"))
+        #expect(browser.pair(of: old.id) == nil)
+        #expect(!browser.tabs.contains { $0 === old })
+    }
+
+    @Test func optionReturnAddsWithoutReplacingInLargerSplits() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let pages = (0..<4).map { browser.open(url("p\($0)"), foreground: false) }
+        browser.lay(pages)
+        browser.activeID = pages[0].id
+        browser.pairs = [Pair(first: pages[0].id, second: pages[1].id, minimized: pages[2].id,
+                              more: [pages[2].id], sizes: [pages[0].id: 1, pages[1].id: 2, pages[2].id: 3])]
+        browser.edit()
+        browser.typed = "https://example.test/replacement"
+        browser.submitAlternate()
+        browser.settleNow()
+        let pair = try #require(browser.pair(of: pages[0].id))
+        #expect(pair.visible.count == 3 && pair.visible.contains(pages[0].id) && pair.visible.contains(pages[1].id))
+        #expect(pair.resting == [pages[2].id] && pair.sizes?[pages[1].id] == 2)
+        #expect(browser.tabs.count == 5)
     }
 
     /// No room for a pair: a tab of its own in front, as Return would.

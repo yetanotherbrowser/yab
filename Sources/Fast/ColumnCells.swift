@@ -277,7 +277,7 @@ final class ColumnCell: NSHostingView<AnyView> {
             let mate = browser.pinMate(of: pin)
             if mate == nil { hitTab = pin }
             other = mate.map(ObjectIdentifier.init)
-            live = pin.id == context.liveID || (mate != nil && mate?.id == context.liveID)
+            live = browser.pinMembers(of: pin).contains { $0.id == context.liveID }
             picked = browser.isPicked(pin)
             editing = browser.editingPin == pin.id
         case .home(let pin):
@@ -420,6 +420,7 @@ final class ColumnCell: NSHostingView<AnyView> {
                     .allowsHitTesting(false)
             case .newTab:
                 Quiet(icon: "plus", title: "New tab", height: SideBar.row, news: true, lit: browser.newTabLit, prefs: prefs, browser: browser) { browser.newTab() }
+                    .steadyMenu(actions: true) { KeptFolderItems(browser: browser) }
                     // It raises the field: not away and back (Browser.fieldAway).
                     .background(ClickZone(away: browser.fieldAway))
             case .gap:

@@ -1232,7 +1232,7 @@ extension Browser {
         if !pairs.isEmpty { keepPairs() }
         restage()
         if let active, active.asleep { active.wake() }
-        if let active { wakePartner(of: active) }
+        if let active { wakeVisiblePanes(of: active) }
         editing = active?.isBlank == true
         if active == nil, !spaceVisiting { askNew() }
     }
@@ -1610,7 +1610,7 @@ extension Browser {
         }
         row.pairs += going.compactMap { pair in
             guard let a = map[pair.first], let b = map[pair.second] else { return nil }
-            return Pair(first: a, second: b, share: pair.share)
+            return Pair(first: a, second: b, share: pair.share, name: pair.name, customMark: pair.customMark)
         }
         if row.active.map({ id in !row.tabs.contains { $0.id == id } }) ?? true { row.active = arrived.first?.id }
         parked[target] = row
@@ -1747,7 +1747,7 @@ extension Browser {
         lay(row2)
         pairs += going.compactMap { pair in
             guard let a = map[pair.first], let b = map[pair.second] else { return nil }
-            return Pair(first: a, second: b, share: pair.share)
+            return Pair(first: a, second: b, share: pair.share, name: pair.name, customMark: pair.customMark)
         }
         if let was = move.wasActive, let tab = home.first(where: { $0.2 == was })?.0 { select(tab) }
         else if !tabs.contains(where: { $0.id == activeID }), let first = tabs.first { select(first) }

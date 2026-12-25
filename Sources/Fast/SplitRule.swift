@@ -87,14 +87,14 @@ final class SplitRule {
 
     func begin(_ browser: Browser) -> Bool {
         let t0 = CACurrentMediaTime()
-        guard Self.enabled, sky == nil, let pair = browser.stagePair, browser.splitShown,
+        guard Self.enabled, sky == nil, let pair = browser.stagePair, pair.visible.count == 2, browser.splitShown,
               let window = Links.window, let content = window.contentView, let root = content.layer,
               browser.splitBook.bar > 0 else { return false }
         let room = browser.splitBook.place
-        let halves = [pair.first, pair.second]
+        let halves = pair.visible
         guard room.width > 0, let (leftHalf, rightHalf) = browser.halves(),
-              let leftParts = BandLayout.parts(of: pair.first, width: leftHalf.width),
-              let rightParts = BandLayout.parts(of: pair.second, width: rightHalf.width) else { return false }
+              let leftParts = BandLayout.parts(of: halves[0], width: leftHalf.width),
+              let rightParts = BandLayout.parts(of: halves[1], width: rightHalf.width) else { return false }
         self.room = room
         self.pair = pair
         bar = browser.splitBook.bar
@@ -113,7 +113,7 @@ final class SplitRule {
             CGImageDestinationFinalize(dest)
         }
 
-        guard let found = Self.pages(for: [pair.first, pair.second], in: content) else { return false }
+        guard let found = Self.pages(for: halves, in: content) else { return false }
         pages = found
 
         var top: NSView = content
@@ -198,7 +198,8 @@ final class SplitRule {
 
     /// The hand moved: everything laid out for this share, without actions.
     func move(to share: CGFloat) {
-        guard sky != nil, let pair else { return }
+        guard sky != nil, let pair, pair.visible.count == 2 else { return }
+        let halves = pair.visible
         moves += 1
         let lw = ((room.width - Pair.gap) * share).rounded()
         let left = CGRect(x: room.minX, y: room.minY, width: lw, height: room.height)
@@ -206,7 +207,7 @@ final class SplitRule {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for band in bands {
-            let half = band.id == pair.first ? left : right
+            let half = band.id == halves[0] ? left : right
             band.layer.frame = CGRect(x: half.minX, y: half.minY, width: half.width, height: bar)
             let p = band.parts
             band.lead.frame = CGRect(x: 0, y: 0, width: p.rim + p.lead, height: bar)
@@ -222,7 +223,7 @@ final class SplitRule {
             band.site.contentsRect.size.width = site / room.width
         }
         if let front {
-            let half = front == pair.first ? left : right
+            let half = front == halves[0] ? left : right
             ring.path = Reshape.outline(half.insetBy(dx: -1, dy: -1), corner: corner + 1)
         }
         grip.position = CGPoint(x: left.maxX + Pair.gap / 2, y: room.midY)
@@ -231,7 +232,7 @@ final class SplitRule {
         // run up from its bottom; across, the content view's and the
         // window's are the same.
         let linear = CAMediaTimingFunction(name: .linear)
-        for (id, half) in [(pair.first, left), (pair.second, right)] {
+        for (id, half) in [(halves[0], left), (halves[1], right)] {
             guard let page = pages[id] else { continue }
             page.stage.preview(CGRect(x: half.minX, y: page.page.y, width: half.width, height: page.page.height), duration: 0, timing: linear)
             page.paper?.preview(CGRect(x: half.minX, y: page.card.y, width: half.width, height: page.card.height), duration: 0, timing: linear)

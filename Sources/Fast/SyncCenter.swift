@@ -1436,7 +1436,7 @@ final class SyncCenter: ObservableObject {
             !awaitingSpace($0) && !awayFolders.contains($0.id) && named.contains($0.id)
         }, shown: true, orphaned: orphaned)
         try journal.reconcile(SyncShapes.pair, out.pairs, within: { pair in
-            let ids = pair.id.split(separator: "|").map(String.init)
+            guard let ids = SyncPair(pair)?.members else { return false }
             return !awaitingSpace(pair) && !ids.contains(where: awayIDs.contains) && ids.allSatisfy(heldTabs.contains)
                 && (!apart(pair, ids) || orphaned(pair))
         }, shown: true, orphaned: orphaned)
@@ -2097,30 +2097,36 @@ extension Browser {
         // well: the row held it twice and the tab bar trapped on it.
         let syncedIDs = Set(synced.map(\.id))
         var listed = Set<String>()
-        for entry in shape.tabs {
+        var madeIDs: [Int: Tab.ID] = [:]
+        for (index, entry) in shape.tabs.enumerated() {
             guard let id = entry.id, listed.insert(id).inserted, let url = URL(string: entry.url) else { continue }
             if let have = byID[id], !syncedIDs.contains(have.id) { continue }
             let tab: Tab
             if let have = byID[id] {
                 tab = have
-                if tab.address != url, tab.id != active, !(pair(of: tab.id).map { _ in onScreen } ?? false) {
-                    if !tab.asleep { tab.rest() }
-                    tab.restore(url: url, title: entry.title)
-                } else if tab.asleep, tab.title != entry.title {
-                    tab.restore(url: url, title: entry.title)
+                if !takeNote(entry.note, at: url, into: tab) {
+                    if tab.address != url, tab.id != active, !(pair(of: tab.id).map { _ in onScreen } ?? false) {
+                        if !tab.asleep { tab.rest() }
+                        tab.restore(url: url, title: entry.title)
+                    } else if tab.asleep, tab.title != entry.title {
+                        tab.restore(url: url, title: entry.title)
+                    }
                 }
                 // Read further elsewhere: there when it is next looked at
                 // here. The page on screen stays where you are.
-                let shown = onScreen && (tab.id == active || pair(of: active).map { $0.first == tab.id || $0.second == tab.id } == true)
+                let shown = onScreen && (tab.id == active || pair(of: active)?.visible.contains(tab.id) == true)
                 if tab.depth != entry.depth, !shown {
                     tab.arrive(at: entry.depth, now: true)
                 }
             } else {
                 tab = Tab(id: Tab.returning(id), configuration: Web.configuration(store: Spaces.store(for: space)), engine: entry.restoredEngine)
                 prepare(tab)
-                tab.restore(url: url, title: entry.title)
+                if !takeNote(entry.note, at: url, into: tab) {
+                    tab.restore(url: url, title: entry.title)
+                }
                 tab.arrive(at: entry.depth)
             }
+            madeIDs[index] = tab.id
             tab.pin = entry.pin
             tab.name = entry.name
             tab.customMark = entry.customMark
@@ -2176,22 +2182,14 @@ extension Browser {
         // sync is this window's own, just as that tab is: an unrelated sync
         // update must not separate it. An incoming pair takes precedence
         // when it explicitly puts one of those tabs beside another.
-        var paired = Set<Tab.ID>()
-        var newPairs = (shape.pairs ?? []).compactMap { pair -> Pair? in
-            guard shape.tabs.indices.contains(pair.first), shape.tabs.indices.contains(pair.second),
-                  let first = shape.tabs[pair.first].id.flatMap(UUID.init(uuidString:)), let second = shape.tabs[pair.second].id.flatMap(UUID.init(uuidString:)),
-                  let a = row.first(where: { KeptEverywhere.key($0) == first })?.id, let b = row.first(where: { KeptEverywhere.key($0) == second })?.id,
-                  a != b, pair.share.isFinite, !paired.contains(a), !paired.contains(b)
-            else { return nil }
-            paired.formUnion([a, b])
-            return Pair(first: a, second: b, share: min(Pair.most, max(Pair.least, CGFloat(pair.share))))
-        }
+        var newPairs = Pair.restore(shape.pairs ?? [], made: madeIDs)
+        var paired = Set(newPairs.flatMap(\.members))
         let remaining = Set(row.map(\.id))
         for pair in localPairs {
-            guard !syncedIDs.contains(pair.first) || !syncedIDs.contains(pair.second),
-                  pair.first != pair.second, remaining.contains(pair.first), remaining.contains(pair.second),
-                  !paired.contains(pair.first), !paired.contains(pair.second) else { continue }
-            paired.formUnion([pair.first, pair.second])
+            let members = Set(pair.members)
+            guard !members.isSubset(of: syncedIDs), members.count == pair.members.count,
+                  members.isSubset(of: remaining), paired.isDisjoint(with: members) else { continue }
+            paired.formUnion(members)
             newPairs.append(pair)
         }
 

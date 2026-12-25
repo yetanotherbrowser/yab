@@ -6799,7 +6799,7 @@ final class Bench {
                 browser.openPinPair(pair)
             case "closepair":
                 guard let pair = browser.pinPair(of: target?.id ?? browser.activeID) else { answer(missing(request)); return }
-                browser.closePinPair(pair)
+                browser.closeStoredSplit(pair)
             case "lifts":
                 let lifts = StageView.lifts
                 StageView.lifts = []
@@ -7023,6 +7023,12 @@ final class Bench {
             case "select":
                 guard let target else { answer(missing(request)); return }
                 act = { browser.select(target) }
+            case "minimize-pane":
+                guard let target else { answer(missing(request)); return }
+                act = { browser.minimizePane(target.id) }
+            case "restore-pane":
+                guard let target else { answer(missing(request)); return }
+                act = { browser.restorePane(target.id) }
             case "close":
                 guard let target else { answer(missing(request)); return }
                 act = { browser.close(target) }

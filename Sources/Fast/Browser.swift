@@ -260,6 +260,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     // MARK: - two side by side (Split.swift)
 
+    /// Temporary thumbnails for panes parked in the top strip.
+    var splitShots: [Tab.ID: NSImage] = [:]
+    /// The shelf can appear before the pair changes shape.
+    var pendingPane: Tab.ID? {
+        willSet { relay.send(\.pendingPane, newValue) }
+    }
+    /// The live pane and its shelf button give way to the flying picture.
+    var flyingPane: Tab.ID? {
+        willSet { relay.send(\.flyingPane, newValue) }
+    }
     /// The tabs shown side by side, each pair in the row's order.
     var pairs: [Pair] = [] {
         willSet { relay.send(\.pairs, newValue) }
@@ -274,7 +284,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // A pin's copy goes with its pair, however the pair went
             // (`dropCarried`): separated, its other half closed, or the copy
             // replaced by another tab.
-            let left: [Tab.ID] = oldValue.flatMap { [$0.first, $0.second] }.filter { (id: Tab.ID) in
+            let left: [Tab.ID] = oldValue.flatMap { $0.members }.filter { (id: Tab.ID) in
                 pair(of: id) == nil && tabs.contains { $0.id == id && $0.carriedFrom != nil }
             }
             if !left.isEmpty { DispatchQueue.main.async { [weak self] in self?.dropCarried(left) } }
@@ -2019,6 +2029,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func pin(_ tab: Tab, apart: Bool = false) -> Tab? {
         if startsArranging { return arranging { pin(tab, apart: apart) } }
         guard !Agents.shared.sealed(tab), !blank else { return nil }
+        // Pinning a split row has the same scope as keeping one: every
+        // pane travels with the row, including panes on the shelf.
+        if !apart, tab.pin == nil, let group = pair(of: tab.id) {
+            // Never fall back to pinning a copy of one pane. That leaves the
+            // split on the old tabs and the pin with incomplete membership.
+            guard canPinPair(group) else { return nil }
+            pinPair(group)
+            return tab
+        }
         // A half of a pair, as Arc does: the split stays on screen, the
         // half in it now the pin's copy, and the pin is a square of its own
         // on the same page, never in the pair, so a pin shared with every
@@ -2177,6 +2196,37 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
     /// Kept across row redraws when the first click selects a different tab.
     @ObservationIgnored private var lastTabTap: (id: Tab.ID, at: TimeInterval)?
+    /// The inline field is editing the group, not the first tab's title.
+    private(set) var editingSplit: Tab.ID?
+
+    func splitTitle(_ pair: Pair) -> String {
+        if let name = pair.name, !name.isEmpty { return name }
+        guard let tab = tab(id: pair.visible.first ?? pair.first) else { return "Split" }
+        if let short = ShortNames.shared.name(for: tab, inSplit: true) { return short }
+        if tab.name == nil, let host = tab.address?.host() {
+            return MarkdownLink.title(tab.rowLabel, host: host)
+        }
+        return tab.rowLabel
+    }
+
+    func beginSplitEdit(_ pair: Pair) {
+        guard let current = self.pair(of: pair.first) else { return }
+        editingHome = false
+        editingSplit = current.first
+        tabDraft = splitTitle(current)
+        editingTab = current.first
+        tabEditBegan()
+    }
+
+    func tapSplit(_ pair: Pair) {
+        let event = NSApp.currentEvent
+        let now = event.map { [.leftMouseUp, .leftMouseDown].contains($0.type) } == true
+            ? event!.timestamp : ProcessInfo.processInfo.systemUptime
+        let second = lastTabTap.map { $0.id == pair.first && now - $0.at < NSEvent.doubleClickInterval } == true
+        lastTabTap = second ? nil : (pair.first, now)
+        if second { beginSplitEdit(pair) }
+        else if let tab = tab(id: pair.visible.first(where: { $0 == activeID }) ?? pair.visible.first ?? pair.first) { select(tab) }
+    }
 
     /// An agent's tabs of mail's space opened as tabs, from their peek
     /// (⌘O, the knob) or with ⌘: their row goes to the tab after that, never
@@ -2222,6 +2272,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     func beginTabEdit(_ tab: Tab) {
+        editingSplit = nil
         tabDraft = tab.label
         if editingHome { editingHome = false }
         editingTab = tab.id
@@ -2230,6 +2281,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The same field with a home in it, Edit…'s (Browser.beginHomeEdit).
     func beginTabEdit(_ tab: Tab, home: String) {
+        editingSplit = nil
         tabDraft = home
         editingHome = true
         editingTab = tab.id
@@ -2256,6 +2308,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// refused: the field shakes and stays.
     func commitTabEdit() {
         if startsArranging { return arranging { commitTabEdit() } }
+        if let id = editingSplit {
+            let typed = tabDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let index = pairs.firstIndex(where: { $0.first == id }) {
+                var updated = pairs[index]
+                updated.name = nil
+                updated.name = typed.isEmpty || typed == splitTitle(updated) ? nil : typed
+                pairs[index] = updated
+                writeSession(now: true)
+            }
+            cancelTabEdit()
+            return
+        }
         // A tab gone while it was edited (closed, moved away) leaves no
         // edit behind to hold Return, Tab and the agents' gates.
         guard let tab = self.tab(id: editingTab) else { return cancelTabEdit() }
@@ -2277,6 +2341,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     func cancelTabEdit() {
+        editingSplit = nil
         // Written only when a title was being edited: every write of a
         // published value has the window drawn again, changed or not, and
         // every change of space and of tab puts the edit down.
@@ -2774,6 +2839,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Taking a step back: nothing done meanwhile is a step of its own.
     @ObservationIgnored var undoing = false
 
+    struct ClosedPair {
+        let first: Int
+        let second: Int
+        let share: CGFloat
+        let minimized: Int?
+        var more: [Int] = []
+        var parked: [Int] = []
+        var sizes: [Int: CGFloat]? = nil
+        var name: String? = nil
+        var customMark: String? = nil
+    }
+
     struct Ghost: Identifiable, Equatable {
         let id = UUID()
         let url: URL
@@ -2796,6 +2873,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         /// The page's own history when it went (Tab.history), so it comes
         /// back with Back still going back; nil starts from the address.
         var history: Any? = nil
+        /// A closed local note can be restored without loading a web page.
+        var note: String? = nil
+        /// The split these two tabs shared when closed together.
+        var split: ClosedPair? = nil
+        /// Tabs that shared this split when the ghost was closed. Kept on
+        /// individual pane closes so the live group's Add menu can offer
+        /// only its own recently closed tabs.
+        var splitMembers: [Tab.ID]? = nil
 
         var label: String { title.isEmpty ? Address.pretty(url) : title }
 
@@ -2832,6 +2917,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
             }
         }
         return lines
+    }
+
+    /// Recently closed panes that belonged to the split containing this tab.
+    /// A two-pane split can dissolve when one pane closes, so the remaining
+    /// tab's captured membership still anchors its Recents list.
+    func recentlyClosedSplitTabs(connectedTo id: Tab.ID) -> [Ghost] {
+        let members = Set(pair(of: id)?.members ?? [id])
+        return ghosts.reversed().filter { ghost in
+            ghost.splitMembers?.contains(where: members.contains) == true
+        }
     }
 
     /// The folder a batch of ghosts was, all of it: two or more tabs, each
@@ -3332,8 +3427,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
             warmSpare()
             askNew()
         }
-        // Only the one you were looking at actually loads, and its other
-        // half, if it had one. Hidden for agents, none yet (Headless.show).
+        // Load the front tab and all its visible split panes. Hidden for
+        // agents, none yet (Headless.show).
         if Headless.hidden { tidy(atLaunch: true); return }
         if windowID == nil { Startup.stage("front tab") { _ = active?.wake() } } else { active?.wake() }
         // A spare for the first tab opened, once the session is up: as soon
@@ -3344,7 +3439,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         if windowID == nil, Startup.flag("SPARE_SOON") {
             Startup.later("spare") { [weak self] in self?.keepSpare(in: 0.05) }
         }
-        if let active, let other = partner(of: active) { _ = other.wake() }
+        if let active { wakeVisiblePanes(of: active) }
         tidy(atLaunch: true)
     }
 
@@ -3370,6 +3465,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         var row: [Tab] = []
         var made: [Int: Tab.ID] = [:]
         var nests: [String: Nest] = [:]
+        var migrated: [(page: Tab, note: Tab, shown: Bool, leading: Bool, share: CGFloat)] = []
         for (index, entry) in saved.tabs.enumerated() {
             guard let url = URL(string: entry.url) else { continue }
             // Old sessions can contain Mail as a loose tab. Only an explicit
@@ -3384,7 +3480,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
             if index < keyed { tab.keptKey = entry.id.flatMap(UUID.init(uuidString:)) ?? UUID() }
             made[index] = tab.id
             prepare(tab)
-            tab.restore(url: url, title: entry.title)
+            if NotePage.matches(url), let text = entry.note {
+                installNote(TabNote(text: text), on: tab)
+            } else if RoutinePage.matches(url) {
+                tab.installRoutine(url)
+            } else {
+                tab.restore(url: url, title: entry.title)
+            }
             tab.pin = shared ? entry.pin ?? tab.monogram : entry.pin
             if shared { tab.everywhere = entry.id.flatMap(UUID.init(uuidString:)) ?? tab.id }
             tab.customMark = entry.customMark
@@ -3427,6 +3529,21 @@ final class Browser: NSObject, ObservableObject, Relaying {
             tab.nest?.color = entry.folderColor
             tab.takeHome(entry)
             row.append(tab)
+            // Older builds stored a note inside its page. Restore it as a
+            // regular tab so closing or moving the page cannot remove it.
+            if let text = entry.attachedNote {
+                let note = Tab(id: UUID(), later: Spaces.store(for: space), engine: .webKit)
+                prepare(note)
+                installNote(TabNote(text: text), on: note)
+                if shared {
+                    note.pin = note.monogram
+                    note.everywhere = note.id
+                }
+                let share = entry.attachedNoteShare.flatMap { $0.isFinite ? CGFloat($0) : nil } ?? 0.5
+                migrated.append((tab, note, entry.attachedNoteShown ?? false,
+                                 entry.attachedNoteLeading ?? false, min(Pair.most, max(Pair.least, share))))
+                row.append(note)
+            }
         }
         // Arc's folders in folders, brought in before a folder could be in
         // another, one folder each with the path in its name: in the
@@ -3442,7 +3559,25 @@ final class Browser: NSObject, ObservableObject, Relaying {
         row = pins + kept + row.filter { $0.pin == nil && !$0.kept }
         // Two that were side by side, side by side again, never one tab
         // in two pairs, whatever the file says (Pair.restore).
-        let pairs = Pair.restore(saved.pairs ?? [], made: made)
+        var pairs = Pair.restore(saved.pairs ?? [], made: made)
+        for item in migrated where item.shown && !shared && item.page.pin == nil && !item.page.kept {
+            guard !pairs.contains(where: { $0.contains(item.page.id) }) else { continue }
+            pairs.append(Pair(first: item.leading ? item.note.id : item.page.id,
+                              second: item.leading ? item.page.id : item.note.id, share: item.share))
+        }
+        if !migrated.isEmpty {
+            let loaded = row, restoredPairs = pairs
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if space == self.spaceID, self.tabs.contains(where: { $0 === loaded[0] }) {
+                    self.writeSession(now: true)
+                } else if let parked = self.parked[space] {
+                    self.writeRow(parked.tabs, active: parked.active, space: space, pairs: parked.pairs, now: true)
+                } else {
+                    self.writeRow(loaded, active: nil, space: space, pairs: restoredPairs, now: true)
+                }
+            }
+        }
         // Kept here alone by a Yab from before every window shared them:
         // they join the list, the other windows told once the row is written.
         if strays > 0 {
@@ -3734,6 +3869,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             let inList = !shared && listed(tab)
             if inList, mirrors, tab.keptKey == nil { tab.keptKey = UUID() }
             guard var entry = sessionEntry(tab, id: shared ? tab.everywhere ?? tab.id : inList ? KeptEverywhere.key(tab) : tab.id) else { return nil }
+            if let version = entry.note { tab.note?.sharedVersion = version }
             if inList {
                 list.append(entry)
                 if mirrors { entry.shared = true }
@@ -3745,7 +3881,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // out, a private one, takes its pair with it.
         let kept = pairs.compactMap { pair -> Session.Pair? in
             guard let a = written[pair.first], let b = written[pair.second] else { return nil }
-            return Session.Pair(first: a, second: b, share: Double(pair.share))
+            return Session.Pair(first: a, second: b, share: Double(pair.share),
+                                minimized: pair.minimized.flatMap { written[$0] },
+                                more: (pair.more ?? []).compactMap { written[$0] },
+                                parked: (pair.parked ?? []).compactMap { written[$0] }, name: pair.name,
+                                customMark: pair.customMark,
+                                sizes: pair.sizes.map { sizes in
+                                    Dictionary(uniqueKeysWithValues: sizes.compactMap { id, size in
+                                        written[id].map { ($0, Double(size)) }
+                                    })
+                                })
         }
         // Left with none in front, or on one never written (a private tab,
         // a blank one): none in front when it comes back, not its first pin
@@ -3798,7 +3943,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                              folderLive: tab.kept ? nest?.live : nil, live: tab.kept ? tab.live : nil,
                              customMark: tab.customMark, folderMark: nest?.customMark, folderColor: nest?.color,
                              visits: tab.visits > 0 ? tab.visits : nil, id: id.uuidString, depth: tab.depth,
-                             home: mail ? nil : tab.home?.absoluteString, homeTitle: mail || tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue)
+                             home: mail ? nil : tab.home?.absoluteString, homeTitle: mail || tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue, note: tab.note?.saved)
     }
 
     /// The row in a new order, or with a tab more, from Split.swift, which
@@ -4236,6 +4381,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// `replaceBlank`, for the peek in front too: it has no place in the
     /// row for the swap, so it is kept as a tab first, as its Keep does.
     func cross(_ tab: Tab, to url: URL) {
+        if tab.note != nil {
+            _ = open(url, foreground: true, from: tab)
+            return
+        }
         guard peeking === tab, !isLive(tab) else { return replaceBlank(tab, with: url) }
         keepPeek { [weak self] in self?.replaceBlank(tab, with: url) }
     }
@@ -4295,6 +4444,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // Yab's own work out of sight (Get to Know): its tabs are never the
         // one in front, whoever asks, a key, a list, the omnibox, a script.
         guard !Agents.shared.sealed(tab) else { return }
+        if pair(of: tab.id)?.resting.contains(tab.id) == true {
+            restorePane(tab.id)
+            return
+        }
         folderBook.picked(tab)
         folderBook.focused = nil
         cancelTabEdit()
@@ -4427,7 +4580,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // were elsewhere, which revive() checks for on its own.
         if tab.asleep { wakeInSpare(tab) }
         if !tab.wake() { tab.revive() }
-        wakePartner(of: tab)
+        wakeVisiblePanes(of: tab)
         rememberSession()
         editing = false
         typed = ""
@@ -4473,7 +4626,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// ⌘W, or the cross on the tab. Closing the last one leaves the field
     /// on the window's own ground; ⌘W with no tab in front closes the
     /// window.
-    func close(_ tab: Tab) {
+    func close(_ tab: Tab, splitMembers: [Tab.ID]? = nil) {
         // The tab it lands on next takes no page from another window.
         BrowserWindows.handingOff += 1
         defer { BrowserWindows.handingOff -= 1 }
@@ -4492,13 +4645,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         // A pair still coming apart finishes first: ⌘W twice.
         settleNow()
+        let closedSplitMembers = splitMembers ?? pair(of: tab.id)?.members
         // The other half a pin's copy: the pair goes whole, the copy with it
         // (`dropCarried`), and you land on the pin, on that same page.
         if tab.pin == nil, !tab.kept, let pair = pair(of: tab.id), let other = partner(of: tab),
            let home = carriedHome(other) {
             pairs.removeAll { $0 == pair }
             if activeID == tab.id || activeID == other.id { select(home) }
-            return close(tab)
+            return close(tab, splitMembers: closedSplitMembers)
         }
         // The tab in front closed while a switch away from it waits for the
         // next page's first frame: that switch lands first, and this one
@@ -4594,12 +4748,42 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return
         }
 
+        // Closing the only visible pane should bring the last parked pane
+        // back, using the same flight as a click on its card. Restore while
+        // the group still exists, then close the original pane once the
+        // flight lands. Otherwise removing the group can show a parked page
+        // without removing its card (or discard the flight source).
+        if activeID == tab.id, pendingPane == nil, flyingPane == nil,
+           let group = pair(of: tab.id), group.visible == [tab.id],
+           let recent = group.resting.last,
+           tabs.contains(where: { $0.id == recent }) {
+            restorePane(recent)
+            if activeID == recent {
+                DispatchQueue.main.asyncAfter(deadline: .now() + SplitPaneFlight.duration) { [weak self, weak tab] in
+                    guard let self, let tab, self.tabs.contains(where: { $0 === tab }) else { return }
+                    self.close(tab)
+                }
+                return
+            }
+        }
+
+        // Closing one pane in a larger group leaves the other panes in place.
+        if let group = pair(of: tab.id), group.members.count > 2 {
+            removePane(tab.id, from: group)
+            if let index = tabs.firstIndex(where: { $0.id == tab.id }) {
+                remember(tab, at: index, splitMembers: closedSplitMembers)
+                tab.close()
+                tabs.removeAll { $0.id == tab.id }
+            }
+            return
+        }
+
         // One of the two on screen: the other takes the width, and is where
         // you land.
         if let pair = pair(of: tab.id), stagePair == pair, let other = partner(of: tab) {
             leave(pair, keeping: other.id) { [self] in
                 guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-                remember(tab, at: index)
+                remember(tab, at: index, splitMembers: closedSplitMembers)
                 tab.close()
                 // Closing the page can run the page's own close handlers and
                 // another tab's with them, so the row may have shifted:
@@ -4647,7 +4831,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // (⌘⇧T), and the field stands on the window's own ground:
             // Escape hides the field; another ⌘W closes the empty window.
             guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-            remember(tab, at: index)
+            remember(tab, at: index, splitMembers: closedSplitMembers)
             tab.close()
             tabs.removeAll { $0.id == tab.id }
             activeID = nil
@@ -4678,7 +4862,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         // Page callbacks above may have changed its place in the row.
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
-        remember(tab, at: index)
+        remember(tab, at: index, splitMembers: closedSplitMembers)
         marks?.begin("teardown")
         tab.close()
         marks?.end("teardown")
@@ -4924,14 +5108,51 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// own work closes them itself, one by one, as it ends.
     /// `batch`: the batch's id, given by one who brings it back itself
     /// (tabs.close), a single tab included.
-    func close(_ group: [Tab], batch given: UUID? = nil) {
+    func close(_ group: [Tab], batch given: UUID? = nil, splitMembers: [Tab.ID]? = nil) {
         let agents = Agents.shared
         let group = group.filter { !agents.sealed($0) }
         guard group.count > 1 || (given != nil && !group.isEmpty) else {
-            if let tab = group.first { close(tab) }
+            if let tab = group.first { close(tab, splitMembers: splitMembers) }
             return
         }
         let going = Set(group.map(\.id))
+        // A complete kept split closes as one stored row. Keep every member
+        // with it if an older or partial state left a pane's kept bit unset;
+        // the per-tab close loop below would otherwise close that pane while
+        // putting the rest of the split down.
+        for pair in pairs where pair.members.count > 2 && pair.members.allSatisfy(going.contains) {
+            let members = pair.members.compactMap { id in tabs.first { $0.id == id } }
+            guard members.count == pair.members.count,
+                  members.allSatisfy({ $0.pin == nil }),
+                  let keeper = members.first(where: \.kept) else { continue }
+            let nest = keeper.nest
+            for member in members {
+                member.kept = true
+                member.nest = nest
+            }
+        }
+        let positions = Dictionary(uniqueKeysWithValues: tabs.enumerated().map { ($0.element.id, $0.offset) })
+        var closedPairs: [Tab.ID: ClosedPair] = [:]
+        var closedSplitMembers: [Tab.ID: [Tab.ID]] = [:]
+        for pair in pairs {
+            for id in pair.members where going.contains(id) { closedSplitMembers[id] = pair.members }
+        }
+        if let splitMembers {
+            for id in going { closedSplitMembers[id] = splitMembers }
+        }
+        for pair in pairs where pair.members.allSatisfy({ going.contains($0) }) {
+            guard let first = positions[pair.first], let second = positions[pair.second] else { continue }
+            let saved = ClosedPair(first: first, second: second, share: pair.share,
+                                   minimized: pair.minimized.flatMap { positions[$0] },
+                                   more: (pair.more ?? []).compactMap { positions[$0] },
+                                   parked: (pair.parked ?? []).compactMap { positions[$0] },
+                                   sizes: pair.sizes.map { sizes in
+                                       Dictionary(uniqueKeysWithValues: sizes.compactMap { id, size in
+                                           positions[id].map { ($0, size) }
+                                       })
+                                   }, name: pair.name, customMark: pair.customMark)
+            for id in pair.members { closedPairs[id] = saved }
+        }
         var nowhere = false
         // Somewhere to land first, so no tab on its way out is woken just to
         // be closed: the first page after the last one going, or failing that
@@ -4971,7 +5192,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
             let left = unkept.removeValue(forKey: tab.id)
             if !tab.shy, !agents.sealed(tab), let url = tab.address, !MailPage.isMail(url) {
                 gone.append(Ghost(url: url, title: tab.title, index: index, batch: batch, nest: left ?? tab.nest.flatMap { $0.today ? $0 : nil }, kept: left != nil,
-                                  keptAt: keptAt, history: tab.history))
+                                  keptAt: keptAt, history: tab.history, note: tab.note?.saved, split: closedPairs[tab.id],
+                                  splitMembers: closedSplitMembers[tab.id]))
             }
             tab.close()
             row.remove(at: index)
@@ -5006,6 +5228,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             source.address.map { (source, Browser.page($0)) }
         }
         let copies = sources.map { source, url in
+            if source.note != nil { return copyNote(source) }
             // Each copy keeps its source's privacy and sign-ins, as a
             // single Duplicate does, including a private artifact page.
             let tab: Tab
@@ -5022,7 +5245,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         guard !copies.isEmpty else { return }
         // Beside them, but never above the line: a copy is today's.
         tabs.insert(contentsOf: copies, at: max(last + 1, keptEnd))
-        for (tab, source) in zip(copies, sources) { tab.go(to: source.1) }
+        for (tab, source) in zip(copies, sources) where tab.note == nil { tab.go(to: source.1) }
         gathered = Set(copies.map(\.id))
         rememberSession()
     }
@@ -5098,25 +5321,54 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func pin(_ group: [Tab], at index: Int? = nil) {
         if startsArranging { return arranging { pin(group, at: index) } }
         guard !blank else { return }
-        // A half of a pair stays in it, a square on its page pinned for it
-        // (`pin(_ tab:)`).
-        let pinning = group.filter { $0.pin == nil && !$0.isBlank && !Agents.shared.sealed($0) }
-            .map { pair(of: $0.id) == nil ? $0 : pinStandIn(for: $0) ?? $0 }
-        guard !pinning.isEmpty else { return }
-        let ids = Set(pinning.map(\.id))
-        if !pairs.isEmpty { pairs.removeAll { ids.contains($0.first) || ids.contains($0.second) } }
-        let shared = showsShared(spaceID)
-        for tab in pinning {
-            if tab.agent != nil { folderBook.keep(tab) }
-            tab.pin = tab.monogram
-            tab.kept = false
-            tab.nest = nil
-            if shared, Browser.sharable(tab) { tab.everywhere = tab.id }
+        // A complete split is one pin. Pinning its tabs individually makes
+        // copies of the panes and leaves the live split attached to the old
+        // tabs. Use the same operation as dragging the split to the pins.
+        let selected = Set(group.map(\.id))
+        if let first = group.first, let pair = pair(of: first.id),
+           selected.isSubset(of: Set(pair.members)), canPinPair(pair) {
+            pinPair(pair, cell: index.map { pinCell(forRow: $0) })
+            return
         }
-        var pins = tabs.filter { $0.pin != nil && !ids.contains($0.id) }
-        pins.insert(contentsOf: pinning, at: min(max(0, index ?? pins.count), pins.count))
-        tabs = pins + tabs.filter { $0.pin == nil }
-        writeSession(now: true)
+        // Pin the selected tabs in their current row order. A split is one
+        // cell, but all of its members travel together in the row.
+        var handled = Set<Tab.ID>()
+        var components: [[Tab]] = []
+        let ordered = tabs.filter { selected.contains($0.id) }
+            + group.filter { tab in !tabs.contains(where: { $0.id == tab.id }) }
+        for tab in ordered where !handled.contains(tab.id) {
+            guard let split = pair(of: tab.id) else {
+                guard tab.pin == nil, !tab.isBlank, !Agents.shared.sealed(tab) else { continue }
+                handled.insert(tab.id)
+                components.append([tab])
+                continue
+            }
+            handled.formUnion(split.members)
+            guard canPinPair(split) else { continue }
+            let members = split.members.compactMap { self.tab(id: $0) }
+            if members.count == split.members.count { components.append(members) }
+        }
+        guard !components.isEmpty else { return }
+        var insertion = index
+        for component in components {
+            if component.count > 1, let split = pair(of: component[0].id) {
+                pinPair(split, cell: insertion.map { pinCell(forRow: $0) })
+                if let current = insertion { insertion = current + component.count }
+            } else if let tab = component.first {
+                let ids: Set<Tab.ID> = [tab.id]
+                if !pairs.isEmpty { pairs.removeAll { $0.members.contains(tab.id) } }
+                if tab.agent != nil { folderBook.keep(tab) }
+                tab.pin = tab.monogram
+                tab.kept = false
+                tab.nest = nil
+                if showsShared(spaceID), Browser.sharable(tab) { tab.everywhere = tab.id }
+                var pins = tabs.filter { $0.pin != nil && !ids.contains($0.id) }
+                pins.insert(tab, at: min(max(0, insertion ?? pins.count), pins.count))
+                tabs = pins + tabs.filter { $0.pin == nil }
+                writeSession(now: true)
+                if let current = insertion { insertion = current + 1 }
+            }
+        }
     }
 
     /// Back to the head of the loose tabs, in the order they stood.
@@ -5251,12 +5503,34 @@ final class Browser: NSObject, ObservableObject, Relaying {
         refold(Array(zip(back, group)))
         for (tab, ghost) in zip(back, group) {
             bringStill(of: ghost, to: tab, intoEmpty: empty && tab === back.last)
-            tab.reopen(ghost)
+            if let text = ghost.note {
+                installNote(TabNote(text: text), on: tab)
+            } else {
+                tab.reopen(ghost)
+            }
         }
         rekeep(Array(zip(back, group)))
+        let restored = Dictionary(uniqueKeysWithValues: zip(group, back).map { ($0.0.index, $0.1.id) })
+        var restoredPairs: [Pair] = []
+        var seen = Set<Int>()
+        for saved in group.compactMap(\.split) where seen.insert(saved.first).inserted {
+            guard let first = restored[saved.first], let second = restored[saved.second],
+                  pair(of: first) == nil, pair(of: second) == nil else { continue }
+            restoredPairs.append(Pair(first: first, second: second, share: saved.share,
+                                      minimized: saved.minimized.flatMap { restored[$0] },
+                                      more: saved.more.compactMap { restored[$0] },
+                                      parked: saved.parked.compactMap { restored[$0] }, name: saved.name,
+                                      customMark: saved.customMark,
+                                      sizes: saved.sizes.map { sizes in
+                                          Dictionary(uniqueKeysWithValues: sizes.compactMap { index, size in
+                                              restored[index].map { ($0, size) }
+                                          })
+                                      }))
+        }
+        if !restoredPairs.isEmpty { pairs.append(contentsOf: restoredPairs) }
         guard let last = back.last else { return }
         leaving()
-        activeID = last.id
+        activeID = restoredPairs.first(where: { $0.resting.contains(last.id) }).map { $0.other(than: last.id) } ?? last.id
         gathered = Set(back.map(\.id))
         editing = false
         typed = ""
@@ -5275,7 +5549,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
         activeID = tab.id
         editing = false
         typed = ""
-        tab.reopen(ghost)
+        if let text = ghost.note {
+            installNote(TabNote(text: text), on: tab)
+        } else {
+            tab.reopen(ghost)
+        }
         rekeep([(tab, ghost)])
     }
 
@@ -5327,7 +5605,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
         for ghost in group {
             let tab = Tab(configuration: configuration(for: ghost.url))
             prepare(tab)
-            tab.restore(url: ghost.url, title: ghost.title, history: ghost.history)
+            if let text = ghost.note {
+                installNote(TabNote(text: text), on: tab)
+            } else {
+                tab.restore(url: ghost.url, title: ghost.title, history: ghost.history)
+            }
             tabs.insert(tab, at: min(max(ghost.index, keptEnd), tabs.count))
             back.append((tab, ghost))
         }
@@ -5384,7 +5666,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The tab's place in Recently Closed, its id for taking it back out.
     @discardableResult
-    private func remember(_ tab: Tab, at index: Int, batch: UUID? = nil) -> UUID? {
+    private func remember(_ tab: Tab, at index: Int, batch: UUID? = nil, splitMembers: [Tab.ID]? = nil) -> UUID? {
         // A private tab leaves nothing behind, Recently Closed and ⌘⇧T included;
         // nor does a sealed folder's, whose pages were never yours to see.
         let keptAt = unkeptAt.removeValue(forKey: tab.id)
@@ -5392,7 +5674,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
         guard !tab.shy, !Agents.shared.sealed(tab), let url = tab.address,
               !MailPage.isMail(url) else { return nil }
         let nest = left ?? tab.nest.flatMap { $0.today ? $0 : nil }
-        let ghost = Ghost(url: url, title: tab.title, index: index, batch: batch, nest: nest, kept: left != nil, keptAt: keptAt, history: tab.history)
+        let ghost = Ghost(url: url, title: tab.title, index: index, batch: batch, nest: nest, kept: left != nil, keptAt: keptAt, history: tab.history, note: tab.note?.saved,
+                          splitMembers: splitMembers ?? pair(of: tab.id)?.members)
         // Its last frame, for ⇧⌘T to show the page at once, as Arc does,
         // rather than white till it draws again: the last few closed only.
         PageStills.shared.rehome(tab.id, to: ghost.id)
@@ -5457,8 +5740,19 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let pinned = pinnedCount
         if tab.pin != nil, index >= pinned { return }
         if tab.pin == nil, index < pinned { return }
-        folderBook.moving.formUnion([tab.id] + (partner(of: tab).map { [$0.id] } ?? []))
-        if let other = partner(of: tab) {
+        let group = pair(of: tab.id)?.members
+        folderBook.moving.formUnion(group ?? [tab.id])
+        if let group, group.count > 2 {
+            let ids = Set(group)
+            var alone = tabs
+            let held = alone.remove(at: here)
+            alone.insert(held, at: min(max(0, index), alone.count))
+            let before = alone.prefix { $0.id != tab.id }.filter { !ids.contains($0.id) }.count
+            let members = tabs.filter { ids.contains($0.id) }
+            var rest = tabs.filter { !ids.contains($0.id) }
+            rest.insert(contentsOf: members, at: min(before, rest.count))
+            tabs = rest
+        } else if let other = partner(of: tab) {
             // The two go together, where the one was let go.
             tabs = Browser.moving(tabs, tab.id, to: index, with: other.id)
         } else {
@@ -5868,6 +6162,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// top of today's, the column's and the strip's alike.
     func duplicate(_ page: Tab? = nil) {
         guard let source = page ?? active, let url = source.address else { return }
+        if source.note != nil {
+            let copy = copyNote(source)
+            var row = tabs
+            let at = row.firstIndex(where: { $0 === source }) ?? row.count - 1
+            row.insert(copy, at: source.pin != nil || source.kept ? max(keptEnd, at + 1) : min(row.count, at + 1))
+            lay(row)
+            rememberSession()
+            return
+        }
         let copy = open(url, foreground: false, from: source)
         guard let at = tabs.firstIndex(where: { $0 === copy }) else { return }
         if source.pin != nil || source.kept {
@@ -5877,6 +6180,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         guard let here = tabs.firstIndex(where: { $0 === source }), at != here + 1 else { return }
         move(copy, to: at > here ? here + 1 : here)
+    }
+
+    private func copyNote(_ source: Tab) -> Tab {
+        let url = source.address ?? NotePage.url(source.id)
+        let copy = Tab(shy: source.shy, configuration: source.shy
+            ? Web.configuration(shy: true, store: source.store) : configuration(for: url))
+        prepare(copy)
+        if let note = source.note { installNote(TabNote(text: note.saved), on: copy) }
+        return copy
     }
 
     /// ⌘⇧V. What is in the clipboard, if it is a place, or a search.
@@ -6895,6 +7207,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         tab.onSelectionCommand = { [weak self] tab, command in
             guard let self else { return }
             self.selectionCommands.open(on: tab, command: command)
+        }
+        tab.onNoteChoices = { [weak self] tab in self?.noteDestinations(for: tab) ?? [] }
+        tab.onSendNote = { [weak self] tab, text, link, destination in
+            self?.sendToNote(text, from: tab, link: link, to: destination)
         }
         tab.onSelectionMenu = { [weak self] _ in
             guard let self else { return [] }
@@ -8087,7 +8403,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 dropScope()
                 typed = ""
                 picked = nil
-                if let here { splitClick(here) } else if let elsewhere { splitBeside(page, with: elsewhere) }
+                if let here { splitClick(here, replacingOther: true, closingReplaced: true) } else if let elsewhere { splitBeside(page, with: elsewhere, replacingOther: true, closingReplaced: true) }
                 return
             }
         }
@@ -8831,7 +9147,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // Split View's own field: as its Return.
             if asking == .split {
                 place(url, .split, from: from)
-            } else if !splitOpen(url, beside: from) {
+            } else if !splitOpen(url, beside: from, replacingOther: true, closingReplaced: true) {
                 // No pair to be had here: the empty tab that asked takes
                 // the place, else a tab of its own in front.
                 if let blank = active, blank.isBlank, blank.pin == nil { blank.go(to: url) } else { open(url, foreground: true, from: from) }
@@ -8879,7 +9195,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // page or icon. Links inside the pinned page still navigate
                 // normally; only the command field takes this route.
                 if page.pin != nil { open(url, foreground: true, from: page) }
-                else { page.go(to: url) }
+                else if page.note != nil, let index = tabs.firstIndex(where: { $0 === page }) {
+                    // An address entered in this tab replaces its note just as
+                    // it replaces a web page. Keep the note in Recently Closed
+                    // so Undo Close can recover its full document.
+                    _ = remember(page, at: index)
+                    replaceBlank(page, with: url)
+                } else { page.go(to: url) }
             } else { open(url, foreground: true, from: source) }
         }
     }
@@ -9347,6 +9669,15 @@ extension Browser {
     func pageClosed(_ page: any PageHandle) {
         guard let tab = tab(owning: page) else { return }
         if closePeekTab(tab) { return }
+        // A page-close callback can arrive after another pane has already
+        // cleared its pin. Keep a larger pinned split intact even during
+        // that partial state, so later callbacks cannot peel it down to two.
+        if let pair = pair(of: tab.id), pair.members.count > 2,
+           pair.members.contains(where: { self.tab(id: $0)?.pin != nil }) {
+            if tab.pin == nil { tab.pin = tab.monogram }
+            close(tab)
+            return
+        }
         // Back to whoever opened it, so you land where you started the sign-in
         // rather than wherever the row happens to put you.
         if !tab.bench || tab.id == activeID, let home = self.tab(id: tab.opener) {

@@ -172,10 +172,7 @@ enum KeptEverywhere {
         for (index, found) in todayAt { at[index] = list.count + strays.count + found }
         // None in front, or one gone from the list since: none.
         let front = own.front.flatMap { $0 < 0 ? $0 : at[$0] }
-        let pairs = (own.pairs ?? []).compactMap { pair -> Session.Pair? in
-            guard let a = at[pair.first], let b = at[pair.second], a != b else { return nil }
-            return Session.Pair(first: a, second: b, share: pair.share)
-        }
+        let pairs = (own.pairs ?? []).compactMap { $0.remapped { at[$0] } }
         return Joined(shape: Session.Shape(tabs: restored + strays + today, front: front, pairs: pairs.isEmpty ? nil : pairs),
                       keyed: list.count + strays.count, strays: strays.count, fresh: own.tabs.isEmpty)
     }
@@ -195,10 +192,7 @@ enum KeptEverywhere {
             }
         }
         let front = shape.front.flatMap { $0 < 0 ? $0 : at[$0] }
-        let pairs = (shape.pairs ?? []).compactMap { pair -> Session.Pair? in
-            guard let a = at[pair.first], let b = at[pair.second], a != b else { return nil }
-            return Session.Pair(first: a, second: b, share: pair.share)
-        }
+        let pairs = (shape.pairs ?? []).compactMap { $0.remapped { at[$0] } }
         return Session.Shape(tabs: list + rest, front: front, pairs: pairs.isEmpty ? nil : pairs)
     }
 
@@ -313,7 +307,13 @@ extension Browser {
             : Tab(id: id, configuration: Web.configuration(store: Spaces.store(for: space)), engine: entry.restoredEngine)
         if tab.id != key { tab.keptKey = key } else { tab.takeCopiesMute() }
         prepare(tab)
-        tab.restore(url: url, title: entry.title)
+        if NotePage.matches(url), let text = entry.note {
+            installNote(TabNote(text: text), on: tab)
+        } else if RoutinePage.matches(url) {
+            tab.installRoutine(url)
+        } else {
+            tab.restore(url: url, title: entry.title)
+        }
         tab.visits = entry.visits ?? 0
         if let seen = entry.seen { tab.touch(at: Date(timeIntervalSince1970: seen)) }
         tab.arrive(at: entry.depth)
@@ -325,6 +325,7 @@ extension Browser {
     /// found among `nests` by id or made (a folder made opens or shuts as
     /// the list says; one already here is turned by `turnKept`).
     func takeKept(_ entry: Session.Entry, into tab: Tab, nests: inout [String: Nest]) {
+        if let url = URL(string: entry.url) { takeNote(entry.note, at: url, into: tab) }
         if tab.pin != entry.pin { tab.pin = entry.pin }
         if tab.name != entry.name { tab.name = entry.name }
         if tab.customMark != entry.customMark { tab.customMark = entry.customMark }
@@ -430,7 +431,7 @@ extension Browser {
             takeKept(entry, into: tab, nests: &nests)
             next.append(tab)
         }
-        let paired = Set((onScreen ? pairs : parked[space]?.pairs ?? []).flatMap { [$0.first, $0.second] })
+        let paired = Set((onScreen ? pairs : parked[space]?.pairs ?? []).flatMap(\.members))
         var demoted: [Tab] = [], closing: [Tab] = [], shutting: [Tab] = []
         for tab in mine where !next.contains(where: { $0 === tab }) {
             if tab.asleep, tab.id != front, !paired.contains(tab.id) {

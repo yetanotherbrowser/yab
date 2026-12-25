@@ -49,12 +49,12 @@ typed with its when).
   with `--when`, `--task` or `--name`. Run while a run of it is
   going, the one going is the answer: never a second turn in its chat.
 - **An agent, asked in words**: "stop my weekly Luxer search", "move it to
-  Mondays". native_context's `routines` lists them; `native_apply`
-  `routine.set` pauses, resumes, reschedules, renames or rewrites one, and
-  `routine.delete` deletes it (`NativeControl`). New task words (except on
-  Bypass) and a delete wait for the person's yes; the rest is undone from
-  the corner or with `native_undo`. A routine's own run can't change
-  routines, and one a plugin made is only paused.
+  Mondays". Read the routines list in `native_context`. With `native_apply`, use
+  `routine.set` to pause, resume, reschedule, rename or rewrite a routine. New task
+  wording requires confirmation unless Bypass is on. Use `native_undo` to undo an edit.
+  The actions `routines.create`, `routines.run` and `routine.delete` always ask first.
+  For a routine created by a plugin, only its on/off state can be changed.
+  A routine's own run cannot change or start routines.
 - **The new tab** still offers one once a week from the morning's look.
 
 ## A run

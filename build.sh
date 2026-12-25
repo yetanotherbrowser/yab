@@ -514,6 +514,9 @@ cp -R Resources/DevTools "$APP/Contents/Resources/DevTools"
 # would fall back to this checkout's copy, which only the build Mac has.
 rm -rf "$APP/Contents/Resources/PageScripts"
 cp -R Resources/PageScripts "$APP/Contents/Resources/PageScripts"
+rm -rf "$APP/Contents/Resources/NoteEditor"
+cp -R Resources/NoteEditor "$APP/Contents/Resources/NoteEditor"
+test -s "$APP/Contents/Resources/NoteEditor/editor.js"
 # Native Settings ships English only. Remove translations from older builds.
 rm -rf "$APP/Contents/Resources/ja.lproj" "$APP/Contents/Resources/es.lproj"
 cp -R Resources/Localization/en.lproj "$APP/Contents/Resources/"
