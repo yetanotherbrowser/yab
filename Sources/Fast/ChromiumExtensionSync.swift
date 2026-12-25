@@ -74,15 +74,27 @@ extension ChromiumExtensions {
         converge(force: true)
     }
 
-    /// What Chrome is compared with: the list and where each may reach.
+    /// What Chrome is compared with: the list, where each may reach, and the
+    /// versions Chrome's installer put in the profile. All read without
+    /// asking Chrome, whose own list takes a page, so a renderer.
+    struct Matched: Equatable {
+        let installed: [Installed]
+        let places: [[String]]
+        let folders: [String: Set<String>]
+    }
+
     @available(macOS 15.4, *)
-    private func signature(_ list: Extensions) -> Data {
-        let places = list.installed.map { [$0.id, list.access($0.id).rawValue] + list.allowed($0.id) + Extensions.choices($0.id).keys.sorted() }
-        return (try? JSONEncoder().encode([try? JSONEncoder().encode(list.installed), try? JSONEncoder().encode(places)])) ?? Data()
+    func matched(_ list: Extensions) -> Matched {
+        let installs = Store.file("Chromium").appendingPathComponent("space-" + profile).appendingPathComponent("Extensions")
+        return Matched(
+            installed: list.installed,
+            places: list.installed.map { [$0.id, list.access($0.id).rawValue] + list.allowed($0.id) + Extensions.choices($0.id).keys.sorted() },
+            folders: ChromiumStoreInstalls.folders(root: installs))
     }
 
     /// Runs one pass, or one more after the pass under way. Without `force`,
-    /// only if the list changed, and only while the helper is up: one missed
+    /// only if the list changed, Chrome's updater put a version in or the last
+    /// pass left something undone, and only while the helper is up: one missed
     /// then waits for the next pass, which compares everything. A pass that
     /// fails ends the run, as the next change or sweep starts it again: an
     /// install it couldn't take in would otherwise ask for one more forever.
@@ -90,21 +102,28 @@ extension ChromiumExtensions {
     func converge(force: Bool = false) {
         guard let list = oneList, list.loaded else { return }
         guard force || ChromiumProcess.shared.connectedClient != nil else { return }
-        if !force, lastSignature == signature(list) { return }
+        if !force {
+            let now = matched(list)
+            // An update waits on disk until its extension is idle: Chrome
+            // still runs the old one, and says nothing when it moves.
+            if lastMatched == now, !ChromiumStoreInstalls.updateWaits(rows.map(\.storeRow), folders: now.folders) { return }
+        }
         guard !converging else { convergeAgain = true; return }
         converging = true
         Task(priority: .utility) { @MainActor in
             defer { converging = false }
             repeat {
                 convergeAgain = false
-                lastSignature = signature(list)
+                leftUndone = false
+                lastMatched = matched(list)
                 do { try await convergeOnce(list) }
                 catch is CancellationError { return }
                 catch {
                     NSLog("Chromium extensions: list not matched: %@", String(describing: error))
-                    lastSignature = nil
+                    lastMatched = nil
                     return
                 }
+                if leftUndone { lastMatched = nil }
             } while convergeAgain
         }
     }
@@ -132,7 +151,10 @@ extension ChromiumExtensions {
             do {
                 _ = try await request("extension.remove", params: ["extension": .string(id), "userApproved": .bool(true)])
                 ChromiumExtensionStorage.forget(id, profile: profile)
-            } catch { NSLog("Chromium extensions: %@ not removed: %@", id, String(describing: error)) }
+            } catch {
+                leftUndone = true
+                NSLog("Chromium extensions: %@ not removed: %@", id, String(describing: error))
+            }
         }
         for row in plan.addToList {
             list.takeNative(id: row.id, name: row.name, version: row.version, enabled: row.enabled)
@@ -154,7 +176,10 @@ extension ChromiumExtensions {
                 do {
                     try await applyEnabled(row.id, wanted)
                     if wanted { crossing.insert(row.id) }
-                } catch { NSLog("Chromium extensions: %@ not switched: %@", row.id, String(describing: error)) }
+                } catch {
+                    leftUndone = true
+                    NSLog("Chromium extensions: %@ not switched: %@", row.id, String(describing: error))
+                }
             }
             if wanted {
                 await pushAccess(row, list)
@@ -288,15 +313,24 @@ extension ChromiumExtensions {
     /// Nor under its popup: opened right after an install, Twos' went blank
     /// as this reload took its page away.
     private func arm(_ row: Item) async {
-        guard let path = row.path, row.hookMayReload(popupUp: ChromiumPopupHost.shared.holdsPopup(of: row.id)) else { return }
+        guard let path = row.path else { return }
         let roots = [Store.file("ChromiumPackages").path,
                      Store.file("Chromium").appendingPathComponent("space-" + profile).appendingPathComponent("Extensions").path]
-        guard ChromiumStoreInstalls.armable(path, roots: roots),
-              (try? ChromiumExtensionPackages.arm(URL(fileURLWithPath: path))) == true, row.enabled else { return }
+        guard ChromiumStoreInstalls.armable(path, roots: roots) else { return }
+        let folder = URL(fileURLWithPath: path)
+        guard row.hookMayReload(popupUp: ChromiumPopupHost.shared.holdsPopup(of: row.id)) else {
+            if ChromiumExtensionPackages.wantsHook(folder) { leftUndone = true }
+            return
+        }
+        guard (try? ChromiumExtensionPackages.arm(folder)) == true, row.enabled else { return }
         do {
             try await applyEnabled(row.id, false)
             try await applyEnabled(row.id, true)
-        } catch { NSLog("Chromium extensions: %@ not reloaded: %@", row.id, String(describing: error)) }
+        } catch {
+            // Off may have gone through and on not: the next pass turns it on.
+            leftUndone = true
+            NSLog("Chromium extensions: %@ not reloaded: %@", row.id, String(describing: error))
+        }
     }
 
     // MARK: store installs
@@ -382,6 +416,8 @@ extension ChromiumExtensions {
                     moved = true
                     NSLog("Chromium extensions: %@ is a store install now, %@ (was unpacked %@)", id, installed, row.version)
                 } catch {
+                    // It may still be off: the next look runs a pass.
+                    lastMatched = nil
                     NSLog("Chromium extensions: %@ stays unpacked this launch: %@", id, String(describing: error))
                 }
             }
@@ -417,7 +453,10 @@ extension ChromiumExtensions {
             try await applyEnabled(row.id, true, approved: true)
             crossing.insert(row.id)
             NSLog("Chromium extensions: %@ on again after Chrome updated it to %@", row.id, row.version)
-        } catch { NSLog("Chromium extensions: %@ not on again after its update: %@", row.id, String(describing: error)) }
+        } catch {
+            leftUndone = true
+            NSLog("Chromium extensions: %@ not on again after its update: %@", row.id, String(describing: error))
+        }
     }
 
     /// Chrome's updater is ahead of the list: the WebKit copy takes the same
@@ -459,7 +498,10 @@ extension ChromiumExtensions {
             _ = try await request("extension.access", params: [
                 "extension": .string(row.id), "hostAccess": .string(change.hostAccess),
                 "add": .array(change.add.map { .string($0) }), "remove": .array(change.remove.map { .string($0) })])
-        } catch { NSLog("Chromium extensions: access of %@ not set: %@", row.id, String(describing: error)) }
+        } catch {
+            leftUndone = true
+            NSLog("Chromium extensions: access of %@ not set: %@", row.id, String(describing: error))
+        }
     }
 
     /// "Allow user scripts" as the one list says; one turned on in Chrome
@@ -471,7 +513,10 @@ extension ChromiumExtensions {
         guard let on = Self.userScriptsChange(row, wanted: item.userScripts) else { return }
         do {
             _ = try await request("extension.userScripts", params: ["extension": .string(row.id), "enabled": .bool(on)])
-        } catch { NSLog("Chromium extensions: user scripts of %@ not set: %@", row.id, String(describing: error)) }
+        } catch {
+            leftUndone = true
+            NSLog("Chromium extensions: user scripts of %@ not set: %@", row.id, String(describing: error))
+        }
     }
 
     @available(macOS 15.4, *)

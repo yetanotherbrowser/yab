@@ -141,7 +141,18 @@ enum ChromiumExtensionPackages {
     /// them: there the hook is a module of its own beside the worker, and
     /// the worker imports it first.
     static func arm(_ folder: URL, broughtIn: Bool? = nil) throws -> Bool {
-        guard let worker = try serviceWorker(in: folder), let text = try? String(contentsOf: worker.file, encoding: .utf8) else { return false }
+        let edits = try hookEdits(folder, broughtIn: broughtIn)
+        for (file, text) in edits { try text.write(to: file, atomically: true, encoding: .utf8) }
+        return !edits.isEmpty
+    }
+
+    /// Whether `arm` would change it, without writing.
+    static func wantsHook(_ folder: URL) -> Bool {
+        (try? hookEdits(folder, broughtIn: nil))?.isEmpty == false
+    }
+
+    private static func hookEdits(_ folder: URL, broughtIn: Bool?) throws -> [(URL, String)] {
+        guard let worker = try serviceWorker(in: folder), let text = try? String(contentsOf: worker.file, encoding: .utf8) else { return [] }
         let bare = unhooked(text)
         let side = worker.file.deletingLastPathComponent().appendingPathComponent(hookModule)
         let had = !text.hasPrefix(hookStart) ? "" : worker.module ? (try? String(contentsOf: side, encoding: .utf8)) ?? ""
@@ -149,23 +160,17 @@ enum ChromiumExtensionPackages {
         let arrival = broughtIn ?? had.contains(ChromiumArrivalHook.mark)
         let source = ChromiumActionHook.source + (arrival ? ChromiumArrivalHook.source : "")
         let next: String
-        var changed = false
+        var edits: [(URL, String)] = []
         if worker.module {
             next = hookStart + "import './\(hookModule)';\n" + hookEnd + bare
-            if (try? String(contentsOf: side, encoding: .utf8)) != source {
-                try source.write(to: side, atomically: true, encoding: .utf8)
-                changed = true
-            }
+            if (try? String(contentsOf: side, encoding: .utf8)) != source { edits.append((side, source)) }
         } else {
             // A top-level directive must stay the first thing in the file.
             let strict = bare.hasPrefix("'use strict'") || bare.hasPrefix("\"use strict\"")
             next = hookStart + (strict ? "'use strict';" : "") + source + "\n" + hookEnd + bare
         }
-        if next != text {
-            try next.write(to: worker.file, atomically: true, encoding: .utf8)
-            changed = true
-        }
-        return changed
+        if next != text { edits.append((worker.file, next)) }
+        return edits
     }
 
     /// The hook of a module worker, beside it.
