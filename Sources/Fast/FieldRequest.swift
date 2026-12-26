@@ -497,11 +497,12 @@ extension History {
     }
 
     /// The sites you go to most, by host: what Jev may pick from. None
-    /// gone to in a space hidden from AI (SpacePrivacy): Jev is a model.
+    /// gone to in a space hidden from AI (SpacePrivacy), nor a site that is
+    /// (HiddenSites): Jev is a model.
     func hosts(_ limit: Int) -> [String] {
         let clear = visits(since: .distantPast).filter { visit in !(visit.spaces ?? [:]).keys.contains(where: AIUse.hides) }
         let counts = clear.reduce(into: [String: Int]()) { counts, visit in
-            if let host = URL(string: visit.url)?.host()?.lowercased() { counts[host, default: 0] += visit.count }
+            if let host = URL(string: visit.url)?.host()?.lowercased(), !AIUse.hidesSite(host: host) { counts[host, default: 0] += visit.count }
         }
         return counts.sorted { $0.value > $1.value }.prefix(limit).map(\.key)
     }

@@ -661,6 +661,9 @@ final class Hints: ObservableObject {
         var done: Date?
         /// The routine whose run found it, by name, for its row's words.
         var by: String?
+
+        /// It leads to a site hidden from AI, or is about one.
+        var onHiddenSite: Bool { [url, site, join, service].contains { $0.map(HiddenSites.names) == true } }
     }
 
     nonisolated private static func load() -> [Found] {
@@ -903,10 +906,11 @@ final class Hints: ObservableObject {
 
 
     /// For the look: the rows still up, so it can say which are done, and
-    /// the kinds of things you asked not to be shown.
+    /// the kinds of things you asked not to be shown. Never one about a site
+    /// hidden from AI since.
     func brief() -> (live: String, rules: String, removed: String) {
         let now = Hints.now
-        let live = Hints.load().filter { $0.done == nil && $0.when == nil && Hints.lasts($0, now: now) }.map { found in
+        let live = Hints.load().filter { $0.done == nil && $0.when == nil && !$0.onHiddenSite && Hints.lasts($0, now: now) }.map { found in
             "- \(found.id): \(found.title) (\(found.url ?? found.site ?? "no link"))"
         }
         let rules = (((try? String(contentsOf: Hints.rules, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
@@ -916,6 +920,7 @@ final class Hints: ObservableObject {
             .compactMap { item -> String? in
                 guard let title = item["title"] as? String else { return nil }
                 let site = item["site"] as? String ?? ""
+                guard !HiddenSites.names(site) else { return nil }
                 return "- " + title + (site.isEmpty ? "" : " (\(site))")
             }
         return (live.joined(separator: "\n"), rules.joined(separator: "\n"), removed.joined(separator: "\n"))
@@ -1401,7 +1406,7 @@ extension Agents {
         }
         // Answers forms kept on their own since the last look: which to
         // keep for good and which were written for that one form.
-        let answers = FormAnswers.unchecked().count
+        let answers = FormAnswers.uncheckedForAI().count
         if answers > 0 {
             prompt += """
 

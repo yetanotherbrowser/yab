@@ -99,15 +99,13 @@ extension Diary {
         } catch {}
     }
 
-    /// A space hidden from AI or let back (Browser.setPrivacy): the notes of
-    /// the days with a thread holding a page seen in it, written again.
-    func rewriteDayNotes(of space: String) {
+    /// A space or a site hidden from AI or let back (Browser.setPrivacy,
+    /// HiddenSites): the notes of the days with a thread holding a page of
+    /// it, which `reader` is one not given, written again.
+    func rewriteDayNotes(keptFrom reader: Reader) {
         queue.async {
             guard self.db != nil else { return }
-            for day in self.strings("""
-            SELECT DISTINCT t.day FROM threads t JOIN visits v ON v.thread = t.id
-            WHERE v.key IN (SELECT key FROM visits WHERE space = ?)
-            """, [space]) {
+            for day in self.strings("SELECT DISTINCT t.day FROM threads t WHERE NOT (\(reader.thread("t.id")))", []) {
                 self.writeDayNote(day)
             }
         }

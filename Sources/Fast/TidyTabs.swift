@@ -38,6 +38,8 @@ extension Browser {
                 // looked "alone" and was dissolved quietly a moment after Tidy made it.
                 && tab.homeSpace == nil
                 && pair(of: tab.id) == nil && !dusting.contains(tab.id)
+                // Nor on a site hidden from AI: its title would go to a model.
+                && !tab.onHiddenSite
         }
     }
 

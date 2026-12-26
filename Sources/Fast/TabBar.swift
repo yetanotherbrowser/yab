@@ -3512,6 +3512,14 @@ struct TabMenu: View {
                 }
             }
         }
+        // Its site kept from agents and models in every space, or shown to
+        // them again (HiddenSites). A private tab is no agent's as it is.
+        if !tab.shy, let site = HiddenSites.site(of: tab.address) {
+            let hidden = AIUse.hidesSite(of: tab.address)
+            Button(hidden ? "Show \(site) to AI" : "Hide \(site) from AI", mark: hidden ? "yab.eye" : "yab.eye.slash") {
+                HiddenSites.shared.toggle(tab.address)
+            }
+        }
         // An HTTP(S) site: its existing Developer Mode,
         // on or off (DevMode.swift).
         if tab.canDev {

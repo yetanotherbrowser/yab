@@ -60,7 +60,8 @@ enum SignIns {
 
     /// Each place, as signed in to the host as it looks.
     static func check(_ host: String, in browser: Browser, allowed: @escaping @MainActor () -> Bool = { true }, _ done: @escaping @MainActor ([Place]) -> Void) {
-        guard allowed() else { return done([]) }
+        // Nor is a site hidden from AI one it is told of.
+        guard allowed(), !AIUse.hidesSite(host: host) else { return done([]) }
         let site = site(host)
         let names = Array(Set(Skills.for(URL(string: "https://\(site)/")).flatMap(\.signedIn)))
         let people = BrowserWindows.shared.browsers.isEmpty ? [browser] : BrowserWindows.shared.browsers

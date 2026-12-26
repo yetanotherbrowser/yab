@@ -64,8 +64,8 @@ struct Candidates {
             return tokens.contains { text.contains($0) }
         }
         // Open tabs whose title or site the words name, else the latest.
-        // Never one in a space hidden from AI: these go to the model.
-        let open = browser.tabs.filter { !$0.isBlank && browser.whyHiddenFromAI($0) != .space }
+        // Never one in a space or on a site hidden from AI: these go to the model.
+        let open = browser.tabs.filter { !$0.isBlank && browser.whyHiddenFromAI($0)?.chosen != true }
         let named = open.filter { matches($0.title + " " + ($0.address?.host() ?? "")) }
         found.tabs = Array((named.isEmpty ? open.sorted { $0.touched > $1.touched } : named).prefix(16))
         // Pages from the history's text: every meaningful word, then each
@@ -106,11 +106,13 @@ struct Candidates {
             }
             found.threads = Array(rows.values.sorted { (score[$0.id] ?? 0, $0.at) > (score[$1.id] ?? 0, $1.at) }.prefix(8))
         }
-        found.files = Array(browser.loot.kept.filter { matches($0.name + " " + ($0.was ?? "") + " " + ($0.page?.host() ?? "")) }
+        // Nor a file that came from such a site, or a clip copied on one.
+        let kept = browser.loot.kept.filter { !$0.onHiddenSite }
+        found.files = Array(kept.filter { matches($0.name + " " + ($0.was ?? "") + " " + ($0.page?.host() ?? "")) }
             .sorted { $0.date > $1.date }.prefix(6))
-        if found.files.isEmpty { found.files = Array(browser.loot.kept.sorted { $0.date > $1.date }.prefix(4)) }
-        found.clips = Array(Clips.shared.find(content.joined(separator: " ")).prefix(6))
-        if found.clips.isEmpty { found.clips = Array(Clips.shared.items.prefix(4)) }
+        if found.files.isEmpty { found.files = Array(kept.sorted { $0.date > $1.date }.prefix(4)) }
+        found.clips = Array(Clips.shared.find(content.joined(separator: " ")).lazy.filter { !$0.onHiddenSite }.prefix(6))
+        if found.clips.isEmpty { found.clips = Array(Clips.shared.items.lazy.filter { !$0.onHiddenSite }.prefix(4)) }
         let chats = Chats.shared.all.filter { $0.archived != true }
         found.chats = Array((chats.filter { matches($0.title) }.nilIfEmpty ?? chats.sorted { $0.updated > $1.updated }).prefix(6))
         found.spaces = browser.windowPurpose == .normal ? browser.spaces : []

@@ -58,8 +58,8 @@ struct Space: Codable, Identifiable, Equatable {
     /// tab of one, open or opened later, until it is let back in from any
     /// of them (Browser.toggleSiteMute). Nil for none.
     var mutedSites: [String]? = nil
-    /// Hide from AI, Don't Keep Day Threads, Don't Keep History
-    /// (SpacePrivacy). This Mac's choices, not synced. Nil for none.
+    /// Hide from AI (SpacePrivacy). This Mac's choice, not synced. Nil
+    /// for none.
     var privacy: SpacePrivacy? = nil
     /// The engine the field searches with in it, an Engine's raw value
     /// (EngineChoice.space). Nil for Settings › Search's, the default.

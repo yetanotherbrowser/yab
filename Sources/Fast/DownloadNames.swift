@@ -170,7 +170,7 @@ enum DownloadNames {
 
     /// A download just kept: named, if it needs it and it may be.
     static func tidy(_ keep: Keep, page: String?, browser: Browser) {
-        guard browser.prefs.tidyDownloads, AIUse.allows(.background), canName, unreadable(keep.name) else { return }
+        guard browser.prefs.tidyDownloads, AIUse.allows(.background), !keep.onHiddenSite, canName, unreadable(keep.name) else { return }
         let url = keep.url
         guard let expected = signature(url) else { return }
         Rename.warm()

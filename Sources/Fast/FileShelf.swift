@@ -50,6 +50,12 @@ struct ShelfFile: Identifiable, Equatable {
         }
     }
 
+    /// Given to a site hidden from AI (HiddenSites).
+    var toHiddenSite: Bool {
+        guard case .upload(let host) = origin else { return false }
+        return AIUse.hidesSite(host: host)
+    }
+
     /// The mail's subject, for a mail's file.
     var subject: String? {
         guard case .mail(_, _, _, _, _, let subject, _) = origin else { return nil }

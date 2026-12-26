@@ -10,7 +10,8 @@ import Foundation
 //
 // Each rides one gate. A tab: Browser.whyHiddenFromAI, which a private tab
 // answers too. The diary: a Diary.Reader, which every read for AI passes. A
-// model: AIUse.allows, given the tab or space it is about to use.
+// model: AIUse.allows, given the tab or space it is about to use. A site
+// hidden from AI in every space (HiddenSites) rides the same three.
 
 struct SpacePrivacy: OptionSet, Codable, Hashable {
     let rawValue: Int
@@ -34,6 +35,28 @@ enum HiddenFromAI {
     case privateTab
     /// A tab in a space hidden from AI: refused, and told why.
     case space
+    /// A page on a site hidden from AI (HiddenSites), in any space: refused,
+    /// and told why. An agent's own tab too, once it is on one.
+    case site
+
+    /// By a choice of the person's, not because the tab is private: the tab
+    /// is there to an agent, and refused.
+    var chosen: Bool { self != .privateTab }
+
+    /// What an agent hears for it; nil for a private tab, which isn't there.
+    var told: String? {
+        switch self {
+        case .privateTab: return nil
+        case .space: return Self.refusal
+        case .site: return Self.siteRefusal
+        }
+    }
+
+    /// The same, in a line to the person.
+    var line: String { self == .site ? "This site is hidden from AI." : "This space is hidden from AI." }
+
+    /// What an agent hears for a page on such a site, to open or to read.
+    static let siteRefusal = "the person hides this site from AI in every space: an agent can't open, read or use its pages. A tab of yours that landed there can go to another site (navigate) or be closed. Don't look for another way in; say so in your answer."
 
     /// What an agent hears for a tab in such a space.
     static let refusal = "the person hides this tab's space from AI: an agent can't see or use its tabs. Ask them to move the page to another space."
@@ -43,14 +66,16 @@ enum HiddenFromAI {
 }
 
 extension Browser {
-    /// Why no agent or model is given this tab, or nil when it may be.
-    /// Never an agent's own tab, which is no space's row and works on in
+    /// Why no agent or model is given this tab, or nil when it may be. A
+    /// page on a site hidden from AI, whoever's the tab. For its space,
+    /// never an agent's own tab, which is no space's row and works on in
     /// whichever space is on screen (never one hidden from AI: agentHome),
     /// nor a pin every space shares. A
     /// person's tab an agent took along counts by the space it came from.
     func whyHiddenFromAI(_ tab: Tab?) -> HiddenFromAI? {
         guard let tab else { return nil }
         if tab.shy { return .privateTab }
+        if tab.onHiddenSite { return .site }
         guard !tab.bench, tab.everywhere == nil, let id = tab.homeSpace ?? spaceHolding(tab) else { return nil }
         return hidesFromAI(space: id) ? .space : nil
     }
@@ -102,7 +127,9 @@ extension Browser {
         if on { privacy.insert(choice) } else { privacy.remove(choice) }
         spaces[at].privacy = privacy.isEmpty ? nil : privacy
         Spaces.write(spaces)
-        if choice == .hiddenFromAI { Diary.shared.rewriteDayNotes(of: id.uuidString) }
+        guard choice == .hiddenFromAI else { return }
+        PageWatches.shared.objectWillChange.send()
+        Diary.shared.rewriteDayNotes(keptFrom: Diary.Reader(hidden: [id.uuidString]))
     }
 }
 
@@ -110,18 +137,27 @@ extension Tab {
     /// Why AI is not given it, in whichever window holds it: for the places
     /// that ask of a tab alone.
     @MainActor var whyHiddenFromAI: HiddenFromAI? {
-        shy ? .privateTab : BrowserWindows.shared.browsers.lazy.compactMap { $0.whyHiddenFromAI(self) }.first
+        if shy { return .privateTab }
+        if onHiddenSite { return .site }
+        return BrowserWindows.shared.browsers.lazy.compactMap { $0.whyHiddenFromAI(self) }.first
     }
 
     @MainActor var hiddenFromAI: Bool { whyHiddenFromAI != nil }
+
+    /// Its page is on a site hidden from AI: the one it is going to, or the
+    /// one still shown until that arrives.
+    @MainActor var onHiddenSite: Bool {
+        guard !AIUse.hiddenSites.isEmpty else { return false }
+        return [address, pending, builtPage?.url, builtPage?.committedURL].contains { AIUse.hidesSite(of: $0) }
+    }
 }
 
 extension AIUse {
-    /// `allows`, and the tab is not in a space hidden from AI. A private
-    /// tab is the caller's to weigh: some models may still read one on
-    /// this Mac.
+    /// `allows`, and the tab is not in a space hidden from AI, nor on a site
+    /// that is. A private tab is the caller's to weigh: some models may
+    /// still read one on this Mac.
     @MainActor static func allows(_ use: Use, for tab: Tab?) -> Bool {
-        allows(use) && tab?.whyHiddenFromAI != .space
+        allows(use) && tab?.whyHiddenFromAI?.chosen != true
     }
 
     static func allows(_ use: Use, space: UUID?) -> Bool { allows(use, space: space?.uuidString) }
@@ -132,27 +168,42 @@ extension Diary {
     /// that goes to an agent or a model reads as `.ai`, which leaves out
     /// every page a visit in a space hidden from AI reached, even one also
     /// opened elsewhere: a page's title and words are one row, not one per
-    /// space. A thread holding such a page is left out too, as its name may
-    /// be that page's title.
-    struct Reader: Sendable {
+    /// space. So is every page of a site hidden from AI. A thread holding
+    /// such a page is left out too, as its name may be that page's title.
+    struct Reader: Sendable, Equatable {
         /// The spaces whose pages it is not given.
         let hidden: Set<String>
+        /// The sites whose pages it is not given, whichever space opened them.
+        var sites: Set<String> = []
 
         static let person = Reader(hidden: [])
-        static var ai: Reader { Reader(hidden: AIUse.hiddenSpaces) }
+        static var ai: Reader { Reader(hidden: AIUse.hiddenSpaces, sites: Set(AIUse.hiddenSites)) }
 
         /// SQL true for a page it may read, by the page's key column.
         func page(_ key: String) -> String {
-            hidden.isEmpty ? "1" : "\(key) NOT IN (\(heldKeys))"
+            all ? "1" : "\(key) NOT IN (\(heldKeys))"
         }
 
         /// SQL true for a thread it may read, by the thread's id column.
         func thread(_ id: String) -> String {
-            hidden.isEmpty ? "1" : "\(id) NOT IN (SELECT thread FROM visits WHERE thread IS NOT NULL AND key IN (\(heldKeys)))"
+            all ? "1" : "\(id) NOT IN (SELECT thread FROM visits WHERE thread IS NOT NULL AND key IN (\(heldKeys)))"
         }
 
+        /// Nothing is kept from it.
+        private var all: Bool { hidden.isEmpty && sites.isEmpty }
+
         private var heldKeys: String {
-            "SELECT key FROM visits WHERE space IN (" + hidden.sorted().map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }.joined(separator: ", ") + ")"
+            var held: [String] = []
+            if !hidden.isEmpty { held.append("SELECT key FROM visits WHERE space IN (" + hidden.sorted().map(Self.quoted).joined(separator: ", ") + ")") }
+            // The site and every name under it, as AIUse.hidesSite matches a host.
+            if !sites.isEmpty {
+                held.append("SELECT key FROM pages WHERE " + sites.sorted().map { site in
+                    "substr('.' || rtrim(host, '.'), -\(site.unicodeScalars.count + 1)) = \(Self.quoted("." + site))"
+                }.joined(separator: " OR "))
+            }
+            return held.joined(separator: " UNION ")
         }
+
+        private static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "''") + "'" }
     }
 }

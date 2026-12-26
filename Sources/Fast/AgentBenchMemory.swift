@@ -99,12 +99,14 @@ extension Bench {
                 answer(["error": "saved answers are looked over by yab's own morning look: say in your answer what you would drop"])
                 return
             }
-            let result = FormAnswers.review(drop: drop, keep: keep)
+            // Nor may it drop one it isn't told of.
+            let held = Set(FormAnswers.load().said.filter { AIUse.hidesSite(host: $0.site) }.map(\.id))
+            let result = FormAnswers.review(drop: drop.subtracting(held), keep: keep.subtracting(held))
             agents.touch(session, "form_answers")
-            answer(["dropped": result.dropped, "kept": result.kept, "left": FormAnswers.unchecked().count])
+            answer(["dropped": result.dropped, "kept": result.kept, "left": FormAnswers.uncheckedForAI().count])
             return
         }
-        answer(["answers": FormAnswers.unchecked().map { ["id": $0.id, "site": $0.site, "question": $0.question, "answer": $0.answer] }])
+        answer(["answers": FormAnswers.uncheckedForAI().map { ["id": $0.id, "site": $0.site, "question": $0.question, "answer": $0.answer] }])
     }
 
     func handleAgentKeepAddress(_ c: AgentCall) {

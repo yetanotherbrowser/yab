@@ -214,8 +214,10 @@ enum LinkFolders {
         return "Folder \(n)"
     }
 
+    /// The pages' titles a model may name the folder by: none of a site
+    /// hidden from AI.
     private static func titles(_ nest: Nest, in browser: Browser) -> [String] {
-        browser.tabs.filter { $0.nest === nest }.compactMap { tab in
+        browser.tabs.filter { $0.nest === nest && !$0.onHiddenSite }.compactMap { tab in
             let title = tab.address.flatMap { url in url.host().map { MarkdownLink.title(tab.title, host: $0) } } ?? tab.title
             return title.isEmpty || title == tab.address?.absoluteString ? nil : title
         }

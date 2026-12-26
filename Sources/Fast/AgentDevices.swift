@@ -50,7 +50,7 @@ enum AgentDevices {
         let since = Date().timeIntervalSince1970 - Double(days) * 86_400
         return source.journal.living(SyncShapes.visit).compactMap { record in
             guard let device = record.stamps["last"]?.device, device != source.me,
-                  let visit = SyncVisit(record), visit.last >= since, let url = URL(string: visit.url) else { return nil }
+                  let visit = SyncVisit(record), visit.last >= since, let url = URL(string: visit.url), !AIUse.hidesSite(of: url) else { return nil }
             return Visit(url: url, title: visit.title, at: Date(timeIntervalSince1970: visit.last), device: source.names[device] ?? "another device")
         }
     }
@@ -65,8 +65,8 @@ enum AgentDevices {
         let spaces = Dictionary(journal.living(SyncShapes.space).compactMap(SyncSpace.init).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         var tabs: [String: [SyncTab]] = [:]
         for tab in journal.living(SyncShapes.tab).compactMap(SyncTab.init) where tab.list == .today {
-            // Never a tab of a space this Mac hides from AI (SpacePrivacy).
-            guard let device = tab.device, device != me, !AIUse.hides(tab.space.uppercased()) else { continue }
+            // Never a tab of a space or a site this Mac hides from AI (SpacePrivacy).
+            guard let device = tab.device, device != me, !AIUse.hides(tab.space.uppercased()), !AIUse.hidesSite(of: URL(string: tab.url)) else { continue }
             tabs[device, default: []].append(tab)
         }
         let others = names.keys.filter { $0 != me }

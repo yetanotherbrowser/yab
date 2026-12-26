@@ -44,7 +44,9 @@ enum AgentHistory {
         var sources: [String] = []
         let calendar = Calendar.current
         func add(_ url: URL, at: Date, signIn: Bool) {
-            guard let host = url.host()?.lowercased(), !noise(host) else { return }
+            // Other browsers' visits and other devices' too: a site hidden
+            // from AI is in no space's list.
+            guard let host = url.host()?.lowercased(), !noise(host), !AIUse.hidesSite(host: host) else { return }
             let key = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
             var site = all[key] ?? Site(host: key)
             site.visits += 1
@@ -210,6 +212,7 @@ enum AgentHistory {
         for source in OtherHistory.sources() {
             hosts.formUnion(chromiumVisits(source, since: since).compactMap { $0.url.host().map(clean) })
         }
+        hosts = hosts.filter { !AIUse.hidesSite(host: $0) }
         knownCache = (Date(), hosts)
         return hosts
     }
@@ -236,13 +239,13 @@ enum AgentHistory {
     }
 
     /// The last visit to each of these services, by one read of the diary
-    /// (Purchases: whether what is paid for is used). Slow: off the main
-    /// thread only.
-    static func lastVisits(to services: [String], days: Int) -> [String: Date] {
+    /// (Purchases: whether what is paid for is used), the person's or what
+    /// AI may know of. Slow: off the main thread only.
+    static func lastVisits(to services: [String], days: Int, for reader: Diary.Reader = .person) -> [String: Date] {
         let wanted = services.filter { !Hints.brand($0).isEmpty }
         guard !wanted.isEmpty else { return [:] }
         var out: [String: Date] = [:]
-        for visit in diaryVisits(since: Date().addingTimeInterval(-Double(days) * 86_400)) {
+        for visit in diaryVisits(since: Date().addingTimeInterval(-Double(days) * 86_400), for: reader) {
             let host = visit.url.host() ?? ""
             for service in wanted where Hints.uses(host, service) && (out[service].map { visit.at > $0 } ?? true) {
                 out[service] = visit.at

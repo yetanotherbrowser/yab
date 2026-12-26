@@ -1043,10 +1043,10 @@ final class SelectionCommands: ObservableObject {
         // Words asked in the field, nothing selected: a question, not a
         // text to transform.
         let asking = snap.text.isEmpty && command.id == "ask"
-        // What is selected on a page in a space hidden from AI goes to no
-        // model; a question typed over one goes without it.
-        if !asking, tab?.whyHiddenFromAI == .space {
-            throw SelectionError.message("This space is hidden from AI. Move the page to another space to use it here.")
+        // What is selected on a page in a space or on a site hidden from AI
+        // goes to no model; a question typed over one goes without it.
+        if !asking, let why = tab?.whyHiddenFromAI, why.chosen {
+            throw SelectionError.message(why.line + (why == .site ? " Remove it from the list in Settings › AI to use it here." : " Move the page to another space to use it here."))
         }
         let full = asking ? await question(command.prompt, snapshot: snap) : await transform(command, snapshot: snap)
         if command.executor == "local" { return snap.text }
