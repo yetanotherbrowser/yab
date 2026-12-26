@@ -12,8 +12,10 @@ enum CustomMarks {
         let image: NSImage?
         if mark.hasPrefix("image:") {
             let name = String(mark.dropFirst(6))
-            guard name == URL(fileURLWithPath: name).lastPathComponent, name.hasSuffix(".png") else { return nil }
+            guard name == URL(fileURLWithPath: name).lastPathComponent,
+                  name.hasSuffix(".png") || name.hasSuffix(".svg") else { return nil }
             image = NSImage(contentsOf: directory.appendingPathComponent(name))
+            if name.hasSuffix(".svg") { image?.isTemplate = true }
         } else if mark.hasPrefix("icon:") {
             // One of Change Icon's icons, a template the tab's ink fills.
             image = IconMarks.art(String(mark.dropFirst(5)))
@@ -39,25 +41,44 @@ enum CustomMarks {
 
     static func chooseImage(_ picked: @escaping (String?) -> Void) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .gif, .tiff, .heic]
+        panel.allowedContentTypes = [.png, .jpeg, .gif, .tiff, .heic] + [UTType(filenameExtension: "svg")].compactMap { $0 }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.begin { response in
             guard response == .OK else { picked(nil); return }
             guard response == .OK, let url = panel.url,
-                  let source = NSImage(contentsOf: url), source.size.width > 0, source.size.height > 0,
-                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
-                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-                  let context = NSGraphicsContext(bitmapImageRep: bitmap) else { picked(nil); return }
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = context
-            let scale = min(128 / source.size.width, 128 / source.size.height)
-            let size = NSSize(width: source.size.width * scale, height: source.size.height * scale)
-            source.draw(in: NSRect(x: (128 - size.width) / 2, y: (128 - size.height) / 2, width: size.width, height: size.height))
-            NSGraphicsContext.restoreGraphicsState()
-            guard let data = bitmap.representation(using: .png, properties: [:]) else { picked(nil); return }
-            let name = UUID().uuidString + ".png"
+                  let source = NSImage(contentsOf: url), source.size.width > 0, source.size.height > 0 else { picked(nil); return }
+            let isSVG = url.pathExtension.lowercased() == "svg"
+            let data: Data
+            let suffix: String
+            if isSVG {
+                guard let svg = try? Data(contentsOf: url) else { picked(nil); return }
+                guard svg.count < 48_000 else {
+                    picked(nil)
+                    MainActor.assumeIsolated {
+                        (BrowserWindows.shared.activeBrowser ?? Links.browser)?
+                            .announce("SVG icons must be under 48 KB to sync", mark: "exclamationmark.triangle")
+                    }
+                    return
+                }
+                data = svg
+                suffix = "svg"
+            } else {
+                guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                      let context = NSGraphicsContext(bitmapImageRep: bitmap) else { picked(nil); return }
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = context
+                let scale = min(128 / source.size.width, 128 / source.size.height)
+                let size = NSSize(width: source.size.width * scale, height: source.size.height * scale)
+                source.draw(in: NSRect(x: (128 - size.width) / 2, y: (128 - size.height) / 2, width: size.width, height: size.height))
+                NSGraphicsContext.restoreGraphicsState()
+                guard let png = bitmap.representation(using: .png, properties: [:]) else { picked(nil); return }
+                data = png
+                suffix = "png"
+            }
+            let name = UUID().uuidString + "." + suffix
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try data.write(to: directory.appendingPathComponent(name), options: .atomic)
