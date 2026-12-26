@@ -80,7 +80,7 @@ enum PageScripts {
         list += [
             // Every frame: a swipe over an embedded map is the map's, and only
             // the map's own document can say so.
-            swipe, images,
+            swipe, images, emojiSize,
             // Every frame, in a world of its own: the film on a page is as often
             // as not someone else's player in a frame (see `Isolate`).
             isolate,
@@ -166,7 +166,7 @@ enum PageScripts {
         let named: [(String, [WKUserScript])] = [
             ("forms", [forms, formFrames, passkeys, withoutPasskeys, passkeyBridge]), ("wallet", [wallet, walletSoon]),
             ("sent", [sent]), ("call", [call]), ("scroll", [scroll, drawn]), ("picker", [picker]), ("links", [linkCards] + peekOrigins),
-            ("swipe", [swipe]), ("images", [images]), ("isolate", [isolate]), ("store", [store]),
+            ("swipe", [swipe]), ("images", [images]), ("emoji", [emojiSize]), ("isolate", [isolate]), ("store", [store]),
             ("share", [share, shareBridge]), ("dev", [dev, devBridge]), ("badge", [badge, badgeBridge]), ("icons", [icons]),
             ("push", [push, pushBridge]), ("watched", [watched]), ("pip", [pip]), ("hold", [navigationHold]), ("topdrag", [TopDragRelay.script]), ("chromelike", [chromeLike, legacyFileSystem]),
         ]
@@ -255,6 +255,8 @@ enum PageScripts {
     private static let swipe = script(Swipe.watch, .atDocumentStart, mainOnly: false)
     private static let images = script(ImageRelay.watch, .atDocumentStart, mainOnly: false)
     private static let isolate = Isolate.script
+    /// An emoji swapped for a picture, at the text's size from the start.
+    private static let emojiSize = script(PageScript.load("emoji-size"), .atDocumentStart, mainOnly: false)
     private static let store = script(StoreRelay.script, .atDocumentEnd, mainOnly: true)
     /// Made once a launch: Chrome's version moves every four weeks.
     private static let chromeLike = script(PageScript.load("chrome-like", vars: ["MAJOR": String(SiteAgent.version())]), .atDocumentStart, mainOnly: true, in: .page)
@@ -378,7 +380,7 @@ extension PageScripts {
         // ask through PageHandle.run, with no message handler of their own.
         var selected = [TopDragRelay.script, fonts(PageFonts.read()), navigationHold, scroll, drawn, picker, peekOrigin(force: tab.forcePeeks?() ?? false), linkCards,
                         icons, forms, formFrames, call, wallet, walletSoon, agentFrames,
-                        swipe, images, sent, watched, badge, badgeBridge, windowBridge, share, shareBridge, pushBridge, withoutPasskeys, passkeyBridge, isolate, dev, devBridge, eyeDropper, eyeDropperBridge,
+                        swipe, images, emojiSize, sent, watched, badge, badgeBridge, windowBridge, share, shareBridge, pushBridge, withoutPasskeys, passkeyBridge, isolate, dev, devBridge, eyeDropper, eyeDropperBridge,
                         json(JSONShow.current, keeps: !tab.shy)]
         if let site = ChatBusy.site(arming.host) { selected.append(busy(site)) }
         if tab.skipsAds { selected.append(YouTube.user) }
