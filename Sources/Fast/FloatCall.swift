@@ -1021,8 +1021,10 @@ final class CallControls: FloatHand {
 ///
 /// Tiles keep their places: speaking lights a thin ring and moves nothing;
 /// someone off the grid who talks for two seconds takes the place of the
-/// one quiet the longest. You are small in the corner, or the fourth of two
-/// by two when three others fill the rest; alone, you fill it. A window
+/// one quiet the longest. You are small in the corner, or the last place of
+/// the grid when three or more others fill the rest; alone, you fill it.
+/// The grid holds as many as the window has room for, as Meet's own does,
+/// up to Meet's 49: two by two at first, more as the window grows. A window
 /// under 300 points shows only who speaks. A screen shared fills the
 /// window, everyone else a row of faces along its top. Names come up with
 /// the buttons.
