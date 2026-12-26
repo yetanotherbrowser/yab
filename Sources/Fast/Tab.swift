@@ -1515,6 +1515,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     }
     /// One of those rows picked, for the picture.
     @ObservationIgnored var onImageAct: ((Tab, ImageAct, URL, Bool) -> Void)?
+    /// Copy Link to Highlight picked in the page's menu (HighlightLink).
+    @ObservationIgnored var onHighlightLink: ((Tab) -> Void)?
     @ObservationIgnored var onCapturePage: ((Tab) -> Void)?
     /// A picture's words put on the pasteboard from its menu.
     @ObservationIgnored var onPictureCopied: ((Tab) -> Void)?
@@ -2474,6 +2476,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             web.onPrivateLink = { [weak self] url in
                 (self?.delegate as? Browser)?.newPrivateWindow(opening: url)
             }
+        }
+        web.onHighlightLink = { [weak self] in
+            guard let self, HighlightLink.offered(on: self), let copy = self.onHighlightLink else { return nil }
+            return { copy(self) }
         }
         web.onHideAt = { [weak self] point in
             guard let self else { return }
@@ -4496,6 +4502,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         return there.absoluteString == "about:blank" && pending == nil && address != nil
     }
 
+    /// Before a reload the person asked for themselves (Try Again, ⌘R): a
+    /// page that waits on the keychain has macOS ask once more. An agent's
+    /// or an extension's reload never brings that window up.
+    func askKeychainAgain() {
+        if failure == PageLoadFailure.needsKeychain { ChromiumSafeStorage.launch.askAgain() }
+    }
+
     /// Again from the network. A view that has lost its document is given
     /// the address back instead: there is nothing else for it to reload.
     func reload() {
@@ -4816,7 +4829,29 @@ final class Farewell: NSObject, WKNavigationDelegate {
         if preferences.responds(to: Self.pageCache) { preferences.setValue(false, forKey: "usesPageCache") }
         web.load(URLRequest(url: URL(string: "about:blank")!))
         trace("leave")
-        Self.after(1.5) { [weak self] in self?.trace("deadline"); self?.end() }
+        Self.after(1.5) { [weak self] in
+            guard let self, !self.ended else { return }
+            self.trace("deadline")
+            let pid = Browser.process(of: self.web)
+            self.end()
+            if let pid, let born = PageProcessLife.started(pid) { Self.endStuck(pid, born: born) }
+        }
+    }
+
+    /// A page that didn't even take the empty page is stuck in its own
+    /// script. Closing its view ended its process on macOS 26; macOS 27 only
+    /// asks the process to go, which a loop never hears, and it kept a core
+    /// busy under a tab that was closed (evals/golden/webkit_hung_close.py).
+    /// A second later it is ended by its pid, as `killContent` does, unless
+    /// another view is in it or WebKit won't say.
+    private static func endStuck(_ pid: Int32, born: UInt64) {
+        after(1) {
+            guard PageProcessLife.started(pid) == born, let all = PageProcesses.census() else { return }
+            if let process = all.first(where: { $0.pid == pid }) {
+                guard let views = process.views, views.isEmpty else { return }
+            }
+            PageProcessLife.end(pid, born: born)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -5050,7 +5085,7 @@ final class PageTip {
 
     /// The page's tip as WebKit has it now, empty for none.
     private var now: String {
-        guard let page, PageTip.can else { return "" }
+        guard let page, PageTip.can, !PageBehind.shared.quiet else { return "" }
         typealias Ask = @convention(c) (AnyObject, Selector, NSView, Int, NSPoint, UnsafeMutableRawPointer?) -> Unmanaged<NSString>?
         let ask = unsafeBitCast(class_getMethodImplementation(WKWebView.self, PageTip.ask), to: Ask.self)
         let said = ask(page, PageTip.ask, page, 0, .zero, nil)?.takeUnretainedValue() as String? ?? ""

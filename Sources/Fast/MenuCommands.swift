@@ -28,7 +28,7 @@ enum MenuCommands {
         .newSpace, .switchSpace, .moveToSpace, .renameSpace, .deleteSpace,
         .moveToFolder, .moveOutOfFolder, .renameFolder, .newFolderInside, .ungroupFolder, .newLiveFolder,
         .pasteAndGo, .muteSite, .unmuteSite, .translatePage, .showOriginalPage, .fillForm,
-        .copyPageMarkdown, .savePageMarkdown, .captureFullPage, .keepPeek, .splitPeek,
+        .copyPageMarkdown, .copyHighlightLink, .savePageMarkdown, .captureFullPage, .keepPeek, .splitPeek,
         .tileTwoTabs, .tileThreeTabs, .tileFourTabs, .separateTiledTabs,
         .showChat, .hideChat, .takeOverAgent, .stopAgent, .muteCall, .unmuteCall, .joinMeeting,
         .inspectElement, .measurePage, .hideRulers,
@@ -245,6 +245,8 @@ enum MenuCommands {
         add(.copyPageMarkdown, "Copy Page as Markdown", ["copy page markdown", "copy page text"], symbol: "yab.copyframe.doc", when: page) {
             $0.copyWholePageForCommand(save: false)
         }
+        add(.copyHighlightLink, HighlightLink.title, ["copy link with highlight", "link to highlight", "link to selected text", "link to selection"],
+            symbol: "link", when: { $0.canCopyHighlightLink }) { $0.copyHighlightLink() }
         add(.savePageMarkdown, "Save Page as Markdown", ["save page", "save page as", "export page markdown"],
             symbol: "yab.doc.dl", when: { page($0) && !$0.privateBrowsing }) { $0.copyWholePageForCommand(save: true) }
         add(.captureFullPage, "Capture Full Page", ["full page screenshot", "capture whole page"], symbol: "capture.screen", when: page) {
@@ -268,7 +270,7 @@ enum MenuCommands {
             when: { !$0.chatOpen && AIUse.chats }) { $0.moveChat(open: true) }
         add(.hideChat, "Hide Chat", symbol: "yab.chat.x", key: .closeChat, when: { $0.chatOpen }) { $0.hideChat() }
         add(.takeOverAgent, "Take Over from Agent", ["take over", "take over from agent"], symbol: "hand.raised", key: .agentTakeWheel,
-            when: { canTakeOver($0) }) { if let tab = $0.active { AgentFeed.shared.drive(tab) } }
+            when: { canTakeOver($0) }) { if let tab = $0.active { $0.takeOver(tab) } }
         add(.handBackAgent, "Hand Back to Agent", symbol: "arrow.uturn.backward", key: .agentHandBack,
             when: { $0.active.map { AgentFeed.shared.driving.contains($0.id) } == true }) {
             if let tab = $0.active { AgentFeed.shared.handBack(tab) }

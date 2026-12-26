@@ -2460,7 +2460,7 @@ struct ContentView: View {
            let tab = browser.active, let session = Agents.shared.session(tab.worker),
            session.state.live, !session.script, !AgentFeed.shared.driving.contains(tab.id),
            tab.handoff == nil {
-            AgentFeed.shared.drive(tab)
+            browser.takeOver(tab)
             return true
         }
         if Keymap.shared.matches(event, .agentStop), let tab = browser.active,
@@ -3041,7 +3041,7 @@ struct ContentView: View {
             let index = (Int(action.rawValue.dropFirst(9)) ?? 1) - 1
             let order = browser.turnOrder
             if order.indices.contains(index), order[index].id != Space.mailID, !browser.chosen.isEmpty {
-                browser.moveTabs(browser.chosen, to: order[index].id)
+                browser.sendTabs(browser.chosen, to: order[index].id)
             }
         case .newSmallWindow:
             guard browser.prefs.smallKey else { return false }

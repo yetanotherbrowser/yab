@@ -2600,36 +2600,37 @@ private struct TabPill: View, Equatable {
 
     private var titled: some View {
         HStack(spacing: 6) {
+            // The mark stays where it is while the tab is renamed.
+            if glyph == .icons {
+                // 6 points to the title, one of them kept clear.
+                keyed(Self.markSide, room: 5, worded: worded) {
+                    if tab.isBlank {
+                        // Nowhere yet, so no site's mark, but still something
+                        // in the mark's place, so a new tab's title lines up
+                        // with every other one's.
+                        // A private one's is the mask, in the globe's place.
+                        Symbol(tab.shy ? "incognito" : "globe", size: 11)
+                            .foregroundStyle(color)
+                            .frame(width: Self.markSide, height: Self.markSide)
+                    } else {
+                        // Its number while ⌘ is held, as a pin's (KeyNumbers).
+                        PinNumber(browser: browser, tab: tab, size: Self.markSide * 12 / 16, tint: color) {
+                            Mark(icon: tab.displayIcon, letter: tab.monogram, size: Self.markSide, corner: Self.markCorner)
+                        }
+                        .frame(width: Self.markSide, height: Self.markSide)
+                    }
+                }
+            } else if tab.offer?.parked == true || (tab.asks.first?.parked == true && !(worded && tab.wantsScreen)) || tab.handoff != nil || tab.camera != .none || tab.microphone != .none {
+                // Tabs without marks still get the key, the bubble and
+                // the dot, in front of the name.
+                keyed(15, room: 5, worded: worded) { EmptyView() }
+            } else {
+                LooseCount(tab: tab)
+            }
             if editing {
                 TabAddressField(browser: browser, tab: tab.id)
                     .frame(height: 16)
             } else {
-                if glyph == .icons {
-                    // 6 points to the title, one of them kept clear.
-                    keyed(Self.markSide, room: 5, worded: worded) {
-                        if tab.isBlank {
-                            // Nowhere yet, so no site's mark, but still something
-                            // in the mark's place, so a new tab's title lines up
-                            // with every other one's.
-                            // A private one's is the mask, in the globe's place.
-                            Symbol(tab.shy ? "incognito" : "globe", size: 11)
-                                .foregroundStyle(color)
-                                .frame(width: Self.markSide, height: Self.markSide)
-                        } else {
-                            // Its number while ⌘ is held, as a pin's (KeyNumbers).
-                            PinNumber(browser: browser, tab: tab, size: Self.markSide * 12 / 16, tint: color) {
-                                Mark(icon: tab.displayIcon, letter: tab.monogram, size: Self.markSide, corner: Self.markCorner)
-                            }
-                            .frame(width: Self.markSide, height: Self.markSide)
-                        }
-                    }
-                } else if tab.offer?.parked == true || (tab.asks.first?.parked == true && !(worded && tab.wantsScreen)) || tab.handoff != nil || tab.camera != .none || tab.microphone != .none {
-                    // Tabs without marks still get the key, the bubble and
-                    // the dot, in front of the name.
-                    keyed(15, room: 5, worded: worded) { EmptyView() }
-                } else {
-                    LooseCount(tab: tab)
-                }
                 if tab.shy, browser.windowPurpose == .normal, !(glyph == .icons && tab.isBlank) {
                     // Quiet, and only on the tabs that keep nothing, among
                     // ones that keep everything: a private window's are all
@@ -2679,9 +2680,9 @@ private struct TabPill: View, Equatable {
             if hangs { PanelAnchor(box: anchor).frame(width: 15, height: 16).allowsHitTesting(false) }
         }
         // The mark as far in from the tab's start as from its top and
-        // bottom, as the cross's square is from its end; letters and the
-        // field keep their 11.
-        .padding(.leading, glyph == .icons && !editing ? Self.markInset : 11)
+        // bottom, as the cross's square is from its end; letters keep
+        // their 11.
+        .padding(.leading, glyph == .icons ? Self.markInset : 11)
         .padding(.trailing, editing ? 11 : 7)
         .padding(.vertical, Density.current.tabPad)
         .frame(width: span, alignment: .leading)
@@ -3006,17 +3007,7 @@ struct SpaceSend: View {
             let was = Browser.pretendHand
             Browser.pretendHand = hand
             browser.columnCurve = Browser.folderLeaves
-            let front = browser.active
-            let there = front.map { browser.pinnedAlready($0, in: target) } ?? false
-            let moved = browser.moveTabs(tabs, to: target, say: !follow)
-            Browser.pretendHand = was
-            if follow, moved != nil || there {
-                browser.switchSpace(to: target)
-                // Separate sign-ins replace the moved tab. Follow the arrival
-                // returned by the transfer, rather than the old tab's id.
-                let arrived = moved?.tabs.first { $0.original == front?.id }?.now ?? (there ? front : nil)
-                if let arrived, browser.tabs.contains(where: { $0 === arrived }) { browser.select(arrived) }
-            }
+            browser.sendTabs(tabs, to: target, follow: follow) { Browser.pretendHand = was }
         }
     }
 
@@ -3048,10 +3039,13 @@ struct TabMenu: View {
     @ObservedObject var browser: Browser
     @ObservedObject var tab: Tab
     @ObservedObject private var windows = BrowserWindows.shared
+    /// An agent's tab, behind the agents' row: no row of its own to rename
+    /// it in or to hang the icons from, and no tabs around it to close.
+    var tucked = false
     let close: () -> Void
 
     var body: some View {
-        let group = browser.group(for: tab)
+        let group = tucked ? [tab] : browser.group(for: tab)
         let split = browser.pair(of: tab.id).flatMap { pair in
             group.allSatisfy { pair.contains($0.id) } ? pair : nil
         }
@@ -3080,6 +3074,9 @@ struct TabMenu: View {
 
     @ViewBuilder
     private var one: some View {
+        if tucked {
+            Button("Move to Today", mark: "yab.person.left") { browser.takeIn([tab]) }
+        }
         if let pair = browser.pair(of: tab.id) {
             Button("Separate", mark: "yab.split.slash") { browser.separate(pair) }
             // On screen, the halves change places, as View › Swap Halves.
@@ -3128,10 +3125,12 @@ struct TabMenu: View {
             PhoneSend(browser: browser, tab: tab)
         }.disabled(tab.isBlank)
         Divider()
-        Button("Rename…", mark: "pencil") { browser.beginTabEdit(tab) }
-            .shortcut(.rename).disabled(tab.isBlank || tab.pin != nil)
-        HomeEditItems(browser: browser, tab: tab)
-        ChangeIconItem(target: .tab(tab.id), mark: "face.smiling")
+        if !tucked {
+            Button("Rename…", mark: "pencil") { browser.beginTabEdit(tab) }
+                .shortcut(.rename).disabled(tab.isBlank || tab.pin != nil)
+            HomeEditItems(browser: browser, tab: tab)
+            ChangeIconItem(target: .tab(tab.id), mark: "face.smiling")
+        }
         RefreshIconItem(tab: tab)
         Button(browser.siteMuted(tab) ? "Unmute Site" : "Mute Site", mark: browser.siteMuted(tab) ? "speaker.wave.2" : "speaker.slash") { browser.toggleSiteMute(tab) }
             .disabled(!AudioWatch.canMute || tab.address?.scheme?.hasPrefix("http") != true)
@@ -3141,9 +3140,11 @@ struct TabMenu: View {
         if let pair = browser.pair(of: tab.id) {
             Button("Close Split", mark: "yab.tabs.x") { browser.close([pair.first, pair.second].compactMap { browser.tab(id: $0) }) }
         }
-        Button("Close Other Tabs", mark: "broom") { browser.closeOthers(but: [tab]) }
-            .shortcut(.closeOthers).disabled(browser.tabs.count < 2)
-        if tab.pin == nil, !tab.kept {
+        if !tucked {
+            Button("Close Other Tabs", mark: "broom") { browser.closeOthers(but: [tab]) }
+                .shortcut(.closeOthers).disabled(browser.tabs.count < 2)
+        }
+        if tab.pin == nil, !tab.kept, !tucked {
             Button(Shortcut.titles(sidebar: browser.prefs.sidebar)[.closeAfter]!, mark: "yab.tabs.down") { browser.closeAfter([tab]) }
                 .shortcut(.closeAfter).disabled(browser.sideCloseTargets([tab], before: false).isEmpty)
         } else if tab.kept {
@@ -3367,7 +3368,7 @@ struct TabMenu: View {
 
     @ViewBuilder
     private var allActions: some View {
-        if tab.agent != nil, !Agents.shared.sealed(tab) {
+        if tab.agent != nil, !tucked, !Agents.shared.sealed(tab) {
             Button("Keep Tab for Yourself", mark: "person") { browser.folderBook.keep([tab], in: browser) }
             Divider()
         }
@@ -3397,12 +3398,14 @@ struct TabMenu: View {
                     .shortcut(.keepTab)
                     .disabled(!tab.keepable || browser.blank)
             }
-            Button("Rename…", mark: "pencil") {
-                browser.beginTabEdit(tab)
+            if !tucked {
+                Button("Rename…", mark: "pencil") {
+                    browser.beginTabEdit(tab)
+                }
+                .shortcut(.rename)
+                // Its home, as Arc's Edit Pinned Page (PinnedHome.swift).
+                HomeEditItems(browser: browser, tab: tab)
             }
-            .shortcut(.rename)
-            // Its home, as Arc's Edit Pinned Page (PinnedHome.swift).
-            HomeEditItems(browser: browser, tab: tab)
             if tab.keepable { NestSend(browser: browser, tab: tab) }
         } else {
             Button("Change Letter", mark: "pencil") { browser.editLetter(tab) }
@@ -3543,11 +3546,13 @@ struct TabMenu: View {
             Button("Close Tab", mark: "yab.tab.x", action: close)
                 .shortcut(.closeTab)
         }
-        Button("Close Other Tabs", mark: "yab.tabs.x") { browser.closeOthers(but: [tab]) }
-            .shortcut(.closeOthers)
-            .disabled(browser.tabs.count < 2)
-        if tab.pin == nil, !tab.kept {
-            closeSides([tab])
+        if !tucked {
+            Button("Close Other Tabs", mark: "yab.tabs.x") { browser.closeOthers(but: [tab]) }
+                .shortcut(.closeOthers)
+                .disabled(browser.tabs.count < 2)
+            if tab.pin == nil, !tab.kept {
+                closeSides([tab])
+            }
         }
     }
 }

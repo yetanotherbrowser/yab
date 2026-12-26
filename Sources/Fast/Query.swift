@@ -263,6 +263,7 @@ enum Command: String, CaseIterable {
     case moveToSpace, renameSpace, changeSpaceIcon, deleteSpace, moveToFolder, moveOutOfFolder, openFolder
     case closeFolder, renameFolder, customizeFolder, newFolderInside, moveFolder, ungroupFolder, newLiveFolder
     case keepSearchAsFolder, followSiteInFolder, updateLiveFolder, stopLiveFolder, translatePage, fillForm, copyPageMarkdown
+    case copyHighlightLink
     case savePageMarkdown, captureFullPage, capturePortrait, keepPeek, splitPeek, closePeek, smallWindow
     case fullScreen, undoBrowserAction, showChat, hideChat, takeOverAgent, handBackAgent, stopAgent
     case muteCall, unmuteCall, joinMeeting, openMeetingThread, inspectElement, errorsAndNetwork, measurePage
@@ -1130,6 +1131,32 @@ enum Wording {
 
     static func split(_ text: String) -> [Substring] {
         text.split { !$0.isLetter && !$0.isNumber }
+    }
+
+    /// Chinese, Japanese and Korean are written without spaces between
+    /// words, so a word can begin at any of their characters.
+    static func unspaced(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first, scalar.value >= 0x1100 else { return false }
+        if scalar.properties.isIdeographic { return true }
+        switch scalar.value {
+        // Hangul and its jamo, hiragana and katakana, full and half width.
+        case 0x1100...0x11FF, 0x3040...0x30FF, 0x3130...0x318F, 0x31F0...0x31FF,
+             0xA960...0xA97F, 0xAC00...0xD7FF, 0xFF66...0xFF9F: return true
+        default: return false
+        }
+    }
+
+    /// The text with each such character set apart by spaces, for a search
+    /// that matches the starts of words: "项目规划RoadMap" is then found by
+    /// "规划" and by "road".
+    static func spaced(_ text: String) -> String {
+        // None of them is written in UTF-8 without a byte this high.
+        guard text.utf8.contains(where: { $0 >= 0xE1 }) else { return text }
+        var out = ""
+        for character in text {
+            if unspaced(character) { out += " \(character) " } else { out.append(character) }
+        }
+        return out
     }
 
     /// A title and its words as `score` reads them, split once.
