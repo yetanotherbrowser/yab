@@ -78,6 +78,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         // One list out at a time: ⌘E puts the downloads' away, as pressing
         // the downloads button puts this one away.
         let window = browser ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser
+        let appearance = LookMode(rawValue: window?.prefs.lookMode ?? "")?.appearance ?? NSApp.effectiveAppearance
         window?.hoard.openAt = nil
         owner.menuOpen = false
         owner = Extensions.of(window, page: tab)
@@ -101,14 +102,14 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         filter = ""
         let extensions = owner
         if let taken {
-            taken.appearance = NSApp.effectiveAppearance
+            taken.appearance = appearance
             ExtensionPanel.replace(in: taken, with: host)
             taken.contentSize = size
             taken.delegate = self
             popover = taken
         } else {
             let popover = NSPopover()
-            popover.appearance = NSApp.effectiveAppearance
+            popover.appearance = appearance
             popover.contentViewController = host
             popover.contentSize = size
             popover.behavior = .transient
