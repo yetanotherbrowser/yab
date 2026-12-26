@@ -429,8 +429,9 @@ final class BrowserWindows: ObservableObject {
         window.isReleasedWhenClosed = false
         window.setFrame(frame, display: false)
         Awake.keep(window)
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        // Opaque until the look asks for glass or transparency
+        // (WindowSurface, WindowBackdropView).
+        WindowSurface.opaque(window)
         window.title = "Yab"
         // Its space's own Light or Dark before the first frame: the colors
         // are drawn in the shades of the window's appearance.

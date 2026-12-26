@@ -2065,8 +2065,10 @@ struct ContentView: View {
         // window only has to be the ground color that goes with it.
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        // Opaque until the look asks for glass or transparency
+        // (WindowSurface, WindowBackdropView). A clear window composites
+        // the desktop even when every pixel of the look is solid.
+        WindowSurface.opaque(window)
         // Movable, for macOS: Window › Fill, Center and Move & Resize, the
         // green button's menu and the tiling at the screen's edges all ask.
         // It was not, while AppKit dragged it by the band a title bar would
@@ -2091,7 +2093,7 @@ struct ContentView: View {
         // screen, which is looked after by Brim.
         Lights.hideOwn(of: window)
         Brim.keep(window, for: browser)
-        // Glass stays lit behind other apps, see Awake.swift.
+        // Liquid Glass follows the window's real active state, see Awake.swift.
         Awake.keep(window)
         // Opened by the disk image: over its window, then to size.
         Arrival.receive(window)
