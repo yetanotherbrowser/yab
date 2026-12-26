@@ -1806,6 +1806,13 @@ final class SyncBridge {
         for id in doomed { deleteSpace(ids.local(id)) }
     }
 
+    /// Whether a space is the Mac's first, Personal: Settings offers it no
+    /// sign-ins choice, as the Mac doesn't (#909). A choice already in the
+    /// account is kept as it is.
+    func isFirstSpace(_ spaceID: Space.ID) -> Bool {
+        ids.known(spaceID).map(SyncCollection.isFirstSpace) ?? false
+    }
+
     /// The Mac's first space is where everything was before: it stays, as
     /// on the Mac, whose Delete Space never offers it.
     func mayDeleteSpace(_ spaceID: Space.ID) -> Bool {

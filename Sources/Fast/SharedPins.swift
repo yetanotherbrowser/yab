@@ -252,6 +252,16 @@ enum SharedPins {
         return true
     }
 
+    /// The ids of the pins still in the shared pins' file. While sharing is
+    /// on they head the first space's row anyway (`syncRow`). While it is
+    /// off they are a hand-back not yet on disk (`handBack`: its
+    /// destination write failed or hasn't landed, at launch or since): the
+    /// file is cleared only once they are in `home`'s row, so until then
+    /// sync must not close their records for missing from every row (#909).
+    nonisolated static func unsettled() -> Set<String> {
+        Set(Session.read(space: Space.pinsID).tabs.compactMap(\.id))
+    }
+
     /// An old sync delivery, or a quit between copying and clearing, can
     /// leave the same tab in both files. Its identity is one pin, not two;
     /// the destination keeps its latest metadata. Different tab identities

@@ -1421,11 +1421,15 @@ final class SyncCenter: ObservableObject {
         func orphaned(_ record: SyncKit.Record) -> Bool {
             record["parent"]?.string.map(goneSpaces.contains) ?? false
         }
+        // Pins still in the shared pins' file with sharing off are a
+        // hand-back not yet on disk (SharedPins.unsettled): absent from the
+        // rows, they are not closed, nor their pairs, until it is (#909).
+        let unsettled = SharedPins.unsettled()
         // Three-way (Journal.reconcile's `shown`): only what these files
         // changed since they were last read goes up, so rows that haven't
         // drawn what the journal already holds are no edit (register 2589).
         try journal.reconcile(SyncShapes.tab, out.tabs, within: {
-            !awaitingSpace($0) && !SyncShapes.elsewhere($0, device: device, marked: marked)
+            !awaitingSpace($0) && !SyncShapes.elsewhere($0, device: device, marked: marked) && !unsettled.contains($0.id)
         }, shown: true, orphaned: orphaned)
         // Nor the folders and pairs of those tabs: another Mac's folder of
         // today's tabs, or two of its tabs side by side, are never in this
@@ -1437,7 +1441,8 @@ final class SyncCenter: ObservableObject {
         }, shown: true, orphaned: orphaned)
         try journal.reconcile(SyncShapes.pair, out.pairs, within: { pair in
             let ids = pair.id.split(separator: "|").map(String.init)
-            return !awaitingSpace(pair) && !ids.contains(where: awayIDs.contains) && ids.allSatisfy(heldTabs.contains)
+            return !awaitingSpace(pair) && !ids.contains(where: awayIDs.contains) && !ids.contains(where: unsettled.contains)
+                && ids.allSatisfy(heldTabs.contains)
                 && (!apart(pair, ids) || orphaned(pair))
         }, shown: true, orphaned: orphaned)
     }

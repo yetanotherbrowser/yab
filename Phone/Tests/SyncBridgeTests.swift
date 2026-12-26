@@ -560,6 +560,26 @@ final class SyncBridgeTests: XCTestCase {
         XCTAssertTrue(app.browser.space(member)?.ownSignIns == true)
     }
 
+    /// #909: Settings offers the Mac's first space no sign-ins choice, as
+    /// the Mac doesn't. A choice already in the account (an older iPhone's)
+    /// is kept, never rewritten from here.
+    func testTheFirstSpaceIsOfferedNoSignInsChoice() async throws {
+        let server = SyncMemoryServer(), seal = Seal.make()
+        let mac = try await macWithWork(server, seal)
+        defer { mac.client.stop() }
+        try mac.write(SyncCollection.space, first, SyncSpace(id: first, name: "Personal", icon: "🏠", ownSignIns: true, order: "V").fields)
+        let app = try await phone(server, seal)
+        defer { app.sync.engine?.stop() }
+        let firstLocal = app.sync.localID(first)
+        let loaded = await until { app.browser.space(firstLocal) != nil && app.browser.space(self.work) != nil }
+        XCTAssertTrue(loaded)
+        XCTAssertTrue(app.sync.isFirstSpace(firstLocal), "Settings offers Personal no sign-ins choice")
+        XCTAssertFalse(app.sync.isFirstSpace(work))
+        app.sync.flushLocal()
+        XCTAssertEqual(mac.journal.record(.init(collection: SyncCollection.space, id: first))?["ownSignIns"]?.bool, true,
+                       "the account's choice is not rewritten")
+    }
+
     // MARK: - the iPhone's changes
 
     /// #1479: the Mac publishes shared pins once, under Personal.

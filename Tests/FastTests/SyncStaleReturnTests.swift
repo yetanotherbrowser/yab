@@ -490,6 +490,71 @@ struct SyncStaleReturnTests {
         #expect(Session.read(space: Space.pinsID).tabs.map(\.id) == [pin.id])
     }
 
+    /// #916 review: a hand-back whose Personal write fails keeps the pins'
+    /// file, so they are in no row the Mac reads. Sync must not publish
+    /// that as their closing: the other device keeps them, a pair between
+    /// them too, at launch and on every flush, until the hand-back is on
+    /// disk; then they are Personal's on the Mac, still none lost.
+    @Test func aFailedPersonalWriteKeepsThePinsOnTheOtherDevice() throws {
+        try #require(Store.testing)
+        let world = World(sharedPins: true)
+        defer { world.close() }
+        func pin(_ name: String) -> Session.Entry {
+            .init(url: "https://\(name).909.test/", title: name, pin: String(name.prefix(1)).uppercased(), id: UUID().uuidString)
+        }
+        let mail = pin("mail"), cal = pin("cal")
+        let both: Set<String> = [mail.url, cal.url]
+        Session.write(now: true, space: Space.pinsID,
+                      .init(tabs: [mail, cal], active: 0, pairs: [.init(first: 0, second: 1, share: 0.5)]))
+        let wire = Wire()
+        let mac = try Journal(path: nil, device: "mac-b")
+        let phone = try Journal(path: nil, device: "phone")
+        let center = SyncCenter()
+        var cursor: Int64 = 0
+        try tellSpaces(mac)
+        try comeBack(mac, cursor: &cursor, wire: wire, center: center)
+        _ = try phone.receive(wire.pages(after: 0).flatMap { $0 })
+        var phoneCursor = wire.seq
+        #expect(Set(pins(phone)) == both)
+        #expect(phone.living(SyncShapes.pair).count == 1)
+
+        // Pins turned off by sync with no window open, and Personal's row
+        // can't be written: a directory where session.json goes.
+        Store.settings.set(false, forKey: SharedPins.key)
+        Session.settle()
+        let destination = Store.file("session.json")
+        try FileManager.default.removeItem(at: destination)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        // Launch (Browser's first window hands them back before reading the
+        // row), then sync: its flush tries again (sentAsFirst) and fails too.
+        SharedPins.handBack(to: Space.firstID)
+        Session.settle()
+        #expect(Session.read(space: Space.pinsID).tabs.map(\.id) == [mail.id, cal.id], "the recovery file is kept")
+        #expect(Session.read(space: Space.firstID).tabs.isEmpty, "Personal never got them")
+        try comeBack(mac, cursor: &cursor, wire: wire, center: center)
+        // A flush while a window is open, which doesn't try again.
+        _ = try SyncCenter.receive([], into: mac, localRows: SyncCenter.rows(Spaces.read().map(\.id), pinsShown: false), device: "mac-b")
+        _ = try wire.push(mac)
+        _ = try phone.receive(wire.pages(after: phoneCursor).flatMap { $0 })
+        phoneCursor = wire.seq
+        #expect(Set(pins(phone)) == both, "the other device keeps the pins while the recovery is pending")
+        #expect(phone.living(SyncShapes.pair).count == 1, "and their pair")
+
+        // Writable again: the next flush hands them back, and they are
+        // Personal's on the Mac and still on the other device.
+        try FileManager.default.removeItem(at: destination)
+        try comeBack(mac, cursor: &cursor, wire: wire, center: center)
+        Session.settle()
+        #expect(Session.read(space: Space.pinsID).tabs.isEmpty, "the recovery is done")
+        #expect(Set(Session.read(space: Space.firstID).tabs.map(\.url)) == both)
+        try comeBack(mac, cursor: &cursor, wire: wire, center: center)
+        _ = try phone.receive(wire.pages(after: phoneCursor).flatMap { $0 })
+        #expect(Set(pins(phone)) == both, "none lost once the recovery is on disk")
+        #expect(phone.living(SyncShapes.pair).count == 1)
+    }
+
     @Test func recoveryKeepsSharedSelectionAndTheDestinationPair() throws {
         try #require(Store.testing)
         let world = World(sharedPins: false)
