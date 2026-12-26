@@ -2081,7 +2081,7 @@ final class Folders: ObservableObject {
         for each in inner { folding[each.key] = turn }
         // What is below the folder moves on the same clock as its rows; the
         // rows themselves each keep their turn (FolderRowPlace).
-        let change = { [self] in
+        let change: @MainActor @Sendable () -> Void = { [self] in
             withAnimation(Folders.clock(opening: opening)) {
                 if let nest {
                     nest.open = opening

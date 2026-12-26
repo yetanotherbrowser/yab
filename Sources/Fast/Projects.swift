@@ -164,8 +164,9 @@ final class Projects: ObservableObject {
 
     /// Gone, and with it its instructions, memory and files; its chats
     /// stay, back in Chats, and its routines run on without it.
-    func delete(_ id: String, chats: Chats = .shared, routines: Routines? = nil) {
+    func delete(_ id: String, chats: Chats? = nil, routines: Routines? = nil) {
         guard all.contains(where: { $0.id == id }) else { return }
+        let chats = chats ?? .shared
         all.removeAll { $0.id == id }
         waiting[id] = nil
         chats.move(chats.all.filter { $0.project == id }.map(\.id), to: nil)
@@ -184,7 +185,8 @@ final class Projects: ObservableObject {
     /// The projects as sync says they are now (SyncProject): what each is
     /// comes from there; one removed there (`removed`) is gone here, its
     /// chats back in Chats. One made here and not yet told stays.
-    func adopt(_ synced: [SyncProject], removed: Set<String>, chats: Chats = .shared) {
+    func adopt(_ synced: [SyncProject], removed: Set<String>, chats: Chats? = nil) {
+        let chats = chats ?? .shared
         let mine = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var next: [Project] = []
         for one in synced where one.id.hasPrefix(Project.idPrefix) {
