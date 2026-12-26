@@ -462,6 +462,30 @@ final class BackdropCoatingView: NSView {
         drawings.frame = bounds
         grain.frame = bounds
         CATransaction.commit()
+        settleUpsideDown()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        settleUpsideDown()
+    }
+
+    /// Which way up its layer is drawn on screen, worked out from the
+    /// layers it sits in rather than said by whoever made it: the window's
+    /// ground and a card's (CardGroundView) sit in differently flipped
+    /// layers, and a wrong guess turned the card's colors top for bottom
+    /// against the window's, the column docked and put away wearing the
+    /// same look the other way up.
+    private func settleUpsideDown() {
+        guard window != nil else { return }
+        var flipped = false
+        var at = layer
+        while let current = at {
+            if current.isGeometryFlipped { flipped.toggle() }
+            if current.transform.m22 < 0 { flipped.toggle() }
+            at = current.superlayer
+        }
+        if flipped != upsideDown { upsideDown = flipped }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
