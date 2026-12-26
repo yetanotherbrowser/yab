@@ -59,7 +59,7 @@ final class ColumnGrip {
     /// Listening while the page is in a window.
     func watch(_ on: Bool) {
         if on, monitor == nil {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown, .flagsChanged]) { [weak self] event in
                 AppKitMainThread.sync { self?.heard(event) ?? event }
             }
         } else if !on, let monitor {
@@ -71,11 +71,15 @@ final class ColumnGrip {
     }
 
     private func heard(_ event: NSEvent) -> NSEvent? {
-        guard let view, let window = view.window, event.window === window else { return event }
+        guard let view, let window = view.window,
+              event.window === window || (event.type == .flagsChanged && window.isKeyWindow) else { return event }
         self.event = event
         defer { self.event = nil }
         let point = (coordinateView ?? view).convert(event.locationInWindow, from: nil)
         switch event.type {
+        case .flagsChanged:
+            if state == .began || state == .changed { changed?(self) }
+            return event
         case .keyDown:
             if event.keyCode == 53, state == .began || state == .changed {
                 state = .cancelled
@@ -125,15 +129,19 @@ final class ColumnGrip {
                 changed?(self)
                 state = .idle
                 // The row's own handling of the press ends far from it.
-                return NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: -10_000, y: -10_000), modifierFlags: event.modifierFlags,
-                                          timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
-                                          eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: 0) ?? event
+                return awayFromRow(event)
             }
             state = .idle
             return event
         default:
             return event
         }
+    }
+
+    private func awayFromRow(_ event: NSEvent) -> NSEvent {
+        NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: -10_000, y: -10_000), modifierFlags: event.modifierFlags,
+                           timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+                           eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: 0) ?? event
     }
 }
 
@@ -212,6 +220,11 @@ final class ColumnHand: NSObject {
     private var bias: CGFloat = 0
     /// Where the row in the hand was laid when it was picked up.
     private var heldLaid: CGFloat?
+    /// A real copy is held provisionally. Releasing Option returns the hand to
+    /// the original without leaving a closed tab or a second row behind.
+    private var dragCopy: (source: Tab, copy: Tab, pin: Bool)?
+    /// Distance between the source under the pointer and the inserted copy.
+    private var copyLandingOffset: CGFloat = 0
 
     /// How far up the held row's laid place has moved since it was picked
     /// up, which its drawing adds to the travel to stay under the pointer:
@@ -585,7 +598,38 @@ final class ColumnHand: NSObject {
             startAt = column(grip.start)
             scrollAtStart = page.offset
             at = point
-            guard let item = page.item(at: grip.start) else { return grip.state = .cancelled }
+            guard var item = page.item(at: grip.start) else { return grip.state = .cancelled }
+            var copyStartTop: CGFloat?
+            let source: Tab? = switch item.kind {
+            case .tab(let tab), .pin(let tab): tab
+            default: nil
+            }
+            if let source, grip.event?.modifierFlags.contains(.option) == true,
+               !browser.isPicked(source), let top = item.isPin ? item.y - page.rowsTop : page.laidTop(source.id.uuidString),
+               let copy = browser.duplicateTab(source) {
+                // Keep the provisional row in the same section as its source.
+                if source.kept {
+                    copy.kept = true
+                    copy.nest = source.nest
+                    if let at = browser.tabs.firstIndex(where: { $0 === source }) {
+                        browser.move(copy, to: min(at + 1, browser.tabs.count - 1))
+                    }
+                }
+                // The landing calculation uses folder slots, including the
+                // divider. Register the new row before measuring its slot.
+                folders.refresh()
+                page.refresh(nil)
+                if let copiedItem = page.items.first(where: { $0.tab === copy }) {
+                    dragCopy = (source, copy, item.isPin)
+                    copyLandingOffset = item.isPin ? 0 : (page.laidTop(copy.id.uuidString) ?? top) - top
+                    item = copiedItem
+                    copyStartTop = top
+                } else {
+                    copy.kept = false
+                    copy.nest = nil
+                    browser.discardDragCopy(copy)
+                }
+            }
             spaceCarry = ColumnSpaceCarry(browser: browser, page: page, hand: self, item: item, start: grip.start)
             // The stationary pager's points only when the page sits in one;
             // a page hosted alone keeps its own (flipped) coordinates.
@@ -601,15 +645,22 @@ final class ColumnHand: NSObject {
             default:
                 grip.state = .cancelled
             }
+            if let top = copyStartTop, dragCopy != nil {
+                heldLaid = top
+                page.redraw(nil, held: dragging)
+            }
             spaceCarry?.move(CGPoint(x: point.x + SideBar.margin, y: point.y))
             if grip.state == .began { startScrolling() }
         case .changed:
             at = point
+            if grip.event?.modifierFlags.contains(.option) == false { returnToOriginal(at: point) }
             continueDrag(at: point)
             spaceCarry?.move(CGPoint(x: point.x + SideBar.margin, y: point.y))
         case .ended:
             stopScrolling()
             at = point
+            if grip.event?.modifierFlags.contains(.option) == false { returnToOriginal(at: point) }
+            let committedCopy = dragCopy?.copy
             if spaceCarry?.overlaying == true { spaceCarry?.move(CGPoint(x: point.x + SideBar.margin, y: point.y)) }
             if let bridge = spaceCarry, bridge.finish(dot: SpaceDrop.shared.slot) {
                 finishSpaceCarry()
@@ -620,16 +671,72 @@ final class ColumnHand: NSObject {
             } else if carrying != nil {
                 endCarry(cancelled: false)
             }
+            dragCopy = nil
+            copyLandingOffset = 0
+            // A provisional copy stays in the background until the drop, so
+            // releasing Option can still return the gesture to the original.
+            if let committedCopy, browser.tabs.contains(where: { $0 === committedCopy }) {
+                browser.select(committedCopy)
+            }
             clearSpaceCarry()
             // After the row settles: a sink and a landing change it late.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak browser] in browser?.letGoArranging() }
         case .cancelled, .failed:
             stopScrolling()
+            // The copy belongs to the home space, even while visiting another.
+            spaceCarry?.cancel()
+            clearSpaceCarry()
+            discardCopy()
             brokenOff()
             browser.letGoArranging()
         default:
             break
         }
+    }
+
+    private func discardCopy() {
+        guard let held = dragCopy, let browser else { return }
+        dragCopy = nil
+        copyLandingOffset = 0
+        held.copy.kept = false
+        held.copy.nest = nil
+        browser.discardDragCopy(held.copy)
+    }
+
+    /// A drag copy is already the page that should enter the split. The
+    /// normal split path copies kept tabs, so release its temporary placement
+    /// before handing it to that path. The source remains kept.
+    func prepareCopyForSplit(_ tab: Tab) {
+        guard dragCopy?.copy === tab else { return }
+        tab.kept = false
+        tab.nest = nil
+    }
+
+    /// Option may be released without moving the pointer. Switch the existing
+    /// gesture to the source, preserving its original pointer anchor.
+    private func returnToOriginal(at point: CGPoint) {
+        guard let held = dragCopy, browser != nil, dragging == held.copy.id else { return }
+        spaceCarry?.cancel()
+        clearSpaceCarry()
+        TearOff.shared.cancel()
+        if decked != nil { SplitDeck.shared.leave(); decked = nil }
+        unfold()
+        stopTimers()
+        carry = nil
+        page.carriedGone()
+        torn = nil
+        dragging = nil
+        aim = nil
+        travel = 0
+        bias = 0
+        discardCopy()
+        page.refresh(nil)
+        if held.pin {
+            pinChanged(held.source, index: pinnedTabs.firstIndex { $0 === held.source } ?? 0, at: point)
+        } else {
+            rowChanged(held.source, index: index(of: held.source), at: point)
+        }
+        page.refresh(ColumnMotion.settle)
     }
 
     private func startScrolling() {
@@ -1086,7 +1193,7 @@ final class ColumnHand: NSObject {
         }
         let moved = Int((travel / step).rounded())
         if let current = aim {
-            let want = slot(at: slotY(fromSlot) + travel)
+            let want = slot(at: slotY(fromSlot) + travel - copyLandingOffset)
             dwell(tab)
             if choice != nil {
                 page.redraw(nil, held: dragging)
@@ -1176,6 +1283,7 @@ final class ColumnHand: NSObject {
             aim = nil
             travel = 0
             if let drop, let held = browser.tabs.first(where: { $0.id == id }) {
+                if case .beside = drop { prepareCopyForSplit(held) }
                 browser.dropSplit(held, drop)
             }
             page.refresh(nil)
@@ -1229,6 +1337,7 @@ final class ColumnHand: NSObject {
             dragging = nil
             aim = nil
             travel = 0
+            prepareCopyForSplit(tab)
             browser.split(tab, with: other)
             page.refresh(ColumnMotion.settle)
             return
@@ -1422,7 +1531,7 @@ final class ColumnHand: NSObject {
             self.landedFor = .min
             self.aim?.into = nil
             guard let current = self.aim else { return }
-            let want = self.slot(at: self.slotY(self.fromSlot) + self.travel)
+            let want = self.slot(at: self.slotY(self.fromSlot) + self.travel - self.copyLandingOffset)
             let next = self.intoSprung(tab, want: want, current: current)
                 ?? self.folders.landing(tab, want: want, among: self.alone(tab), joined: !browser.pairs.isEmpty, current: current, drawn: self.fromSlot)
             self.target = next.index

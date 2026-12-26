@@ -5867,16 +5867,32 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Duplicate leaves you on the one you had; from above the line, at the
     /// top of today's, the column's and the strip's alike.
     func duplicate(_ page: Tab? = nil) {
-        guard let source = page ?? active, let url = source.address else { return }
+        guard let source = page ?? active else { return }
+        _ = duplicateTab(source)
+    }
+
+    /// The same copy used by Duplicate Tab, also used while an Option drag is in flight.
+    @discardableResult
+    func duplicateTab(_ source: Tab) -> Tab? {
+        guard let url = source.address else { return nil }
         let copy = open(url, foreground: false, from: source)
-        guard let at = tabs.firstIndex(where: { $0 === copy }) else { return }
+        guard let at = tabs.firstIndex(where: { $0 === copy }) else { return copy }
         if source.pin != nil || source.kept {
             // Opened as a tab you ask for, it is at the strip's far end.
             move(copy, to: min(keptEnd, tabs.count - 1))
-            return
+            return copy
         }
-        guard let here = tabs.firstIndex(where: { $0 === source }), at != here + 1 else { return }
+        guard let here = tabs.firstIndex(where: { $0 === source }), at != here + 1 else { return copy }
         move(copy, to: at > here ? here + 1 : here)
+        return copy
+    }
+
+    /// Remove an uncommitted drag copy without adding a Recently Closed entry.
+    func discardDragCopy(_ tab: Tab) {
+        guard tab.id != activeID, tab.pin == nil, !tab.kept, tabs.contains(where: { $0 === tab }) else { return }
+        tab.close()
+        tabs.removeAll { $0 === tab }
+        rememberSession()
     }
 
     /// ⌘⇧V. What is in the clipboard, if it is a place, or a search.
