@@ -24,6 +24,7 @@ struct NativeSetting {
                     "small-links": LinkWindow.key, "mail-motion": "mail.motion", "player": "player.shown", "agents-ask-opens": "agents.askOpens", "agents-cleanup": AgentTabsAfter.key,
                     "float-leave": "float.leave", "link-folders": "tabs.linkFolders", "folder-emoji": "tabs.folderEmoji", "opt-shift-folders": "tabs.optShiftFolders", "meeting-folders": "tabs.meetingFolders", "today-every-window": KeptEverywhere.todayKey, "float-away": "float.away", "dev-offer": "dev.offer", "dev-side": "dev.side", "search-engine": Engine.key, "tidy": "tabs.tidy",
                     "live-folders": LiveFolderFeature.key, "float-snap": Floater.snapToEdgesKey,
+                    "session-start": SessionStart.key,
                     "sidebar-button": "sidebar.button", "tidy-tabs": "tidy.tabs", "tidy-titles": "tidy.titles", "folder-names": "folders.names",
                     "tidy-downloads": "tidy.downloads", "ai-instant-links": "field.instant", "ai-link-previews": LinkCard.key]
         guard let key = keys[id], let raw = Store.settings.object(forKey: key), let value = try? NativeValue.read(raw) else { return nil }
@@ -247,6 +248,7 @@ struct NativeSetting {
         number("grain", "Background grain", \.grain, range: 0...1),
         number("page-zoom", "Default page zoom", \.pageZoom, range: 0.4...3),
         boolean("warn-quit", "Warn before quitting", \.warnsOnQuit),
+        choice("session-start", "When Yab opens", \.sessionStart, values: SessionStart.allCases.map(\.rawValue)),
         boolean("live-folders", "Live Folders", \.usesLiveFolders),
         boolean("ask-where", "Ask where to save files", \.asksWhereToSave),
         boolean("upload-finder", "Choose files to upload in Finder", \.uploadsInFinder),

@@ -68,6 +68,14 @@ struct GeneralPage: View {
         Section {
             OpenAtLoginRow()
                 .settingsAnchor("open-at-login")
+            SettingsRow("When Yab opens") {
+                DropMenu("When Yab opens",
+                         options: [(title: "Restore previous tabs", value: SessionStart.restore),
+                                   (title: "Start fresh", value: SessionStart.fresh)],
+                         selection: $prefs.sessionStart)
+                    .fixedSize()
+            }
+            .settingsAnchor("session-start")
             ReachableRow()
                 .settingsAnchor("reachable")
             SettingsRow("Warn Before Quitting") {

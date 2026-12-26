@@ -873,6 +873,12 @@ final class Preferences: ObservableObject, Relaying {
         didSet { store.set(warnsOnQuit, forKey: "quit.warn") }
     }
 
+    /// Whether the main window restores ordinary tabs when Yab opens.
+    var sessionStart: SessionStart {
+        willSet { relay.send(\.sessionStart, newValue) }
+        didSet { store.set(sessionStart.rawValue, forKey: SessionStart.key) }
+    }
+
     /// A link from another app comes up in a small window of its own, to
     /// read and close or keep (LinkWindow). On unless turned off.
     var smallLinks: Bool {
@@ -1080,6 +1086,7 @@ final class Preferences: ObservableObject, Relaying {
         meetingFolders = store.object(forKey: "tabs.meetingFolders") as? Bool ?? true
         todayEveryWindow = store.bool(forKey: KeptEverywhere.todayKey)
         warnsOnQuit = store.object(forKey: "quit.warn") as? Bool ?? true
+        sessionStart = store.string(forKey: SessionStart.key).flatMap(SessionStart.init(rawValue:)) ?? .restore
         smallLinks = LinkWindow.wanted
         smallKey = LinkWindow.keyWanted(in: store)
         peeks = store.object(forKey: "peek") as? Bool ?? true

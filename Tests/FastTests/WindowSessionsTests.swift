@@ -7,6 +7,101 @@ struct WindowSessionsTests {
         Session.Entry(url: url, title: url, pin: nil, name: nil, seen: nil)
     }
 
+    @MainActor @Test func freshStartDoesNotReopenPreviousWindows() {
+        let previous = [UUID(), UUID()]
+        var run = SessionStartRun()
+        #expect(run.capture(.restore) == .restore)
+        #expect(run.capture(.fresh) == .restore)
+        #expect(BrowserWindows.windowsToRestore(previous, sessionStart: .fresh).isEmpty)
+        #expect(BrowserWindows.windowsToRestore(previous, sessionStart: .restore) == previous)
+        #expect(BrowserWindows.openWindowsAfterFreshStart([BrowserWindows.primaryID] + previous) == [BrowserWindows.primaryID])
+        #expect(BrowserWindows.openWindowsAfterFreshStart(previous).isEmpty)
+    }
+
+    @MainActor @Test func freshStartKeepsCurrentRunTabsSharedFromAnotherWindow() throws {
+        let space = UUID(), window = UUID(), source = UUID()
+        defer {
+            Session.erase(space: space)
+            try? FileManager.default.removeItem(at: Store.file("session-window-\(window.uuidString)-\(space.uuidString).json"))
+            try? FileManager.default.removeItem(at: Store.file("session-window-\(source.uuidString)-\(space.uuidString).json"))
+        }
+        _ = Session.read(space: space)
+        _ = Session.read(space: space, window: window)
+        _ = Session.read(space: space, window: source)
+        var shared = entry("https://example.com/shared-current-run")
+        shared.id = UUID().uuidString
+        Session.write(now: true, space: space, window: source, .init(tabs: [shared], active: 0))
+        Session.write(now: true, space: space, window: window, .init(tabs: [], active: 0))
+
+        let ownIDs = Session.currentRunTabIDs(space: space, window: window)
+        let allIDs = Session.currentRunTabIDs(space: space, window: window, including: [source])
+        let fresh = Session.Shape(tabs: [shared], active: 0).startingFresh(preserving: allIDs)
+
+        #expect(!ownIDs.contains(shared.id!))
+        #expect(allIDs.contains(shared.id!))
+        #expect(fresh.tabs.map(\.id) == [shared.id])
+    }
+
+    @Test func freshStartKeepsPinsKeptAndCurrentRunTabsAndRemapsTheirPairs() {
+        var pinned = entry("https://example.com/pinned")
+        pinned.pin = "P"
+        var kept = entry("https://example.com/kept")
+        kept.kept = true
+        let ordinaryA = entry("https://example.com/a")
+        var currentRun = entry("https://example.com/current-run")
+        let currentRunID = UUID().uuidString
+        currentRun.id = currentRunID
+        let ordinaryB = entry("https://example.com/b")
+        let saved = Session.Shape(tabs: [ordinaryA, pinned, kept, currentRun, ordinaryB], active: 3,
+                                  pairs: [
+                                    Session.Pair(first: 0, second: 1, share: 0.5),
+                                    Session.Pair(first: 1, second: 2, share: 0.4),
+                                    Session.Pair(first: 2, second: 3, share: 0.3)
+                                  ])
+
+        let fresh = saved.startingFresh(preserving: [currentRunID])
+
+        #expect(fresh.tabs.map(\.url) == [pinned.url, kept.url, currentRun.url])
+        #expect(fresh.front == 2)
+        #expect(fresh.pairs?.map(\.first) == [0, 1])
+        #expect(fresh.pairs?.map(\.second) == [1, 2])
+        #expect(fresh.pairs?.map(\.share) == [0.4, 0.3])
+    }
+
+    @MainActor @Test func freshStartAppliesToOtherWindowRowsAndKeepsTabsOpenedThisRun() throws {
+        let space = UUID(), window = UUID()
+        let file = Store.file("session-window-\(window.uuidString)-\(space.uuidString).json")
+        let savedSetting = Store.settings.object(forKey: SessionStart.key)
+        defer {
+            if let savedSetting { Store.settings.set(savedSetting, forKey: SessionStart.key) }
+            else { Store.settings.removeObject(forKey: SessionStart.key) }
+            Session.erase(space: space)
+        }
+
+        var previous = entry("https://example.com/previous")
+        previous.id = UUID().uuidString
+        var pinned = entry("https://example.com/pinned")
+        pinned.pin = "P"
+        pinned.id = UUID().uuidString
+        let previousShape = Session.Shape(tabs: [previous, pinned], active: 0)
+        try JSONEncoder().encode(previousShape).write(to: file, options: .atomic)
+
+        let browser = Browser(windowID: window)
+        browser.prefs.sessionStart = .fresh
+        let firstLoad = browser.loadRow(space)
+        #expect(firstLoad.tabs.count == 1)
+        #expect(firstLoad.tabs.first?.pin == "P")
+
+        var openedThisRun = entry("https://example.com/current-run")
+        openedThisRun.id = UUID().uuidString
+        Session.write(now: true, space: space, window: window,
+                      .init(tabs: [previous, pinned, openedThisRun], active: 2))
+
+        let reloaded = browser.loadRow(space)
+        #expect(reloaded.tabs.compactMap { $0.pending?.absoluteString ?? $0.address?.absoluteString } == [pinned.url, openedThisRun.url])
+        #expect(reloaded.active != nil)
+    }
+
     @Test func windowsKeepIndependentTabsAndSelection() {
         let first = UUID(), second = UUID()
         defer {

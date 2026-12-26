@@ -231,6 +231,14 @@ struct NativeControlTests {
             #expect(try setting("reader-theme").read(browser.prefs) == .string("paper"))
             try setting("peek-click").write(browser.prefs, .string("option"))
             #expect(Store.settings.string(forKey: PeekClick.key) == "option")
+            let sessionStart = try setting("session-start")
+            let oldSessionStart = browser.prefs.sessionStart
+            defer { browser.prefs.sessionStart = oldSessionStart }
+            try sessionStart.write(browser.prefs, .string(SessionStart.fresh.rawValue))
+            #expect(browser.prefs.sessionStart == .fresh)
+            #expect(try sessionStart.read(browser.prefs) == .string(SessionStart.fresh.rawValue))
+            #expect(SyncShapes.syncs(SessionStart.key))
+            #expect(throws: NativeFailure.self) { try sessionStart.write(browser.prefs, .string("unknown")) }
         }
     }
 

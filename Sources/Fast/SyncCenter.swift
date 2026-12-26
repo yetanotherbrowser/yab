@@ -2257,6 +2257,7 @@ extension Preferences {
         if siteLearn != o.siteLearn { siteLearn = o.siteLearn }
         if siteRecent != o.siteRecent { siteRecent = o.siteRecent }
         if warnsOnQuit != o.warnsOnQuit { warnsOnQuit = o.warnsOnQuit }
+        if sessionStart != o.sessionStart { sessionStart = o.sessionStart }
         if smallLinks != o.smallLinks { smallLinks = o.smallLinks }
         if smallKey != o.smallKey { smallKey = o.smallKey }
         if peeks != o.peeks { peeks = o.peeks }

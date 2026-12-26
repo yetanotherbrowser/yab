@@ -7,6 +7,23 @@ import Testing
 /// preferences, and so Settings, still said Off.
 @MainActor @Suite(.serialized)
 struct DarkPagesSyncTests {
+    @Test func sessionStartFromSyncReachesTheLivePreferences() throws {
+        let store = Store.settings
+        let previous = store.object(forKey: SessionStart.key)
+        defer {
+            if let previous { store.set(previous, forKey: SessionStart.key) }
+            else { store.removeObject(forKey: SessionStart.key) }
+        }
+        store.set(SessionStart.restore.rawValue, forKey: SessionStart.key)
+        let live = Preferences()
+        try #require(live.sessionStart == .restore)
+
+        store.set(SessionStart.fresh.rawValue, forKey: SessionStart.key)
+        live.adopt(Preferences())
+
+        #expect(live.sessionStart == .fresh)
+    }
+
     @Test func aModeAndLookFromSyncReachTheLivePreferences() throws {
         let store = Store.settings
         let mode = store.object(forKey: DarkMode.key), look = store.object(forKey: DarkLook.key)

@@ -674,7 +674,7 @@ enum SyncShapes {
     static let settingKeys: Set<String> = [
         "look", "backdrop", "sidebar", "tabs.glyph", "sidebar.density", "addressbar", "addressbar.full-url", "peek.address",
         "bookmarks.bar", "pages.zoom", "pages.fonts", "pages.dark", "pages.darkLook", "appearance.appIcon",
-        "tabs.sleep", "tabs.awake", "tabs.tidy", "tabs.researchFolders", "tabs.linkFolders", "tabs.folderEmoji", "tabs.optShiftFolders", "tabs.meetingFolders", "spaces", "pins.everySpace", "peek", "links.small", "links.small.key",
+        "tabs.sleep", "tabs.awake", "tabs.tidy", "tabs.researchFolders", "tabs.linkFolders", "tabs.folderEmoji", "tabs.optShiftFolders", "tabs.meetingFolders", "spaces", "pins.everySpace", "peek", "links.small", "links.small.key", "session.start",
         "split.rule", "quit.warn", "player.shown", "float.leave", "float.away",
         "links.routes", LinkRoutes.manualKey, "links.routes.kept", "links.routes.declined", "shortcuts",
         "search.engine", "search.custom", "scopes.off", "scopes.keywords", "scopes.templates", "scopes.learn", "scopes.recent",

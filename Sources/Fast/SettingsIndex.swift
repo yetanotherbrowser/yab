@@ -92,6 +92,8 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "quick action alias meet google meet create call shortcut"),
         SettingsItem(id: "warn-quit", page: .general, title: "Warn Before Quitting",
                      words: "warn confirm ask quit quitting close closing cmd q ⌘q accidentally"),
+        SettingsItem(id: "session-start", page: .general, title: "When Yab opens",
+                     words: "startup launch restore previous session tabs start fresh scratch"),
         SettingsItem(id: "reachable", page: .general, title: "Keep Mac Awake",
                      words: "awake sleep prevent idle power always on routines assistants bots remote reachable server login"),
         SettingsItem(id: "bring-in", page: .general, title: "Bring in from another browser",

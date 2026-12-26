@@ -3367,6 +3367,23 @@ final class Browser: NSObject, ObservableObject, Relaying {
             strays = joined.strays
             fresh = joined.fresh && keyed > 0
         }
+        let sessionStart = BrowserWindows.shared.sessionStartForCurrentRun(prefs.sessionStart)
+        if sessionStart == .fresh {
+            let sharedWindows = !shared && sharesKept
+                ? BrowserWindows.shared.normalBrowsers.map(\.windowID) : []
+            let currentRunIDs = Session.currentRunTabIDs(space: space, window: shared ? nil : windowID,
+                                                         including: sharedWindows)
+            let shouldKeep: (Session.Entry) -> Bool = {
+                $0.pin != nil || $0.kept == true || $0.id.map(currentRunIDs.contains) == true
+            }
+            let listed = max(0, keyed - strays)
+            let keptListed = saved.tabs.prefix(listed).filter(shouldKeep).count
+            let keptStrays = saved.tabs.dropFirst(listed).prefix(strays).filter(shouldKeep).count
+            saved = saved.startingFresh(preserving: currentRunIDs)
+            keyed = keptListed + keptStrays
+            strays = keptStrays
+            fresh = fresh && keyed > 0
+        }
         var row: [Tab] = []
         var made: [Int: Tab.ID] = [:]
         var nests: [String: Nest] = [:]
