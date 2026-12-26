@@ -68,7 +68,9 @@ struct AgentLiveWindowTests {
         defer {
             for (browser, window) in made {
                 browser.tabs.forEach { $0.close() }
-                window.close()
+                // Only the first window needs a real close. Closing the last
+                // test window can end the test process before it reports.
+                window.orderOut(nil)
                 BrowserWindows.shared.forgetForTests(browser)
                 browser.letGo()
             }
