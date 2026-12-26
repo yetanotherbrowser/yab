@@ -37,8 +37,8 @@
     share.askedKey = now;
     send({ kind: 'key', id: share.id });
   }
-  function reply(id, error) {
-    window.dispatchEvent(new CustomEvent('yab-share-track', { detail: JSON.stringify({ id: id, error: error }) }));
+  function reply(id, error, audio) {
+    window.dispatchEvent(new CustomEvent('yab-share-track', { detail: JSON.stringify({ id: id, error: error, audio: !!audio }) }));
   }
   function failed(share, error) {
     if (shares.get(share.id) !== share || share.failed) return;
@@ -149,11 +149,12 @@
                         optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
     share.waitKey = true;
   }
-  // A tab's sound for an extension (tab-audio.js, ExtensionTabAudio.swift):
-  // what the tab's frames hear comes in as 16-bit stereo at their rate, is
-  // kept a little ahead (a tenth of a second, at most half a second) per
-  // source, resampled and mixed into one track of this page's own, handed
-  // over as the picture is, through an element's srcObject.
+  // A tab's sound for an extension, or beside a shared WebKit tab's
+  // picture (tab-audio.js, ExtensionTabAudio.swift): what the tab's frames
+  // hear comes in as 16-bit stereo at their rate, is kept a little ahead
+  // (a tenth of a second, at most half a second) per source, resampled and
+  // mixed into one track of this page's own, handed over as the picture
+  // is, through an element's srcObject.
   var sounds = new Map(), allowed = new Set();
   function prepareSound(id) {
     if (typeof id !== 'string' || sounds.has(id)) return false;
@@ -175,7 +176,7 @@
       sound.node.connect(hush);
       hush.connect(sound.context.destination);
       sound.context.resume().catch(function () {});
-    } catch (e) { reply(id, String(e)); return; }
+    } catch (e) { reply(id, String(e), true); return; }
     sounds.set(id, sound);
     var carrier;
     try {
@@ -241,7 +242,9 @@
     return true;
   }
   // Kept stable for native handoff and cleanup calls.
-  Object.defineProperty(window, Symbol.for('yab.share.worker'), { value: { prepare: prepare, end: end, prepareSound: prepareSound, sound: soundFeed, soundEnd: soundEnd } });
+  // Yab ending a share ends its sound with it.
+  function both(id) { var picture = end(id), heard = soundEnd(id); return picture || heard; }
+  Object.defineProperty(window, Symbol.for('yab.share.worker'), { value: { prepare: prepare, end: both, prepareSound: prepareSound, sound: soundFeed, soundEnd: soundEnd } });
   window.addEventListener('yab-share-worker', function (event) {
     var envelope;
     try { envelope = JSON.parse(event.detail); } catch (e) { return; }
