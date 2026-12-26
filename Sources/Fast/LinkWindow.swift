@@ -769,6 +769,14 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         return ("Always Open \(site) in \(space.name)", false, { routes.set(site, to: space.id) })
     }
 
+    /// Only an ordinary Small Window. A sign-in popup still needs its
+    /// callback, and a page being kept now belongs to the browser. Close
+    /// directly so windowShouldClose doesn't activate the previous app.
+    func closeAfterHandoff() {
+        guard remembersFrame, !kept, Self.owning(window) === self else { return }
+        window.close()
+    }
+
     /// Closed by ⌘W, its red light, or the page itself.
     func close() { window.performClose(nil) }
 

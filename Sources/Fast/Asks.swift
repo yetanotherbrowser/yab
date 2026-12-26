@@ -1030,22 +1030,48 @@ extension Browser {
     /// app it names. One with no app to open it goes nowhere. A mail or
     /// phone link you just clicked on is exactly what it says, and opens.
     func openElsewhere(_ url: URL, from page: any PageHandle, clicked: Bool = false) {
+        openElsewhere(url, from: page, clicked: clicked) { url, done in
+            NSWorkspace.shared.open(url, configuration: .init()) { app, error in
+                let opened = app != nil && error == nil
+                DispatchQueue.main.async { done(opened) }
+            }
+        }
+    }
+
+    func openElsewhere(_ url: URL, from page: any PageHandle, clicked: Bool = false,
+                       launch: @escaping (URL, @escaping @MainActor (Bool) -> Void) -> Void) {
         // A mail link you clicked: a new mail over the page, Yab's own
         // (MailtoPeek.swift), with an account to send it from.
         if clicked, url.scheme?.lowercased() == "mailto", let tab = tab(owning: page), mailto(url, from: tab) { return }
         guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else { return }
         if clicked, ["mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
-            NSWorkspace.shared.open(url)
+            launch(url) { _ in }
             return
         }
         guard let tab = tab(owning: page) else {
-            NSWorkspace.shared.open(url)
+            launch(url) { _ in }
             return
         }
         let host = tab.address?.host() ?? "This page"
         let key = "open.\(Self.site(host))|\(url.scheme ?? "")"
+        // An app can take time to launch. Keep the document that asked, not
+        // whichever preview happens to be showing when Launch Services replies.
+        let revision = tab.engineNavigationRevision
+        let address = tab.address
+        let preview = peeking === tab && !isLive(tab)
+        let small = LinkWindow.owning(page: page)
+        let opened: @MainActor (Bool) -> Void = { [weak self, weak tab, weak page, weak small] accepted in
+            guard accepted, let self, let tab, let page, tab.builtPage === page,
+                  tab.engineNavigationRevision == revision, tab.address == address,
+                  outside.contains(where: { $0 === tab }) else { return }
+            if preview, peeking === tab, !isLive(tab) {
+                closePeek()
+            } else if small?.tab === tab {
+                small?.closeAfterHandoff()
+            }
+        }
         if Store.settings.bool(forKey: key) {
-            NSWorkspace.shared.open(url)
+            launch(url, opened)
             return
         }
         // A page repeating the same link while the question is up asks once.
@@ -1055,7 +1081,7 @@ extension Browser {
         ask(PageAsk(kind: .app(url, app), host: host), on: tab) { reply, question in
             guard case .yes = reply else { return }
             if question.ticked { Store.settings.set(true, forKey: key) }
-            NSWorkspace.shared.open(url)
+            launch(url, opened)
         }
     }
 }
