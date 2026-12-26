@@ -50,7 +50,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         let link = tab == nil && browser == nil ? LinkWindow.inFront.flatMap { $0.tab.isBlank ? nil : $0 } : nil
         let browser = browser ?? link?.browser
         let tab = tab ?? link?.tab ?? (browser ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser)?.active
-        if isShown {
+        if isShown || landing {
             // The same door again: put away. Another tab's, or the other
             // page asked for: the panel turns to it where it is.
             let same = state.openFor == tab?.id && state.page == page
@@ -71,8 +71,15 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
     }
 
     func close() {
-        popover?.performClose(nil)
+        // Still on its way, there is no popover up to close, and none to
+        // say it closed: let go of here, and `land` stops at its next look.
+        if landing { forget() } else { popover?.performClose(nil) }
     }
+
+    /// The list is asked for and waits to be shown (land). As good as open
+    /// to ⌘E: a second press while the column was still coming out found
+    /// nothing shown, and opened another list instead of putting it away.
+    private var landing = false
 
     private func show(in taken: NSPopover?) {
         // One list out at a time: ⌘E puts the downloads' away, as pressing
@@ -99,6 +106,8 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         self.host = host
         stopFollowing()
         filter = ""
+        lent = nil
+        landing = false
         let extensions = owner
         if let taken {
             taken.appearance = NSApp.effectiveAppearance
@@ -117,10 +126,14 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
             self.popover = popover
             // With nothing installed the puzzle isn't in the row; opening
             // puts it there, and the list waits a moment for it to land.
-            let waiting = extensions.anchors[Extensions.menuAnchor]?.view?.window == nil
+            // The column put away comes out for it first (lend).
+            let waiting = extensions.anchors[Extensions.menuAnchor]?.view?.window == nil || lend()
             extensions.menuOpen = true
             if waiting {
-                land(popover, tries: 12)
+                landing = true
+                // A card arriving settles within half a point by 0.27 s
+                // (CardMotion): more frames to wait for one, a cap still.
+                land(popover, tries: lent == nil ? 12 : 30)
             } else {
                 present(popover)
             }
@@ -129,19 +142,70 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         extensions.menuOpen = true
     }
 
+    /// ⌘E's door, the sliders on the column's plate, with the column put
+    /// away: only the column's drawing slides past the edge (ColumnView), its
+    /// views stay where it docks, so the list hung from the sliders over the
+    /// bare page, from nothing. The column comes out as a card, as the edge
+    /// brings it, for the list to hang from the door in sight, and goes back
+    /// as the card goes once the list is put away (Brim.lend); the list
+    /// hanging from it holds it out meanwhile. Not for a door pressed or a
+    /// spot named: that is in sight already.
+    ///
+    /// The door's own column and window, not the browser the list is about:
+    /// with Yab not in front there is no key window, and the window in front
+    /// last (`activeBrowser`) need not be the one whose door was picked.
+    private func lend() -> Bool {
+        guard from == nil, spot == nil, let column = Self.column(of: owner.anchors[Extensions.menuAnchor]?.view),
+              !column.shown, let window = column.window,
+              let browser = BrowserWindows.shared.browser(for: window) else { return false }
+        Brim.lend(browser, in: window)
+        lent = (browser, column)
+        return true
+    }
+
+    /// The column a door is in, if it is in one.
+    static func column(of door: NSView?) -> ColumnView? {
+        door.flatMap { sequence(first: $0, next: \.superview).lazy.compactMap { $0 as? ColumnView }.first }
+    }
+
+    /// The column brought out for the list, and its browser, until the list
+    /// is up from it.
+    private var lent: (browser: Browser, column: ColumnView)?
+
+    /// The column is out for the list, which isn't up yet to hold it
+    /// itself: the pointer away from it would put it back (Brim.hanging).
+    func lending(_ browser: Browser) -> Bool { lent?.browser === browser }
+
+    /// The column lent is drawn where it rests: `shown` turns true as its
+    /// slide starts, and the door's view never moves, so the list hung from
+    /// it then pointed past the card still on its way (#1240).
+    static func arrived(_ column: ColumnView) -> Bool {
+        guard column.shown, let layer = column.layer else { return false }
+        return abs((layer.presentation() ?? layer).sublayerTransform.m41) < 1
+    }
+
     /// Waits a frame at a time, a few at most, for the puzzle to be in the
-    /// window, then shows the list from it, or from the fallback, if it
-    /// never comes (the sidebar put away).
+    /// window, or the column lent to be drawn in its place as a card, then
+    /// shows the list from it, or from the fallback, if it never comes.
     private func land(_ popover: NSPopover, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self, weak popover] in
             guard let self, let popover, popover === self.popover else { return }
-            let landed = self.owner.anchors[Extensions.menuAnchor]?.view?.window != nil
-            if landed || tries <= 0 { self.present(popover) } else { self.land(popover, tries: tries - 1) }
+            let anchor = self.owner.anchors[Extensions.menuAnchor]?.view
+            let out = self.lent.map { Self.arrived($0.column) } ?? true
+            let landed = anchor?.window != nil && out
+            if landed || tries <= 0 {
+                self.lent = nil
+                self.landing = false
+                self.present(popover)
+            } else {
+                self.land(popover, tries: tries - 1)
+            }
         }
     }
 
-    /// From the puzzle; with no puzzle on screen, the sidebar put away,
-    /// from the middle of the window's top edge, pointing down.
+    /// From the puzzle, the column put away brought out for it (lend); with
+    /// no puzzle in the window, from the middle of its top edge, pointing
+    /// down.
     private func present(_ popover: NSPopover) {
         let extensions = owner
         if let from, from.window != nil {
@@ -192,7 +256,15 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         guard (notification.object as? NSPopover) === popover else { return }
+        forget()
+    }
+
+    /// No list any more, closed or never shown. A column lent for it is
+    /// held no longer, and goes back as the pointer's card does.
+    private func forget() {
         popover = nil
+        lent = nil
+        landing = false
         owner.menuOpen = false
         SiteControlsState.shared.openFor = nil
         SiteControlsState.shared.page = .main
