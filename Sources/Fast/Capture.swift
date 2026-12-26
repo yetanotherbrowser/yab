@@ -583,11 +583,11 @@ final class Capture {
             guard let tab else { return }
             let data = await Browser.imageData(url, from: tab) ?? Data()
             let name = data.isEmpty ? nil : Browser.pictureName(url, data, on: tab)
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak tab] in
                 let image = Capture.pixels(of: data)
                 let preview = image.map { CaptureArt.fit($0, longest: Capture.previewSide) }
                 let tint = preview.flatMap { CaptureArt.tint(of: $0) }
-                DispatchQueue.main.async { [weak tab] in
+                DispatchQueue.main.async {
                     guard let self, let tab, self.imageTurn == asked, self.browser?.active === tab else { return }
                     self.land(image: image, preview: preview, tint: tint, name: name, box: box, on: tab)
                 }

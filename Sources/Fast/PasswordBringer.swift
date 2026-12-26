@@ -111,9 +111,10 @@ struct PasswordBringer: View {
                     DispatchQueue.main.async { stage = .keeping(source.name, done, all) }
                 }
             }
+            let total = kept, denied = refused
             DispatchQueue.main.async {
-                let brought = kept == 0 ? "Nothing new: they are all here already." : "Brought in \(Self.passwords(kept))."
-                let trouble = refused.isEmpty ? "" : " \(refused.joined(separator: " and ")) didn’t hand over \(refused.count == 1 ? "its" : "their") key: try again and choose Always Allow."
+                let brought = total == 0 ? "Nothing new: they are all here already." : "Brought in \(Self.passwords(total))."
+                let trouble = denied.isEmpty ? "" : " \(denied.joined(separator: " and ")) didn’t hand over \(denied.count == 1 ? "its" : "their") key: try again and choose Always Allow."
                 stage = .said(brought + trouble)
             }
         }

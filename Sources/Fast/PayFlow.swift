@@ -641,9 +641,9 @@ final class PayTouch: ObservableObject {
         context.localizedFallbackTitle = ""
         self.context = context
         glyph = LAAuthenticationView(context: context, controlSize: .small)
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, error in
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] ok, error in
             let code = (error as? LAError)?.code
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self, self.context === context else { return }
                 self.context = nil
                 if ok { done(.yes); return }
@@ -662,8 +662,8 @@ final class PayTouch: ObservableObject {
         stop()
         let context = LAContext()
         self.context = context
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
-            DispatchQueue.main.async { [weak self] in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] ok, _ in
+            DispatchQueue.main.async {
                 guard let self, self.context === context else { return }
                 self.context = nil
                 done(ok ? .yes : .quiet)
