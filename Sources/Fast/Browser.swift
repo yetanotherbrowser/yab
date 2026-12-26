@@ -1374,7 +1374,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     // MARK: - taking things off pages
 
     let curtain = Curtain.shared
-    let loot = Loot()
+    private let ownLoot = Loot()
+    @ObservationIgnored private var lootOverride: Loot?
+    var loot: Loot {
+        get { lootOverride ?? ownLoot }
+        set { lootOverride = newValue }
+    }
     /// Downloads under way, and the button that shows them. See Hoard.swift.
     let hoard = Hoard()
     let floater = Floater()
@@ -2933,6 +2938,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The page each download started from, noted as it starts: where its
     /// file came from, said in Downloads and written on the file.
     @ObservationIgnored var downloadPages: [ObjectIdentifier: (url: URL, title: String)] = [:]
+    /// The profile each download started in, so its kept row lands in
+    /// that profile's list even if the window has moved on.
+    @ObservationIgnored var downloadProfiles: [ObjectIdentifier: UUID] = [:]
     /// Where each download is being written, as it was given WebKit: a
     /// resumed one is never asked again and its progress has no file URL.
     @ObservationIgnored var downloadFiles: [ObjectIdentifier: URL] = [:]
@@ -9315,14 +9323,20 @@ extension Browser {
 
     func page(_ page: any PageHandle, became download: any PageDownload, isMainFrame: Bool) {
         captureDownloadFolder(download, page: page)
+        downloadProfiles[ObjectIdentifier(download)] = tab(owning: page).map {
+            Spaces.ownSpace(of: $0.store) ?? Space.firstID
+        } ?? space.profileID
         if isMainFrame { downloadBecame[ObjectIdentifier(download)] = { [weak page] in page } }
         keep(download)
     }
 
     /// Every download this window has going, heard from until it ends, and
     /// counted, so a tab still sending one to disk is never put to sleep.
-    func keep(_ download: any PageDownload) {
+    func keep(_ download: any PageDownload, profile: UUID? = nil) {
         guard !downloading.contains(where: { $0 === download }) else { return }
+        let key = ObjectIdentifier(download)
+        let writing = downloadProfiles[key] ?? profile ?? space.profileID
+        downloadProfiles[key] = writing
         captureDownloadFolder(download)
         if let page = download.pageURL, ["http", "https"].contains(page.scheme ?? "") {
             downloadPages[ObjectIdentifier(download)] = (page, download.pageTitle ?? "")
@@ -9333,6 +9347,7 @@ extension Browser {
         downloading.append(download)
         hoard.expect(download)
         download.webKitCreated()
+        if let webKit = download.webKitDownload { ExtensionDownloads.setProfile(writing, for: webKit) }
     }
 
     /// Closes a Peek tab when its page calls `window.close()` (for example at
@@ -9873,6 +9888,7 @@ extension Browser: PageDownloadEvents {
         downloadFolders.removeValue(forKey: ObjectIdentifier(download))
         let mayTidy = tidyDownloadFiles.remove(ObjectIdentifier(download)) != nil
         let page = downloadPages.removeValue(forKey: ObjectIdentifier(download))
+        let profile = downloadProfiles.removeValue(forKey: ObjectIdentifier(download)) ?? space.profileID
         let written = downloadFiles.removeValue(forKey: ObjectIdentifier(download))
         let file = written ?? download.progress.fileURL
         download.webKitFinished(file: file)
@@ -9889,12 +9905,12 @@ extension Browser: PageDownloadEvents {
             pageTitle: page.flatMap { $0.title.isEmpty ? nil : $0.title },
             source: source
         )
-        loot.add(keep)
+        let stored = loot.add(keep, for: profile)
         // Named by what it is, if it came in under a name nobody would give
         // it: only a file of yours that went straight to the Downloads
         // folder, not one you named in the panel or an agent's.
         if mayTidy {
-            DownloadNames.tidy(keep, page: keep.pageTitle, browser: self)
+            DownloadNames.tidy(stored, page: stored.pageTitle, browser: self)
         }
     }
 
@@ -9934,6 +9950,7 @@ extension Browser: PageDownloadEvents {
         retryingDownloadIDs.insert(download.downloadID)
         download.webKitCarried(from: old)
         if let page = downloadPages.removeValue(forKey: old) { downloadPages[id] = page }
+        if let profile = downloadProfiles.removeValue(forKey: old) { downloadProfiles[id] = profile }
         if let file = downloadFiles.removeValue(forKey: old) { downloadFiles[id] = file }
         if let part = downloadParts.removeValue(forKey: old) {
             downloadParts[id] = part
