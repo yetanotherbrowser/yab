@@ -58,12 +58,36 @@ extension Extensions {
         if let picked { Store.settings.set(picked.map(\.uuidString).sorted(), forKey: spacesKey(id)) }
         else { Store.settings.removeObject(forKey: spacesKey(id)) }
         spacePicks[id] = .some(picked)
+        placesChanged()
+        if ExtensionPopup.shared.extensionID == id, !runs(id, in: frontPlace) { ExtensionPopup.shared.close() }
+    }
+
+    /// Where extensions run changed: their buttons, the tabs they are told
+    /// of and the pages open now.
+    private func placesChanged() {
         forgetListings()
         objectWillChange.send()
         actionsChanged += 1
         Extensions.listsChanged.send()
-        if ExtensionPopup.shared.extensionID == id, !runs(id, in: frontPlace) { ExtensionPopup.shared.close() }
         settleSpaces()
+        if signIn == nil { ExtensionGroups.shared.changed() }
+    }
+
+    /// Whether Spaces were on when a switch of them was first heard of.
+    private static var turnedFrom: Bool?
+
+    /// Spaces turned on or off, which the picks go by. Heard before the
+    /// setting is kept, and looked at a turn later: leaving a Space turns
+    /// them on for one switch and off again (Browser.leaveSpaces).
+    static func spacesTurned() {
+        guard turnedFrom == nil else { return }
+        turnedFrom = usesSpaces
+        DispatchQueue.main.async {
+            let before = turnedFrom
+            turnedFrom = nil
+            guard usesSpaces != before else { return }
+            for owner in all where owner.limitsSpaces { owner.placesChanged() }
+        }
     }
 
     func forgetPickedSpaces(_ id: String) {

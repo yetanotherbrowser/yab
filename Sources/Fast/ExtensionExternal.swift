@@ -187,12 +187,14 @@ final class ExtensionExternal {
         guard let url = Self.address(of: frame), let matches = table[id], Self.allows(matches, url) else {
             return reply(["error": Self.noReceiver])
         }
+        // Off in the page's Space: as if it weren't installed.
+        guard runs(web, id) else { return reply(["error": Self.noReceiver]) }
         let key = body["port"] as? String ?? ""
         // Its sign-in's extension, by that key from here on.
         let keyed = Self.key(id, in: signIn(web))
         switch kind {
         case "send":
-            let sender = self.sender(url: url, frame: frame, web: web)
+            let sender = self.sender(url: url, frame: frame, web: web, to: id)
             Task {
                 guard let link = await self.link(for: keyed) else { return reply(["error": Self.noReceiver]) }
                 self.counter += 1
@@ -207,7 +209,7 @@ final class ExtensionExternal {
             }
         case "connect":
             guard !key.isEmpty, pagePorts[key] == nil else { return reply(["error": Self.noReceiver]) }
-            let sender = self.sender(url: url, frame: frame, web: web)
+            let sender = self.sender(url: url, frame: frame, web: web, to: id)
             pagePorts[key] = PagePort(id: keyed, web: web, frame: frame)
             Task {
                 guard let link = await self.link(for: keyed), self.pagePorts[key] != nil else {
@@ -237,9 +239,9 @@ final class ExtensionExternal {
     /// Chrome's MessageSender for a web page: its origin and address, the
     /// frame, and the tab, by its place in the window (the worker's shim
     /// finds the tab WebKit knows there).
-    private func sender(url: URL, frame: WKFrameInfo, web: WKWebView) -> [String: Any] {
+    private func sender(url: URL, frame: WKFrameInfo, web: WKWebView, to id: String) -> [String: Any] {
         let origin = frame.securityOrigin
-        let place = self.place(web)
+        let place = self.place(web, id)
         return [
             "origin": origin.protocol + "://" + origin.host + (origin.port != 0 ? ":\(origin.port)" : ""),
             "url": frame.request.url?.absoluteString ?? url.absoluteString,
@@ -248,13 +250,19 @@ final class ExtensionExternal {
         ]
     }
 
-    /// Where a page's tab is: its place among its window's tabs, and its
-    /// address.
-    var place: (WKWebView) -> (index: Int, url: String?)? = { web in
+    /// Whether an extension is on in the Space a page is in.
+    var runs: (WKWebView, String) -> Bool = { web, id in
+        let owner = Extensions.of(store: web.configuration.websiteDataStore)
+        return owner.tab(showing: web).map { owner.runs(id, on: $0) } ?? true
+    }
+
+    /// Where a page's tab is: its place among its window's tabs, as the
+    /// extension told of it knows them, and its address.
+    var place: (WKWebView, String) -> (index: Int, url: String?)? = { web, id in
         let owner = Extensions.of(store: web.configuration.websiteDataStore)
         guard let tab = owner.tab(showing: web) else { return nil }
         let browser = owner.window(of: tab)?.browser ?? owner.browser
-        return (owner.placedTabs(in: browser).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
+        return (owner.placedTabs(in: browser, for: id).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
     }
 
     // MARK: - the worker

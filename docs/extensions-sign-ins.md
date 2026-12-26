@@ -54,7 +54,7 @@ screen. It adds to the site access: an extension runs where both let it.
   synced, as site access isn't.
 - In a Space it is off in, its button, popup, keys, menu rows, commands and
   address keyword are gone, WebKit is told of no tab there when it asks for
-  that extension, and Yab's own passwords, cards and saving take the boxes a
+  that extension, a page there can't send it a message, and Yab's own passwords, cards and saving take the boxes a
   manager had. An ad blocker's ads aren't blocked there by Yab instead: it was
   turned off. It stays installed, loaded and signed in.
 - WebKit has no call to keep one extension off one page. Its scripts, styles
@@ -64,6 +64,11 @@ screen. It adds to the site access: an extension runs where both let it.
   a small script that runs first in the extension's world there takes that
   world's way to the page away. A style, or a script an extension runs in the
   page's own world, that arrives that late stays until the page next loads.
+- Its tabs are numbered without those Spaces. A place it sends back
+  (`tabs.discard`, tab groups, captures) is looked up in that same list,
+  `visibleTabs(for:)` or `placedTabs(for:)`, never in the window's whole row.
+- With Spaces turned off it is on everywhere, and the pages already open
+  follow, as they do when Spaces are turned on again (`spacesTurned`).
 - A page in front when its Space's extensions change is loaded again, another
   when next looked at, but not one with something typed in it or playing: that
   one follows when it next loads. So does a tab moved to another Space.

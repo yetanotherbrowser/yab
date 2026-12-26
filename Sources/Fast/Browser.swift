@@ -3540,6 +3540,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
             .dropFirst()
             .sink { [weak self] on in if !Spaces.leaving { self?.settlePins(spaces: on) } }
             .store(in: &bag)
+        // An extension kept to some Spaces is on everywhere without them.
+        prefs.changes(\.usesSpaces)
+            .dropFirst()
+            .sink { _ in if #available(macOS 15.4, *) { Extensions.spacesTurned() } }
+            .store(in: &bag)
         prefs.changes(\.pinsEverySpace)
             .dropFirst()
             .sink { [weak self] every in self?.settlePins(every: every) }

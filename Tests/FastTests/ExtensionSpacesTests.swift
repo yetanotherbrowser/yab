@@ -270,6 +270,106 @@ struct ExtensionSpacesTests {
         }
     }
 
+    // Its tabs are numbered without the Spaces it is off in, so a number it
+    // sends is of that list, not of the window's whole row.
+    @Test func aTabItNamesByItsPlaceIsTheOneItWasTold() async throws {
+        try await world { w in
+            let allowed = w.page("allowed")
+            _ = try await w.visit(allowed)
+            w.browser.switchSpace(to: w.home.id)
+            let kept = w.page("kept"), front = w.page("front")
+            _ = try await w.visit(kept)
+            _ = try await w.visit(front)
+            let context = try #require(w.owner.contexts[w.id])
+            #expect(w.owner.visibleTabs.map(\.id) == [kept.id, front.id, allowed.id])
+            func ask(_ api: String, _ args: [Any]) async throws -> Any? {
+                let answer = try await ExtensionShims.answer(["api": api, "args": args], from: context, owner: w.owner)
+                return (answer as? [String: Any])?["value"]
+            }
+
+            w.owner.setPickedSpaces([w.work.id], for: w.id)
+            #expect(w.owner.adapter(for: allowed).indexInWindow(for: context) == 0)
+            let told = try await ask("tabs.describe", [[0, 1, 2]]) as? [Any]
+            #expect((told?.first as? [String: Any])?["url"] as? String == allowed.address?.absoluteString)
+            #expect(told?.dropFirst().allSatisfy { $0 is NSNull } == true)
+            _ = try await ask("tabs.discard", [0])
+            // Asked first about anything typed in it.
+            let slept = try await Loaded.until(10) { allowed.asleep }
+            #expect(slept && !kept.asleep)
+            _ = try await ask("action.popup", ["/popup.html", 0])
+            #expect(w.owner.popupPaths[w.id]?[allowed.id.uuidString] == "/popup.html")
+            let groups = try ExtensionGroups.shared.runLogical("tabGroups.membership", [], for: w.id) as? [String: Any]
+            #expect((groups?["members"] as? [Int])?.count == 1)
+
+            // Nor does a page there reach it with a message.
+            let hidden = try #require(front.webKitOnly("ExtensionSpacesTests"))
+            #expect(!ExtensionExternal.shared.runs(hidden, w.id))
+            w.owner.setPickedSpaces([w.home.id], for: w.id)
+            #expect(ExtensionExternal.shared.runs(hidden, w.id))
+            #expect(ExtensionExternal.shared.place(hidden, w.id)?.index == 1)
+        }
+    }
+
+    // A link's small window can hold a page of another sign-in than its
+    // window's Space: that page's boxes go by its own extensions.
+    @Test func aPagesBoxesGoByItsOwnSignInsExtensions() async throws {
+        try await world { w in
+            let own = Space(id: UUID(), name: "Own", icon: "🔑", ownSignIns: true)
+            Spaces.write([Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false), w.work, w.home, own])
+            defer { Spaces.pageCounts[own.id] = nil }
+            let shared = w.page("shared")
+            _ = try await w.visit(shared)
+            let other = Tab(configuration: Web.configuration(store: Spaces.store(for: own.id)), factory: .webKitOnly)
+            defer { other.close() }
+            try #require(other.webKitOnly("ExtensionSpacesTests") != nil)
+            let list = Extensions.of(tab: other)
+            try #require(list.signIn == own.id && !list.installed.contains { $0.id == w.id })
+            // The window in front shows the shared sign-in, which has it.
+            try #require(Extensions.here === w.owner)
+            #expect(PasswordManagers.fieldOwner(on: shared)?.id == w.id)
+            #expect(PasswordManagers.fieldOwner(on: other) == nil && PasswordManagers.savingManager(on: other) == nil)
+            #expect(PasswordManagers.installed(w.id, on: other) == nil)
+
+            // And the other way about: a shared page over the other sign-in.
+            w.browser.switchSpace(to: own.id)
+            try #require(Extensions.here === list)
+            #expect(PasswordManagers.fieldOwner(on: shared)?.id == w.id)
+            #expect(PasswordManagers.savingManager(on: shared) == w.id)
+            w.owner.setPickedSpaces([w.home.id], for: w.id)
+            #expect(PasswordManagers.fieldOwner(on: shared) == nil)
+            w.browser.switchSpace(to: w.work.id)
+        }
+    }
+
+    // Without Spaces it is on everywhere, on the page already open too.
+    @Test func turningSpacesOffOrOnReachesPagesAlreadyOpen() async throws {
+        try await world { w in
+            w.browser.switchSpace(to: Space.firstID)
+            w.owner.setPickedSpaces([w.home.id], for: w.id)
+            let page = w.page("open")
+            let seen = try await w.visit(page)
+            #expect(seen == [])
+            w.browser.prefs.usesSpaces = false
+            let came = try await w.becomes(["own", "main", "style"], page)
+            #expect(came)
+            w.browser.prefs.usesSpaces = true
+            let left = try await w.becomes([], page)
+            #expect(left)
+
+            // On for one switch and off again, as leaving a Space does: nothing is loaded again.
+            w.browser.prefs.usesSpaces = false
+            let back = try await w.becomes(["own", "main", "style"], page)
+            #expect(back)
+            let web = try #require(page.webKitOnly("ExtensionSpacesTests"))
+            _ = try await web.evaluateJavaScript("window.stayed = true")
+            w.browser.prefs.usesSpaces = true
+            w.browser.prefs.usesSpaces = false
+            try await Task.sleep(for: .milliseconds(500))
+            let stayed = try await web.evaluateJavaScript("window.stayed === true") as? Bool
+            #expect(stayed == true)
+        }
+    }
+
     @Test func theSettingSaysWhichSpaces() async throws {
         try await world { w in
             let owner = w.owner, id = w.id

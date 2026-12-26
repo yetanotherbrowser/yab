@@ -704,7 +704,7 @@ extension Browser {
             }
         case .locked(let id):
             dropChoice()
-            if let item = PasswordManagers.installed(id) { ManagerExtensions.shared.press(item.id, on: tab) }
+            if let item = PasswordManagers.installed(id, on: tab) { ManagerExtensions.shared.press(item.id, on: tab) }
         case .hybrid(let id, _):
             let lists = ManagerLists.shared
             lists.busy = (id, tab.id)

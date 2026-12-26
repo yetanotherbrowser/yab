@@ -1007,6 +1007,14 @@ final class Extensions: NSObject, ObservableObject {
     func placedTabs(in browser: Browser?) -> [Tab] {
         visibleTabs(in: browser) + (browser.flatMap(peekInFront(of:)).map { [$0] } ?? [])
     }
+    /// The first window's `visibleTabs` and `placedTabs` as one extension
+    /// knows them, without those of a Space it is off in. WebKit numbers its
+    /// tabs by this list (`listing`), so every index it sends is found here.
+    func visibleTabs(for id: String) -> [Tab] { visibleTabs.filter { told(id, of: $0) } }
+    func placedTabs(for id: String) -> [Tab] { placedTabs(in: browser, for: id) }
+    func placedTabs(in browser: Browser?, for id: String) -> [Tab] {
+        placedTabs(in: browser).filter { told(id, of: $0) }
+    }
 
     /// A window's tabs as `placedTabs` lists them, and each one's place,
     /// kept until the main thread's turn ends or the row changes. WebKit
@@ -1018,7 +1026,7 @@ final class Extensions: NSObject, ObservableObject {
         // On in some Spaces only: their tabs are all there is.
         let key = Self.key(of: browser).uuidString + id
         if let known = pickedListings[key] { return known }
-        let tabs = placedTabs(in: browser).filter { told(id, of: $0) }
+        let tabs = placedTabs(in: browser, for: id)
         let made: (adapters: [any WKWebExtensionTab], places: [Tab.ID: Int]) =
             (tabs.map(adapter(for:)), Dictionary(tabs.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first }))
         pickedListings[key] = made
