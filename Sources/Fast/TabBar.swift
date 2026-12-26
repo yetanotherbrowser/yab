@@ -3205,11 +3205,7 @@ struct TabMenu: View {
             let live = group.count == 1 ? liveFolder : nil
             if filing || live != nil {
                 Menu("Folder", mark: "yab.folder.right") {
-                    if group.count == 1, tab.keepable {
-                        NestSend(browser: browser, tab: tab).contents
-                    } else if group.contains(where: \.keepable) {
-                        Button("New Folder with \(group.count) Tabs", mark: "yab.folder.plus") { browser.newFolder(picked: group) }.shortcut(.folderWithTabs)
-                    }
+                    if filing { NestSend(browser: browser, tab: tab).contents(for: group) }
                     if let live { liveFolderAction(live) }
                 }
             }
@@ -3546,26 +3542,28 @@ struct TabMenu: View {
     }
 }
 
-/// Move to Folder: one of your folders among the kept, a new one made
-/// around the tab, or out of the one it is in.
+/// Move to Folder: one of your folders, a new one made around the
+/// picked tabs, or a single tab out of the folder it is in.
 struct NestSend: View {
     @ObservedObject var browser: Browser
     @ObservedObject var tab: Tab
 
     var body: some View {
-        Menu("Move to Folder", mark: "yab.folder.right") { contents }
+        Menu("Move to Folder", mark: "yab.folder.right") { contents(for: [tab]) }
     }
 
     @ViewBuilder
-    var contents: some View {
-        // Yours among the kept: a search's folder is filled by searching.
-        let nests = browser.nests.filter { !$0.research }
-            // As deep as each is, a folder before the folders in it.
-            ForEach(nests) { nest in
-                Button(NestMove.indented(nest), mark: "yab.folder.right") { browser.file([tab], in: nest) }
-                    .disabled(tab.nest === nest)
-            }
-            if !nests.isEmpty { Divider() }
+    func contents(for group: [Tab]) -> some View {
+        let nests = browser.privateBrowsing ? [] : browser.nests.filter(\.acceptsTabs)
+        ForEach(nests) { nest in
+            Button(NestMove.indented(nest), mark: "yab.folder.right") { browser.filePicked(group, in: nest) }
+                .disabled(!browser.canFile(group, in: nest))
+        }
+        if !nests.isEmpty { Divider() }
+        if group.count > 1 {
+            Button("New Folder with \(group.count) Tabs", mark: "yab.folder.plus") { browser.newFolder(picked: group) }
+                .shortcut(.folderWithTabs)
+        } else {
             Button("New Folder", mark: "yab.folder.plus") { browser.newFolder(with: [tab]) }
                 .shortcut(.folderWithTabs)
             if tab.nest != nil {
@@ -3574,6 +3572,7 @@ struct NestSend: View {
                 // menu is the one that takes it out for good.
                 Button("Move Out of Folder", mark: "yab.folder.up") { browser.unfile(tab) }
             }
+        }
     }
 }
 

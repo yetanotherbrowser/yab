@@ -43,9 +43,8 @@ extension MenuCommands {
                 && browser.turnOrder.contains { $0.id != browser.spaceID && $0.id != Space.mailID }
                 && browser.chosen.contains { browser.sendable($0) && $0.everywhere == nil }
         case .moveToFolder:
-            return !browser.privateBrowsing && browser.nests.contains { nest in
-                !nest.today && browser.chosen.contains { $0.keepable && $0.nest !== nest }
-            }
+            let group = browser.chosen
+            return browser.nests.contains { browser.canFile(group, in: $0) }
         case .openFolder: return (!browser.privateBrowsing || browser.windowPurpose == .privateOnly) && browser.nests.contains { !$0.open }
         case .closeFolder: return (!browser.privateBrowsing || browser.windowPurpose == .privateOnly) && browser.nests.contains { $0.open }
         case .renameFolder, .customizeFolder: return !browser.privateBrowsing && browser.nests.contains { !$0.today }
@@ -114,16 +113,18 @@ extension MenuCommands {
             }
         }
         if !browser.privateBrowsing {
+            let group = browser.chosen
             for nest in browser.nests {
                 let id = nest.id.uuidString
                 let name = nest.chain.map { $0.name.isEmpty ? "Untitled Folder" : $0.name }.joined(separator: " / ")
-                if !nest.today {
-                    if browser.chosen.contains(where: { $0.keepable && $0.nest !== nest }) {
-                        add(.moveToFolder, id, "Move \(tabsWord(browser)) to Folder \(name)",
-                            ["move to \(name)", "pin to \(name)", "move tab to \(name)"], symbol: "folder") {
-                            $0.file($0.chosen, in: nest)
-                        }
+                if browser.canFile(group, in: nest) {
+                    var aliases = ["move to \(name)", "move tab to \(name)", "move tabs to \(name)"]
+                    if !nest.today { aliases.append("pin to \(name)") }
+                    add(.moveToFolder, id, "Move \(tabsWord(browser)) to Folder \(name)", aliases, symbol: "folder") {
+                        $0.filePicked($0.chosen, in: nest)
                     }
+                }
+                if !nest.today {
                     add(.renameFolder, id, "Rename Folder \(name)…", symbol: "pencil", opens: true) {
                         $0.folderBook.naming = nest.id
                     }
