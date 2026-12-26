@@ -145,7 +145,9 @@ enum ChromiumPersistentProfiles {
         let ids = waiting.compactMap(UUID.init(uuidString:))
         for physical in ids {
             for logical in ids {
-                try? manager.removeItem(at: ChromiumSwitchCookieLedger.file(profile: physical.uuidString, store: logical))
+                let cookieLedger = ChromiumSwitchCookieLedger.file(profile: physical.uuidString, store: logical)
+                try? manager.removeItem(at: cookieLedger)
+                try? manager.removeItem(at: ChromiumLedgerDisk.journal(for: cookieLedger))
                 try? manager.removeItem(at: EngineStorageCarry.ledger(profile: physical.uuidString, store: logical))
             }
         }

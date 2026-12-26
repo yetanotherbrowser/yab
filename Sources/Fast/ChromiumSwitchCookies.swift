@@ -7,7 +7,7 @@ import YabCoreClient
 /// imported. Persist only fingerprints, never a second copy of sign-in values.
 /// Each side holds what that jar really held when last read: a cookie Chromium
 /// refused is on the WebKit side alone.
-struct ChromiumSwitchCookieLedger: Codable, Equatable {
+struct ChromiumSwitchCookieLedger: Codable, Equatable, Sendable {
     var webKit: [String: String]
     var chromium: [String: String]
     /// The WebKit jar has been brought over once. It never is again.
@@ -62,12 +62,149 @@ struct ChromiumSwitchCookieLedger: Codable, Equatable {
         let name = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         return Store.file("engine-cookies").appendingPathComponent(name + ".json")
     }
+}
 
-    func save(to file: URL) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                               attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(self).write(to: file, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+/// Cookie switch ledger on disk: `<hash>.json`, every known fingerprint as of
+/// the last whole write, and beside it `<hash>.json.journal`, one JSON line of
+/// changed keys per save. A 10,000-cookie ledger is ~2.4 MB; appending only
+/// changed keys avoids whole-file atomic rewrites on routine cookie rotations
+/// (#1336). The journal folds back into `base` past the size limit, after
+/// import, and on clean quit so older builds still read `<hash>.json` as before.
+final class ChromiumLedgerDisk: @unchecked Sendable {
+    struct Entry: Codable {
+        /// SHA-256 hex digest of `base`, written on line 1 so a stale journal
+        /// left by a crash after an atomic base rename is ignored on reload.
+        var base: String?
+        var webKit: [String: String?]?
+        var chromium: [String: String?]?
+        var session: [String]?
+        var clearSession: Bool?
+        var imported: Bool?
+    }
+
+    let base: URL
+    var journal: URL { Self.journal(for: base) }
+    static let minimumJournal = 256 * 1024, maximumJournal = 4 * 1024 * 1024
+    private let compactionLimit: Int?
+    private let lock = NSLock()
+    /// Nil until loaded/written or after a torn tail or failed write, forcing
+    /// the next save to rewrite `base` cleanly.
+    private var written: ChromiumSwitchCookieLedger?
+    private var baseHash: String?
+    private var baseBytes = 0, journalBytes = 0, hasJournal = false
+
+    init(base: URL, compactionLimit: Int? = nil) {
+        self.base = base; self.compactionLimit = compactionLimit
+    }
+
+    static func journal(for base: URL) -> URL { base.appendingPathExtension("journal") }
+    var hasActiveJournal: Bool { lock.lock(); defer { lock.unlock() }; return hasJournal }
+
+    /// Load `base` plus any matching `.journal` lines and prime the writer's baseline.
+    /// A journal that is there but can't be read is set aside (`Store.contents`),
+    /// or the next save would write over its edits.
+    func load() -> ChromiumSwitchCookieLedger? {
+        guard let baseData = try? Data(contentsOf: base),
+              var ledger = try? JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: baseData) else { return nil }
+        let actualHash = Self.hash(baseData)
+        var jBytes = 0, active = false, corrupt = false
+        if let journalData = Store.contents(of: journal), !journalData.isEmpty {
+            let lines = journalData.split(separator: 0x0A), decoder = JSONDecoder()
+            if let first = lines.first, let head = try? decoder.decode(Entry.self, from: first), head.base == actualHash {
+                Self.apply(head, to: &ledger)
+                jBytes = journalData.count; active = true; corrupt = journalData.last != 0x0A
+                for line in lines.dropFirst() {
+                    if let entry = try? decoder.decode(Entry.self, from: line) { Self.apply(entry, to: &ledger) }
+                    else { corrupt = true }
+                }
+            }
+        }
+        lock.lock(); defer { lock.unlock() }
+        written = corrupt ? nil : ledger; baseHash = actualHash; baseBytes = baseData.count
+        journalBytes = jBytes; hasJournal = active
+        return ledger
+    }
+
+    func write(_ snapshot: ChromiumSwitchCookieLedger, compact: Bool = false) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard !compact, let previous = written, let currentBaseHash = baseHash else { try rewriteLocked(snapshot); return }
+        guard var entry = Self.diff(from: previous, to: snapshot) else { return }
+        if entry.imported == nil && previous.imported != snapshot.imported { try rewriteLocked(snapshot); return }
+        if !hasJournal { entry.base = currentBaseHash }
+        var line = try JSONEncoder().encode(entry)
+        line.append(0x0A)
+        let limit = compactionLimit ?? min(max(baseBytes, Self.minimumJournal), Self.maximumJournal)
+        if journalBytes + line.count > limit { try rewriteLocked(snapshot); return }
+        try appendLocked(line, snapshot: snapshot)
+    }
+
+    private func appendLocked(_ line: Data, snapshot: ChromiumSwitchCookieLedger) throws {
+        let manager = FileManager.default
+        if !hasJournal {
+            try manager.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            try line.write(to: journal, options: [.atomic])
+            do { try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: journal.path) }
+            catch { written = nil; hasJournal = true; throw error }
+            written = snapshot; journalBytes = line.count; hasJournal = true
+            return
+        }
+        guard let handle = try? FileHandle(forWritingTo: journal) else { try rewriteLocked(snapshot); return }
+        defer { try? handle.close() }
+        do {
+            let before = try handle.seekToEnd()
+            do { try handle.write(contentsOf: line) }
+            catch { _ = try? handle.truncate(atOffset: before); throw error }
+        } catch { written = nil; throw error }
+        written = snapshot; journalBytes += line.count
+    }
+
+    /// Clear `written` before touching `base` so a failure after the atomic
+    /// rename (e.g. `setAttributes`) never appends against a stale base hash.
+    private func rewriteLocked(_ snapshot: ChromiumSwitchCookieLedger) throws {
+        let manager = FileManager.default
+        let data = try JSONEncoder().encode(snapshot)
+        try manager.createDirectory(at: base.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        written = nil
+        try data.write(to: base, options: [.atomic])
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: base.path)
+        // Not `try?`: a base written back to the bytes it had before still
+        // matches a journal left behind, whose older edits would come back.
+        do { try manager.removeItem(at: journal) }
+        catch CocoaError.fileNoSuchFile {}
+        written = snapshot; baseHash = Self.hash(data); baseBytes = data.count
+        journalBytes = 0; hasJournal = false
+    }
+
+    static func diff(from old: ChromiumSwitchCookieLedger, to new: ChromiumSwitchCookieLedger) -> Entry? {
+        func map(_ a: [String: String], _ b: [String: String]) -> [String: String?]? {
+            var delta: [String: String?] = [:]
+            for (k, v) in b where a[k] != v { delta[k] = v }
+            for k in a.keys where b[k] == nil { delta.updateValue(nil, forKey: k) }
+            return delta.isEmpty ? nil : delta
+        }
+        var entry = Entry(), changed = false
+        if old.imported != new.imported { entry.imported = new.imported; changed = true }
+        if let wk = map(old.webKit, new.webKit) { entry.webKit = wk; changed = true }
+        if let ch = map(old.chromium, new.chromium) { entry.chromium = ch; changed = true }
+        if old.session != new.session {
+            if let s = new.session { entry.session = s } else { entry.clearSession = true }
+            changed = true
+        }
+        return changed ? entry : nil
+    }
+
+    static func apply(_ entry: Entry, to ledger: inout ChromiumSwitchCookieLedger) {
+        if let wk = entry.webKit { for (k, v) in wk { ledger.webKit[k] = v } }
+        if let ch = entry.chromium { for (k, v) in ch { ledger.chromium[k] = v } }
+        if let imported = entry.imported { ledger.imported = imported }
+        if let session = entry.session { ledger.session = session }
+        else if entry.clearSession == true { ledger.session = nil }
+    }
+
+    private static func hash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -329,12 +466,24 @@ final class ChromiumLedgerWriter {
     private var failedAt: Date?
     private let ledger: @MainActor () -> ChromiumSwitchCookieLedger?
     private let clock: () -> Date
-    private let write: @Sendable (ChromiumSwitchCookieLedger) async throws -> Void
+    private let write: @Sendable (ChromiumSwitchCookieLedger, Bool) async throws -> Void
+    private let hasJournal: @Sendable () -> Bool
 
     /// `ledger` nil: its bridge is gone, and nothing is written, never an empty ledger.
     init(ledger: @escaping @MainActor () -> ChromiumSwitchCookieLedger?, clock: @escaping () -> Date = Date.init,
          write: @escaping @Sendable (ChromiumSwitchCookieLedger) async throws -> Void) {
-        self.ledger = ledger; self.clock = clock; self.write = write
+        self.ledger = ledger; self.clock = clock
+        self.write = { snapshot, _ in try await write(snapshot) }
+        self.hasJournal = { false }
+    }
+
+    init(disk: ChromiumLedgerDisk, ledger: @escaping @MainActor () -> ChromiumSwitchCookieLedger?,
+         clock: @escaping () -> Date = Date.init) {
+        self.ledger = ledger; self.clock = clock
+        self.write = { snapshot, compact in
+            try await Task.detached(priority: .utility) { try disk.write(snapshot, compact: compact) }.value
+        }
+        self.hasJournal = { disk.hasActiveJournal }
     }
 
     var owed: Bool { saves.owed }
@@ -342,13 +491,13 @@ final class ChromiumLedgerWriter {
     var due: Bool { owed && (failedAt.map { clock().timeIntervalSince($0) >= Self.rest } ?? true) }
     func edited() { saves.edited() }
 
-    func save() async throws {
+    func save(compact: Bool = false) async throws {
         let previous = writing
         let turn = Task { @MainActor in
             _ = await previous?.result
-            guard saves.owed, let snapshot = ledger() else { return }
+            guard saves.owed || (compact && hasJournal()), let snapshot = ledger() else { return }
             let at = saves.edits
-            do { try await write(snapshot) } catch {
+            do { try await write(snapshot, compact) } catch {
                 failedAt = clock()
                 throw error
             }
