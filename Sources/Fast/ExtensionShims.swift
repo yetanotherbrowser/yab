@@ -1882,7 +1882,9 @@ enum ExtensionShims {
             let path = first as? String ?? ""
             let index = args.dropFirst().first as? Int ?? -1
             let placed = owner.placedTabs
-            if index >= 0, placed.indices.contains(index) {
+            if let popup = args.dropFirst(2).first as? Int {
+                if let tab = owner.popupTab(at: popup, for: context) { owner.popupPaths[id, default: [:]][tab.id.uuidString] = path }
+            } else if index >= 0, placed.indices.contains(index) {
                 owner.popupPaths[id, default: [:]][placed[index].id.uuidString] = path
             } else {
                 owner.popupPaths[id, default: [:]]["*"] = path
