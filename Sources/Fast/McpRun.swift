@@ -209,7 +209,7 @@ enum McpRun {
     function native_context(o = {}) { return __native('native_context', typeof o === 'string' ? { query: o } : o); }
     function native_actions(query) { return __native('native_actions', query ? { query: String(query) } : {}); }
     function native_apply(o) {
-      const waits = r => r && ['needs_user', 'running', 'prepared'].includes(r.status) && r.operationId;
+      const waits = r => r && r.step !== 'scheduled' && ['needs_user', 'running', 'prepared'].includes(r.status) && r.operationId;
       let r = __native('native_apply', o);
       for (let i = 0; i < 3 && waits(r); i++) r = __native('native_operation', { operationId: r.operationId, seconds: 10 });
       if (!waits(r)) return r;

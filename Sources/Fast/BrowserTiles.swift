@@ -17,6 +17,18 @@ extension Browser {
 
     var visibleTiles: TabTiles? { showingTiles ? tiles : nil }
 
+    func canTile(_ tab: Tab, pairs: [Pair]) -> Bool {
+        !tab.isBlank && !tab.gone && !tab.floating && !tab.bench
+            && !pairs.contains { $0.contains(tab.id) } && !folderBook.theirs(tab)
+            && !Agents.shared.sealed(tab) && !MailPage.isMail(tab.address)
+    }
+
+    /// Prepare a group without changing the Space or taking keyboard focus.
+    func placeTiles(_ group: TabTiles?, in space: UUID) {
+        if space == spaceID { setTiles(group, previous: tabs) }
+        else { parked[space]?.tiles = group }
+    }
+
     /// An explicit selection is exact. Otherwise start from the current tab,
     /// take neighbors to the right, then fill from its left.
     private func tileCandidates(_ count: Int) -> [Tab] {
@@ -24,9 +36,7 @@ extension Browser {
               !inMail, !splitBook.frozen, !splitting, !splitHeld,
               let active, let start = tabs.firstIndex(where: { $0 === active }) else { return [] }
         func eligible(_ tab: Tab) -> Bool {
-            !tab.isBlank && !tab.gone && !tab.floating && !tab.bench && tab.shy == active.shy
-                && pair(of: tab.id) == nil && !folderBook.theirs(tab) && !Agents.shared.sealed(tab)
-                && !MailPage.isMail(tab.address)
+            tab.shy == active.shy && canTile(tab, pairs: pairs)
         }
         if several {
             let selection = chosen
