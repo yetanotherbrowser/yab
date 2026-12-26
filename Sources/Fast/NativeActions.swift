@@ -323,6 +323,17 @@ enum NativeActions {
             action("space.delete", "Delete a space and its local data", "space", [:], permission: "confirm"),
             action("tabs.pin", "Pin a tab", "tab", ["value": ["type": "boolean"]], required: ["value"], undo: true),
             action("tabs.rename", "Rename a tab", "tab", ["name": string], required: ["name"], undo: true),
+            action("tabs.tile", "Tile two to four tabs in order, now or at a scheduled time", "space",
+                   ["tabs": ["type": "array", "items": string, "minItems": 2, "maxItems": 4,
+                             "description": "Ordered user tab IDs in this Space. Give tabs or urls, never both."],
+                    "urls": ["type": "array", "items": ["type": "string", "maxLength": 4096], "minItems": 2, "maxItems": 4,
+                             "description": "Open or reuse these web addresses in order. Undo separates the tiles and keeps the pages."],
+                    "layout": ["type": "string", "enum": AgentTiles.layouts.keys.sorted(),
+                               "description": "Grid needs four pages. Two use rows or columns. Three or four can have the first page on the left, right, top or bottom."],
+                    "at": ["type": "string", "description": "ISO 8601 time within 24 hours. Keep Yab and this task open. Cancel with native_operation."],
+                    "meetingStart": ["type": "string", "description": "Require the first page to match a current calendar link and this ISO 8601 start time."],
+                    "show": ["type": "boolean", "description": "Select the first page if this Space is on screen. Default false. Never switch Spaces."]],
+                   required: ["layout"], undo: true, permission: "ask_if_user_tabs"),
             action("tabs.move", "Move selected tabs, or a whole folder with its folders, to a space", "space",
                    ["tabs": ["type": "array", "items": string, "minItems": 1, "maxItems": 50], "folder": string], undo: true, permission: "confirm_if_sign_ins_change"),
             action("tabs.reorder", "Reorder the current space's user tabs", "space", ["tabs": ["type": "array", "items": string, "minItems": 1, "maxItems": 50]], required: ["tabs"], undo: true, permission: "ask_if_user_tabs"),
@@ -440,7 +451,8 @@ enum NativeActions {
                       rule["type"] as? String != "integer" || n.rounded() == n else { throw NativeFailure("invalid_arguments", "\(key) is outside its allowed range") }
                 if let options = rule["enum"] as? [Int], !options.map(Double.init).contains(n) { throw NativeFailure("invalid_arguments", "Unknown \(key)") }
             case ("array", .array(let values)):
-                guard values.count >= (rule["minItems"] as? Int ?? 0), values.count <= (rule["maxItems"] as? Int ?? 50), values.allSatisfy({ if case .string(let s) = $0 { return s.count <= 160 }; return false }) else { throw NativeFailure("invalid_arguments", "Invalid \(key) list") }
+                let maxLength = (rule["items"] as? [String: Any])?["maxLength"] as? Int ?? 160
+                guard values.count >= (rule["minItems"] as? Int ?? 0), values.count <= (rule["maxItems"] as? Int ?? 50), values.allSatisfy({ if case .string(let s) = $0 { return s.count <= maxLength }; return false }) else { throw NativeFailure("invalid_arguments", "Invalid \(key) list") }
             default: throw NativeFailure("invalid_arguments", "Wrong type for \(key)")
             }
         }

@@ -334,8 +334,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         made.events = delegate as? any PageEvents
         made.stateEvents = self
         if made.engine == .chromium {
-            let factor = address?.scheme?.hasPrefix("http") == true
-                ? CGFloat(PageAppearance.zoom(host: address?.host(), privatePage: shy)) : 1
+            let factor = preferredPageZoom
+            (made as? ChromiumPage)?.siteZoom = usesTiledZoom ? sitePageZoom : nil
             if abs(made.pageZoom - factor) > 0.004 { made.pageZoom = factor }
             zoom = factor
         }
@@ -1259,10 +1259,31 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     @ObservationIgnored private var retoneArrival = 0
     @ObservationIgnored private var toneGate = PageToneGate()
 
-    /// Remembered for the site, not for the tab: setting a paper's type to
-    /// 125% once should be the last time you think about it.
+    /// A tile carries its own zoom through navigation and page rebuilds.
+    /// Outside the layout, resume the current site's saved preference.
+    @ObservationIgnored private var usesTiledZoom = false
+
+    private var preferredPageZoom: CGFloat { usesTiledZoom ? zoom : sitePageZoom }
+
+    private var sitePageZoom: CGFloat {
+        guard address?.scheme?.hasPrefix("http") == true else { return 1 }
+        return CGFloat(PageAppearance.zoom(host: address?.host(), privatePage: shy))
+    }
+
+    func setTiledZoom(_ enabled: Bool) {
+        guard enabled != usesTiledZoom else { return }
+        if enabled {
+            // Do not wake a tab just to add it to the layout.
+            let current = builtPage?.pageZoom ?? preferredPageZoom
+            if current != zoom { zoom = current }
+            (builtPage as? ChromiumPage)?.siteZoom = current
+        }
+        usesTiledZoom = enabled
+        if !enabled, builtPage != nil { applyRememberedZoom() }
+    }
+
     func rememberZoom() {
-        guard let host = address?.host(), !shy else { return }
+        guard !usesTiledZoom, let host = address?.host(), !shy else { return }
         PageAppearance.rememberZoom(Double(zoom), host: host)
     }
 
@@ -1278,10 +1299,23 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 ? CGFloat(min(24, max(0, fonts.minimum))) : 0
             PageFamilies.apply(fonts, to: web.configuration.preferences)
         }
-        let kept = webpage ? PageAppearance.zoom(host: address?.host(), privatePage: shy) : 1
-        guard abs(CGFloat(kept) - handle.pageZoom) > 0.004 else { return }
-        handle.pageZoom = CGFloat(kept)
-        zoom = CGFloat(kept)
+        let kept = preferredPageZoom
+        let chromium = handle as? ChromiumPage
+        chromium?.siteZoom = usesTiledZoom ? sitePageZoom : nil
+        // Chromium keeps a zoom for each site, so the one just come to may
+        // have another than this tab last asked for: always sent there.
+        guard abs(kept - handle.pageZoom) > 0.004 || chromium?.committedURL != nil else { return }
+        handle.pageZoom = kept
+        if zoom != kept { zoom = kept }
+    }
+
+    /// Another tab of this site was zoomed to `value`, which draws every tab
+    /// of it in that Chromium profile at that: this one says so too, or, a
+    /// tile, stays at its own.
+    func siteZoomed(to value: CGFloat, in profile: String) {
+        guard let chromium = builtPage as? ChromiumPage, chromium.profile == profile else { return }
+        if usesTiledZoom { chromium.siteZoom = value } else { zoom = value }
+        chromium.pageZoom = zoom
     }
 
     /// How much bigger the page is being drawn. Not a magnifying glass over
@@ -2306,8 +2340,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         }
         if !LinkGap.cut("bftrace") { BFTrace.attach(web) }
         OpenTrace.mark("build.process \(OpenTrace.process(web))")
-        web.pageZoom = address?.scheme?.hasPrefix("http") == true
-            ? CGFloat(PageAppearance.zoom(host: address?.host(), privatePage: shy)) : 1
+        web.pageZoom = preferredPageZoom
         zoom = web.pageZoom
         appearanceWatch = NotificationCenter.default.publisher(for: PageAppearance.changed)
             .receive(on: DispatchQueue.main)
@@ -2583,7 +2616,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     /// ⌘0 undoes both kinds of zoom at once, whichever one you reached for.
     func resetZoom() {
-        if let host = address?.host(), !shy { PageAppearance.rememberZoom(nil, host: host) }
+        if !usesTiledZoom, let host = address?.host(), !shy { PageAppearance.rememberZoom(nil, host: host) }
         let wanted = address?.scheme?.hasPrefix("http") == true
             ? CGFloat(PageAppearance.defaultZoom()) : 1
         page.pageZoom = wanted

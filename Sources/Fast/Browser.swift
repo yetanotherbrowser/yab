@@ -170,6 +170,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 if left.count != gathered.count { gathered = left }
             }
             // Two side by side stay side by side, and go when one does.
+            if tiles != nil { reconcileTiles(previous: oldValue) }
             if !pairs.isEmpty { keepPairs(); restage() }
             if tabs.count < oldValue.count { player.restage() }
             activeFound = nil
@@ -268,6 +269,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // side. Asked only when they changed.
         didSet {
             guard pairs != oldValue else { return }
+            if tiles != nil { reconcileTiles(previous: tabs) }
             keepPairs()
             restage()
             player.restage()
@@ -344,7 +346,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The side asked for last, set at once; `splitRoom` follows a frame on.
     @ObservationIgnored var splitRoomAsked: Side?
     @ObservationIgnored var splitRoomMoves = 0
-    /// Which tab each of the two stages shows. Read while drawing, changed
+    /// One set of live tiles in this window. A different active tab hides
+    /// the arrangement until the user returns to a member of the group.
+    var tiles: TabTiles? {
+        willSet { relay.send(\.tiles, newValue) }
+    }
+
+    /// Which tab each stage shows. Read while drawing, changed
     /// only with `activeID` or the pairs, and observed itself, so the window
     /// that draws the stages depends on it and not on whatever else changed
     /// with it.
@@ -4325,6 +4333,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
             Teach.shared.switched(from: activeID, to: tab, in: self)
         }
         // The other half of the pair on screen: only the one in front changes.
+        if showingTiles && isTiled(tab.id) {
+            focus(tab)
+            return
+        }
         if stagePair?.contains(tab.id) == true, stagePair?.contains(activeID) == true, !splitBook.frozen {
             focus(tab)
             return
@@ -4351,7 +4363,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // The same for a Chromium page: the redraw waits until the helper has it in front.
         if Narrow.deferSwitch, !LinkGap.cut("chromium.defer"), let page = tab.builtPage as? ChromiumPage,
            let stage = early ? page.superview as? StageView : StageView.earlyChromium(from: active, to: tab,
-               single: stagePair == nil && !splitBook.frozen && stages.compactMap { $0 }.count == 1 && pair(of: tab.id) == nil) {
+               single: !isTiled(tab.id) && stagePair == nil && !splitBook.frozen && stages.compactMap { $0 }.count == 1 && pair(of: tab.id) == nil) {
             let attempt = holdSwitch(to: tab.id, on: stage)
             let finish = { [weak self, weak tab] in
                 guard let self, let tab, self.hold.holds(tab.id, attempt: attempt) else { return }
@@ -4545,6 +4557,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // looking at before. Only Unpin takes it out of the row. A kept tab
         // the same: its row stays above the line (Kept.swift).
         if tab.pin != nil || tab.kept {
+            // The row stays, so removing rows won't take this page out of its tile.
+            if tiles != nil { reconcileTiles(previous: tabs, closing: [tab.id]) }
             var leavesActive = activeID == tab.id
             // Put down, it goes back to where it was pinned or kept, as
             // Arc's pinned tabs and Favorites "always revert back to the
@@ -4952,6 +4966,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // The row, and the list of the closed, each written once: a write
         // per tab was a redraw of the whole window per tab.
         let batch = given ?? UUID()
+        if tiles != nil { reconcileTiles(previous: tabs, closing: going) }
         var row = tabs
         var gone: [Ghost] = []
         for index in row.indices.reversed() where going.contains(row[index].id) {
@@ -7269,8 +7284,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 return
             }
         }
-        tab.onZoom = { [weak self] _, value in
-            guard let self else { return }
+        tab.onZoom = { [weak self] tab, value in
+            // Each tile already shows its zoom. A window-wide notice covers
+            // the controls of the top-right page.
+            guard let self, !self.isTiled(tab.id) else { return }
+            if let page = tab.builtPage as? ChromiumPage, let host = tab.address?.host() {
+                for other in BrowserWindows.shared.browsers.flatMap(\.everyTab) where other !== tab && other.address?.host() == host {
+                    other.siteZoomed(to: page.pageZoom, in: page.profile)
+                }
+            }
             let percent = Int((value * 100).rounded())
             guard percent != zoomShown else { return }
             let mark = percent == 100 ? "magnifyingglass"
