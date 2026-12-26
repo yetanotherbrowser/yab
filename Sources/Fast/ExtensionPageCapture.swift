@@ -83,8 +83,8 @@ enum ExtensionPageCapture {
     /// saveAsMHTML for the tab at `index` among the front window's tabs: the
     /// file as base64, for the shim to make a Blob of.
     @MainActor
-    static func save(tabIndex: Int, owner: Extensions) async throws -> String {
-        let placed = owner.placedTabs
+    static func save(tabIndex: Int, for id: String, owner: Extensions) async throws -> String {
+        let placed = owner.placedTabs(for: id)
         guard placed.indices.contains(tabIndex) else { throw ExtensionShims.Unsupported(what: "No tab with that id") }
         let tab = placed[tabIndex]
         guard let web = tab.webKitOnly("Legacy WebKit extension page capture", build: false) else { throw ExtensionShims.Unsupported(what: "The tab isn't loaded") }

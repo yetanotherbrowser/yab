@@ -38,10 +38,17 @@ final class ManagerExtensions: ObservableObject {
         }
     }
 
+    /// The same for a tab. A window can show a page of another sign-in than
+    /// its Space's (a link's small window), and that page runs the
+    /// extensions of its own.
+    func installed(on tab: Tab) -> [Installed] {
+        native == nil ? Extensions.of(tab: tab).installed : installed
+    }
+
     /// Where an installed extension's own pages are. On WebKit an extension
     /// at rest has no context yet, so no address.
-    func base(_ id: String) -> URL? {
-        guard native != nil else { return Extensions.here.contexts[id]?.baseURL }
+    func base(_ id: String, on tab: Tab? = nil) -> URL? {
+        guard native != nil else { return (tab.map(Extensions.of(tab:)) ?? Extensions.here).contexts[id]?.baseURL }
         return ChromiumExtensions.validID(id) ? URL(string: "chrome-extension://\(id)/") : nil
     }
 
@@ -102,7 +109,7 @@ final class ManagerExtensions: ObservableObject {
         if let tab, tab.engineKind == .chromium {
             ChromiumColumn.shared.press(id, tab: tab)
         } else {
-            Extensions.here.press(id)
+            (tab.map(Extensions.of(tab:)) ?? Extensions.here).press(id)
         }
     }
 }

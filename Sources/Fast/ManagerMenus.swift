@@ -40,15 +40,15 @@ enum ManagerMenus {
 
     private static func page(_ tab: Tab) -> String { (tab.fieldDocument ?? "") + (tab.address?.absoluteString ?? "") }
 
-    static func origin(_ provider: String) -> String? {
-        guard let item = PasswordManagers.installed(provider), item.enabled,
-              let base = ManagerExtensions.shared.base(item.id) else { return nil }
+    static func origin(_ provider: String, on tab: Tab? = nil) -> String? {
+        guard let item = PasswordManagers.installed(provider, on: tab), item.enabled,
+              let base = ManagerExtensions.shared.base(item.id, on: tab) else { return nil }
         return base.absoluteString
     }
 
     /// The frames on the page from this manager's extension.
     static func frames(_ tab: Tab, _ provider: String) async -> [AgentPage.Frame] {
-        guard let prefix = origin(provider) else { return [] }
+        guard let prefix = origin(provider, on: tab) else { return [] }
         await withCheckedContinuation { done in AgentPage.discover(tab.page) { done.resume() } }
         return (AgentPage.frames[ObjectIdentifier(tab.page)] ?? []).filter { $0.href.hasPrefix(prefix) }
     }
@@ -162,7 +162,7 @@ enum ManagerMenus {
             }
             tab.page.runInYab("document.documentElement.removeAttribute('data-yab-manager-ui')")
         }
-        if let item = PasswordManagers.installed(id) { ManagerExtensions.shared.press(item.id, on: tab) }
+        if let item = PasswordManagers.installed(id, on: tab) { ManagerExtensions.shared.press(item.id, on: tab) }
     }
 
     /// Each manager's own icon in a field, read from its code (2026-10-13).
@@ -283,7 +283,7 @@ extension Bench {
         guard !order.isEmpty else { otherwise(); return }
         Task { @MainActor in
             for id in order {
-                guard let base = ManagerMenus.origin(id), let url = URL(string: base) else { continue }
+                guard let base = ManagerMenus.origin(id, on: tab), let url = URL(string: base) else { continue }
                 // The field clicked as a person's click, the menu given a moment.
                 _ = await Bench.menu(in: tab, origin: url, manager: id)
                 guard case .entries(let entries) = await ManagerMenus.read(tab, id) else { continue }

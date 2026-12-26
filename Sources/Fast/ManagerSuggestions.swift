@@ -583,7 +583,7 @@ extension Browser {
             yab: yab, yabOn: prefs.usesYabPasswords, managers: managers, host: host,
             secret: tab.fieldSecret, fresh: fresh, named: tab.fieldSecret ? (tab.fieldAccount ?? tab.account(on: host)) : nil,
             generated: fresh ? lists.generated[box] : nil,
-            saver: Store.testing && lists.staged != nil ? lists.stagedSaver : PasswordManagers.savingManager,
+            saver: Store.testing && lists.staged != nil ? lists.stagedSaver : PasswordManagers.savingManager(on: tab),
             here: loginSpace(tab), spaces: loginSpaceNames,
             // Only once the managers have said they have nothing here, so
             // an address doesn't flash before their login comes in.
@@ -704,7 +704,7 @@ extension Browser {
             }
         case .locked(let id):
             dropChoice()
-            if let item = PasswordManagers.installed(id) { ManagerExtensions.shared.press(item.id, on: tab) }
+            if let item = PasswordManagers.installed(id, on: tab) { ManagerExtensions.shared.press(item.id, on: tab) }
         case .hybrid(let id, _):
             let lists = ManagerLists.shared
             lists.busy = (id, tab.id)
