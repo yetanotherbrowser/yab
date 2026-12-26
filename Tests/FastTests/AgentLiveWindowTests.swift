@@ -7,6 +7,27 @@ import Testing
 /// `tabs` listed those, one of them "in front", instead of the second's.
 @MainActor @Suite(.serialized)
 struct AgentLiveWindowTests {
+    @Test func aLocalTabQueryCanRequestSpaceNamesWithoutListingMoreTabs() throws {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        let tab = Tab()
+        tab.restore(url: URL(string: "https://example.test/")!, title: "Example")
+        browser.lay([tab])
+        let name = try #require(browser.spaces.first { $0.id == browser.spaceID }?.name)
+        func list(_ request: [String: Any]) -> [[String: Any]] {
+            var rows: [[String: Any]] = []
+            Bench().handleAgentTabs(AgentCall(bench: Bench(), verb: "agent-tabs", request: request, browser: browser) {
+                rows = $0["tabs"] as? [[String: Any]] ?? []
+            })
+            return rows
+        }
+        let before = list([:])
+        let after = list(["includeSpace": true])
+        #expect(before.compactMap { $0["id"] as? String } == after.compactMap { $0["id"] as? String })
+        #expect(before.first?["space"] == nil)
+        #expect(after.first { $0["id"] as? String == Bench.short(tab) }?["space"] as? String == name)
+    }
+
     /// A first window with a tab on a.example, a second in front on
     /// b.example (`privately`: a private window in front of that), and the
     /// first closed.

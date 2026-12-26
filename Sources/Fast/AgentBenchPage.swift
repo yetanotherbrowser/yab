@@ -977,8 +977,11 @@ extension Bench {
             row["whose"] = whose
             row["inEverySpace"] = tab.everywhere != nil
             row["visible"] = browser.tabs.contains { $0 === tab }
-            if grant?.allSpaces == true {
-                let space = browser.tabs.contains { $0 === tab } ? browser.spaceID : browser.spaceHolding(tab.id)
+            // Only name rows already admitted above. A shared pin must not tell
+            // a single-Space assistant which other Space is on screen.
+            if grant?.allSpaces == true || c.request["includeSpace"] as? Bool == true {
+                let space = grant?.selectedSpace(in: browser.spaces)
+                    ?? (browser.tabs.contains { $0 === tab } ? browser.spaceID : browser.spaceHolding(tab.id))
                 row["space"] = browser.spaces.first { $0.id == space }?.name ?? ""
             }
             return row

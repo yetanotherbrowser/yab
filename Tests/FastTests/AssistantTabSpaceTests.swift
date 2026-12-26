@@ -195,16 +195,20 @@ struct AssistantTabSpaceTests {
         user.restore(url: URL(string: "https://user.example.test/form")!, title: "User form")
         w.browser.lay([user])
         w.browser.switchSpace(to: w.home.id)
-        func listed() -> [[String: Any]] {
+        func listed(includeSpace: Bool = false) -> [[String: Any]] {
             var result: [String: Any] = [:]
-            Bench().agentCommand("agent-tabs", ["session": w.session.id], browser: w.browser) { result = $0 }
+            Bench().agentCommand("agent-tabs", ["session": w.session.id, "includeSpace": includeSpace], browser: w.browser) { result = $0 }
             return result["tabs"] as? [[String: Any]] ?? []
         }
         #expect(!listed().contains { $0["id"] as? String == Bench.short(user) })
+        #expect(!listed(includeSpace: true).contains { $0["id"] as? String == Bench.short(user) })
         Assistants.shared.update(w.grant.id) { $0.allSpaces = true }
         #expect(listed().contains { $0["id"] as? String == Bench.short(user) && $0["whose"] as? String == "user"
             && $0["space"] as? String == w.other.name })
+        let scoped = Mcp.tabList(listed(includeSpace: true), ["space": w.other.name, "owner": "user"])
+        #expect(scoped.contains(Bench.short(user)))
         Assistants.shared.update(w.grant.id) { $0.never = ["example.test"] }
+        #expect(!listed(includeSpace: true).contains { $0["id"] as? String == Bench.short(user) })
         #expect(!listed().contains { $0["id"] as? String == Bench.short(user) })
     }
 

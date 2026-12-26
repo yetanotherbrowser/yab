@@ -33,7 +33,7 @@ enum McpRun {
     same name and goes through the same checks (Send, Pay and the like still wait for the user). \
     Synchronous (await is fine and does nothing; t.scroll alone gives a promise, already done: await it to read its text). Print with console.log; the value you return is \
     printed too. A failed step throws with the tool's message.
-      const t = open(url)            // or tab(id), tabs()
+      const t = open(url)            // or tab(id), tabs(), tabs({space: 'Work', owner: 'user'})
       t.snapshot({interactive})      // text; t.refs(/Invite/) → [{ref, line}], t.find('Save') → ref or null
       t.locate(['Email', 'Save'])    // one look, every name at once: {Email: 'e4', Save: null}
       t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)
@@ -204,8 +204,8 @@ enum McpRun {
       t.opened = said;
       return t;
     }
-    function tabs() {
-      return __tool('tabs', { full: true }).split('\n').map(l => { const m = l.match(/^(\w+) \[(\w+)\]/); return m ? { id: m[1], whose: m[2], line: l } : null; }).filter(Boolean);
+    function tabs(options = {}) {
+      return __tool('tabs', { full: true, ...options }).split('\n').map(l => { const m = l.match(/^([\w-]+) \[([^\]]+)\]/); return m ? { id: m[1], whose: m[2], line: l } : null; }).filter(Boolean);
     }
     function __native(name, input) {
       const said = __tool(name, input);
