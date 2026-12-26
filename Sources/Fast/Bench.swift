@@ -611,13 +611,34 @@ final class Bench {
                 answer(["error": "that tab shows the person's saved cards, passwords or notes about them: an agent can't read or use it"])
                 return
             }
-            // Nor a private tab, for anything: to an agent it isn't there.
-            if find(request, in: browser)?.shy == true {
-                answer(missing(request))
-                return
-            }
+            // Nor to an address on a site hidden from AI, before anything is
+            // asked of it. A page a CLI asks for weighs that itself, as one
+            // that names no session does (handleAgentBrowse).
+            let subject = find(request, in: browser)
+            if verb != "agent-browse", AIUse.hidesSite(of: asked(request, from: subject)) { answer(["error": HiddenFromAI.siteRefusal]); return }
+            // Nor a tab hidden from AI, for anything: a private tab isn't
+            // there to an agent; one in a space or on a site hidden from AI
+            // is refused, and each of several when a call names them. An
+            // agent's own tab that a link or a redirect took to such a site
+            // may still leave it or close.
+            let leaving = subject?.bench == true && ["agent-go", "go", "close"].contains(verb)
+            if let refusal = AssistantBoundary.targetRefusal(request, find: { find($0, in: browser) }, refusal: { tab in
+                switch browser.whyHiddenFromAI(tab) {
+                case .privateTab: return missing(["id": request["id"] ?? Bench.short(tab)])["error"] as? String
+                case .site where leaving: return nil
+                case let why: return why?.told
+                }
+            }) { answer(["error": refusal]); return }
             let plain = answer
-            answer = { plain(Wallet.hide($0) as? [String: Any] ?? $0) }
+            answer = { out in
+                // Where the call left the page counts too: a click, a script
+                // or a redirect may have ended on such a site since.
+                if verb != "close", browser.whyHiddenFromAI(subject) == .site || AIUse.hidesSite(of: (out["url"] as? String).flatMap(URL.init(string:))) {
+                    plain(["error": HiddenFromAI.siteRefusal])
+                    return
+                }
+                plain(Wallet.hide(out) as? [String: Any] ?? out)
+            }
         }
 
         if ["close", "text", "shot"].contains(verb), let tab = find(request, in: browser),
@@ -1986,7 +2007,7 @@ final class Bench {
 
         case "spaces":
             var out: [String: Any] = ["spaces": browser.spaces.map { ["name": $0.name, "id": $0.id.uuidString, "current": $0.id == browser.spaceID,
-                                                                    "own": $0.ownSignIns, "icon": $0.icon] },
+                                                                    "own": $0.ownSignIns, "icon": $0.icon, "hiddenFromAI": $0.has(.hiddenFromAI)] },
                                       "on": browser.prefs.usesSpaces, "parked": browser.parked.mapValues(\.tabs.count).count,
                                       // What this window shows: none in a private one (register 1015).
                                       "shown": browser.spacesShown, "foot": browser.footShowsSpaces, "named": browser.namesSpaces,
@@ -2344,6 +2365,11 @@ final class Bench {
             if let today = request["today"] as? Bool { browser.prefs.todayEveryWindow = today }
             if let name = request["new"] as? String { browser.addSpace(named: name, ownSignIns: request["own"] as? Bool ?? false) }
             if let own = request["signins"] as? Bool { browser.setSpaceSignIns(browser.spaceID, own: own) }
+            // Settings › Spaces › Privacy's Hide from AI, for the space on screen.
+            if let hidden = request["hidden"] as? Bool { browser.setPrivacy(browser.spaceID, .hiddenFromAI, hidden) }
+            // Settings › AI's Hidden from AI, one site put on the list or taken off.
+            if Store.testing, let site = request["hideSite"] as? String { HiddenSites.shared.add(site) }
+            if Store.testing, let site = request["showSite"] as? String { HiddenSites.shared.remove(site) }
             if let profile = request["profile"] as? String {
                 let peer = browser.spaces.first { $0.name == profile || $0.id.uuidString == profile }
                 if profile == "own" || peer != nil { browser.setSpaceProfile(browser.spaceID, with: peer?.id) }
@@ -2591,8 +2617,14 @@ final class Bench {
             if Bench.mailLeaves(url, session: request["session"] as? String, browser: browser, answer: answer) { return }
             // "shy": in a private tab. Test runs only.
             let shy = Store.testing && request["shy"] as? Bool == true
-            func open(in space: UUID?, note: String?) {
+            func open(in named: UUID?, note: String?) {
                 guard allowed() else { answer(["error": "This task's permission expired."]); return }
+                // Never in a space hidden from AI, on screen or not.
+                var space = named
+                if request["session"] != nil {
+                    guard let away = browser.spaceForAgent(named) else { answer(["error": HiddenFromAI.spaceRefusal]); return }
+                    space = away
+                }
                 // `open` never borrows a user's tab, even for the exact URL.
                 // Work explicitly requested in an existing tab uses its id.
                 let session = request["session"] as? String
@@ -2635,6 +2667,7 @@ final class Bench {
                     answer(["error": "no space named \(name): \(browser.spaces.map(\.name).joined(separator: ", "))"])
                     return
                 }
+                if request["session"] != nil, browser.hidesFromAI(space: found.id) { answer(["error": HiddenFromAI.spaceRefusal]); return }
                 open(in: found.id, note: nil)
             } else if let host = url.host(), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                 SignIns.pick(host, in: browser, allowed: allowed) { open(in: $0, note: $1) }
@@ -9833,6 +9866,14 @@ final class Bench {
                 }
             }
         }
+    }
+
+    /// The address a call would go to or read, as its verb takes it: a
+    /// fetch's and a download's may be a part of its tab's own.
+    private func asked(_ request: [String: Any], from tab: Tab?) -> URL? {
+        guard let raw = request["url"] as? String, !raw.isEmpty else { return nil }
+        if ["agent-fetch", "agent-download"].contains(request["do"] as? String) { return URL(string: raw, relativeTo: tab?.address)?.absoluteURL }
+        return Address.url(from: raw)
     }
 
     func missing(_ request: [String: Any]) -> [String: Any] {

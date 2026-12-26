@@ -96,6 +96,64 @@ public enum AIUse {
         allows(use, level: level(in: defaults), rowsHidden: rowsHidden(in: defaults))
     }
 
+    /// `allows`, and not for a space hidden from AI (Settings › Spaces ›
+    /// Privacy), by the id a visit's space is written with.
+    public static func allows(_ use: Use, space: String?, in defaults: UserDefaults = Store.settings) -> Bool {
+        !hides(space) && allows(use, in: defaults)
+    }
+
+    private static let hiddenLock = NSLock()
+    nonisolated(unsafe) private static var hidden: Set<String> = []
+
+    /// The spaces hidden from AI, set by the app as it reads and writes its
+    /// spaces; read on the diary's queue and the agents' too.
+    public static var hiddenSpaces: Set<String> {
+        get { hiddenLock.lock(); defer { hiddenLock.unlock() }; return hidden }
+        set { hiddenLock.lock(); hidden = newValue; hiddenLock.unlock() }
+    }
+
+    public static func hides(_ space: String?) -> Bool {
+        guard let space, !space.isEmpty else { return false }
+        return hiddenSpaces.contains(space)
+    }
+
+    /// Where the sites are kept: this Mac's own, never synced.
+    public static let sitesKey = "ai.hidden.sites"
+    nonisolated(unsafe) private static var sites: [String]?
+
+    /// The sites hidden from AI in every space (Settings › AI), each its
+    /// registrable domain, in the order they were added. Read where
+    /// `hiddenSpaces` is.
+    public static var hiddenSites: [String] {
+        get {
+            hiddenLock.lock(); defer { hiddenLock.unlock() }
+            if let sites { return sites }
+            let kept = Store.settings.stringArray(forKey: sitesKey) ?? []
+            sites = kept
+            return kept
+        }
+        set {
+            hiddenLock.lock(); sites = newValue; hiddenLock.unlock()
+            // Outside the lock: whoever hears of the write may read the list.
+            Store.settings.set(newValue, forKey: sitesKey)
+        }
+    }
+
+    /// Whether a host is on one of them: the site itself or any name under
+    /// it, never one that only ends in the same letters.
+    public static func hidesSite(host: String?) -> Bool {
+        let sites = hiddenSites
+        guard !sites.isEmpty, let host = host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
+        return sites.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// Whether a page is on one of them. A blob: page is its maker's.
+    public static func hidesSite(of page: URL?) -> Bool {
+        guard let page, !hiddenSites.isEmpty else { return false }
+        if page.scheme?.lowercased() == "blob" { return hidesSite(of: URL(string: String(page.absoluteString.dropFirst(5)))) }
+        return hidesSite(host: page.host(percentEncoded: false))
+    }
+
     public static func level(in defaults: UserDefaults = Store.settings) -> Level {
         defaults.string(forKey: key).flatMap(Level.init) ?? .on
     }

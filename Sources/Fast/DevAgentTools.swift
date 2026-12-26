@@ -13,6 +13,10 @@ extension Tab {
             u.queryItems = u.queryItems?.map { item in hidden.contains(where: { item.name.lowercased().contains($0) }) ? URLQueryItem(name: item.name, value: "[redacted]") : item }
             return u.string ?? ""
         }
+        // Nothing of a site hidden from AI: a frame of it on the page, or
+        // what the page asked of it.
+        let all = AIUse.hiddenSites.isEmpty
+        func told(_ text: String) -> Bool { all || !AIUse.hidesSite(of: URL(string: text)) }
         // Chrome's own DevTools hold their records in their frontend; what
         // Yab has of a Chromium tab is the page's log (DevRelay), heard from
         // when the card came out.
@@ -20,9 +24,9 @@ extension Tab {
             if !devListening { listenDev(true) }
             switch kind {
             case "devtools_console":
-                return ["messages": devLog.entries.suffix(limit).map { ["level": $0.level.rawValue, "text": safe($0.text), "url": url($0.source), "count": $0.count] as [String: Any] }]
+                return ["messages": devLog.entries.filter { told($0.source) }.suffix(limit).map { ["level": $0.level.rawValue, "text": safe($0.text), "url": url($0.source), "count": $0.count] as [String: Any] }]
             case "devtools_network":
-                return ["requests": devLog.requests.suffix(limit).map { ["url": url($0.url), "status": $0.status, "method": $0.method, "type": $0.kind] as [String: Any] }]
+                return ["requests": devLog.requests.filter { told($0.url) }.suffix(limit).map { ["url": url($0.url), "status": $0.status, "method": $0.method, "type": $0.kind] as [String: Any] }]
             default:
                 return ["error": "On a Chromium tab this is in Chrome's DevTools, in the card; only the console and network are read here."]
             }
@@ -30,11 +34,11 @@ extension Tab {
         let model = devModel(DevWorkbench.self)
         switch kind {
         case "devtools_comments":
-            return ["comments": model.comments.map { ["url": url($0.url), "selector": safe($0.selector), "text": safe($0.text), "html": safe($0.html)] }]
+            return ["comments": model.comments.filter { told($0.url) }.map { ["url": url($0.url), "selector": safe($0.selector), "text": safe($0.text), "html": safe($0.html)] }]
         case "devtools_console":
-            return ["messages": devModel(ConsoleLog.self).messages.suffix(limit).map { ["level": $0.level, "text": safe($0.words), "url": url($0.url), "line": $0.line, "count": $0.count] as [String: Any] }]
+            return ["messages": devModel(ConsoleLog.self).messages.filter { told($0.url) }.suffix(limit).map { ["level": $0.level, "text": safe($0.words), "url": url($0.url), "line": $0.line, "count": $0.count] as [String: Any] }]
         case "devtools_network":
-            return ["requests": netLog.rows.suffix(limit).map { ["url": url($0.url), "status": $0.status, "method": $0.method, "type": $0.resource.type] as [String: Any] }]
+            return ["requests": netLog.rows.filter { told($0.url) }.suffix(limit).map { ["url": url($0.url), "status": $0.status, "method": $0.method, "type": $0.resource.type] as [String: Any] }]
         case "devtools_trace":
             return ["recording": model.recording, "events": model.trace.suffix(limit).map { ["name": $0.name, "durationMs": $0.duration, "depth": $0.depth] as [String: Any] }]
         case "devtools_styles":

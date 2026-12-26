@@ -102,7 +102,7 @@ extension Command {
                                               (.showStrip, .hideStrip), (.newYork, .sanFrancisco), (.devModeOn, .devModeOff), (.pinTab, .unpinTab),
                                               (.checkUpdates, .restartUpdate), (.splitView, .separate), (.jsonText, .jsonTree),
                                               (.hideSiteButtons, .showSiteButtons), (.showFullURL, .showSiteURL),
-                                              (.muteTab, .unmuteTab), (.muteSite, .unmuteSite),
+                                              (.muteTab, .unmuteTab), (.muteSite, .unmuteSite), (.hideSiteFromAI, .showSiteToAI),
                                               (.keepSiteAwake, .allowSiteSleep), (.keepTab, .releaseTab),
                                               (.fullScreen, .exitFullScreen), (.measurePage, .hideRulers), (.showChat, .hideChat),
                                               (.customizationOn, .customizationOff), (.hideAIRows, .showAIRows)]

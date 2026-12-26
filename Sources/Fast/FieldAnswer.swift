@@ -492,7 +492,7 @@ extension Browser {
         selectionCommands.close()
         close()
         guard Agents.ready else { TaskLine.connect(); return true }
-        Agents.shared.task(words, context: tab.shy ? [] : [.page(tab)], on: nil, in: self)
+        Agents.shared.task(words, context: hiddenFromAI(tab) ? [] : [.page(tab)], on: nil, in: self)
         return true
     }
 
@@ -640,7 +640,9 @@ extension Browser {
         }
         close()
         guard Agents.ready else { TaskLine.connect(); return }
-        if asked, snap.url.isEmpty {
+        // A page hidden from AI, by its space or its site, goes with no task
+        // (SpacePrivacy).
+        if whyHiddenFromAI(tab)?.chosen == true || (asked && snap.url.isEmpty) {
             if let session = Agents.shared.task(words, context: [], on: nil, in: self) { showChat(session.id) }
         } else {
             let context = asked ? [TaskContext.page(tab)] : [TaskContext(kind: .selection, title: "Selection", url: tab.address, tab: tab.id, text: snap.text)]

@@ -32,6 +32,11 @@ enum AgentPage {
     /// what it returns: in the page, or in one of its frames.
     static func run(_ tab: Tab, _ body: String, _ arguments: [String: Any] = [:], frame: PageFrame? = nil, _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
         let page = tab.page
+        var body = body, arguments = arguments
+        if frame != nil, !AIUse.hiddenSites.isEmpty {
+            body = frameGuard + body
+            arguments["yabHidden"] = ["sites": AIUse.hiddenSites, "refusal": HiddenFromAI.siteRefusal] as [String: Any]
+        }
         let execute = {
             page.call(AgentSecrets.guardBody + body, arguments: arguments, in: .agent, frame: frame) { result in
                 MainActor.assumeIsolated {
@@ -53,6 +58,33 @@ enum AgentPage {
             execute()
         }
     }
+
+    /// In a frame, before anything asked of it: one that holds a site hidden
+    /// from AI (HiddenSites), wherever its address was when the page was
+    /// read, answers with the refusal and runs nothing. A frame with no
+    /// address of its own is its maker's. AIUse.hidesSite's match.
+    private static let frameGuard = """
+    {
+      const on = (at) => { try { const h = new URL(at).hostname.toLowerCase().replace(/^\\[|\\]$|\\.+$/g, ''); return yabHidden.sites.some((s) => h === s || h.endsWith('.' + s)); } catch (e) { return false; } };
+      if (on(self.origin) || on(location.href) || (/^(about|blob|data):/.test(location.href) && on(document.baseURI))) return { error: yabHidden.refusal, hidden: true };
+    }
+
+    """
+
+    /// Whether a frame holds a site hidden from AI, for what acts in one
+    /// without a script of ours (a Chromium page's file field). One that
+    /// doesn't answer may, and counts as it.
+    static func hides(_ frame: PageFrame?, in tab: Tab) async -> Bool {
+        guard let frame, !AIUse.hiddenSites.isEmpty else { return false }
+        return await withCheckedContinuation { done in
+            run(tab, "return {};", frame: frame) { result in
+                let said = (try? result.get()) as? [String: Any]
+                done.resume(returning: said == nil || hidden(said))
+            }
+        }
+    }
+
+    private static func hidden(_ answer: Any?) -> Bool { (answer as? [String: Any])?["hidden"] as? Bool == true }
 
     /// WebKit's error with the script's own words in it, when it has them:
     /// "A JavaScript exception occurred" tells nobody anything.
@@ -264,7 +296,7 @@ enum AgentPage {
         if let ref, !ref.isEmpty, case let (frame?, k?) = locate(tab, ref) {
             run(tab, snapshot, ["interactive": interactive, "ref": ref, "prefix": "f\(k)"], frame: frame) { result in
                 guard case .success(let value) = result, let out = value as? [String: Any] else { done(["error": "couldn't read that frame, take a new snapshot"]); return }
-                done(out)
+                done(unmarked(out))
             }
             return
         }
@@ -330,6 +362,34 @@ enum AgentPage {
         }
     }
 
+    /// The mark another site's frame leaves in a tree: its number, then its
+    /// depth and address.
+    private static func marked(_ line: String) -> (k: Int, rest: [String])? {
+        guard let at = line.range(of: "\u{0}frame:") else { return nil }
+        let parts = line[at.upperBound...].split(separator: ":", maxSplits: 2).map(String.init)
+        guard parts.count >= 2, let k = Int(parts[0]) else { return nil }
+        return (k, Array(parts.dropFirst()))
+    }
+
+    /// The frames of a page read that hold a site hidden from AI.
+    private static func hiddenFrames(_ markers: [[String: Any]]) -> Set<Int> {
+        Set(markers.filter { AIUse.hidesSite(of: ($0["src"] as? String).flatMap(URL.init(string:))) }.compactMap { $0["k"] as? Int })
+    }
+
+    /// A frame's own reading, with nothing of the frames in it that hold a
+    /// site hidden from AI, their addresses included.
+    private static func unmarked(_ out: [String: Any]) -> [String: Any] {
+        let hidden = hiddenFrames(out["frames"] as? [[String: Any]] ?? [])
+        guard !hidden.isEmpty, let tree = out["tree"] as? String else { return out }
+        var out = out
+        out["frames"] = (out["frames"] as? [[String: Any]])?.filter { !hidden.contains($0["k"] as? Int ?? 0) }
+        out["tree"] = tree.components(separatedBy: "\n").filter { line in marked(line).map { !hidden.contains($0.k) } ?? true }.joined(separator: "\n")
+        return out
+    }
+
+    /// What an agent reads in place of one.
+    private static let hiddenFrame = "frame (a site the person hides from AI: not read, and nothing in it can be used)"
+
     private static func weaveKnown(_ tab: Tab, _ out: inout [String: Any], _ markers: [[String: Any]], _ done: @escaping @MainActor ([String: Any]) -> Void) {
         let key = ObjectIdentifier(tab)
         framed[key] = [:]
@@ -338,9 +398,11 @@ enum AgentPage {
         var trees: [Int: String] = [:]
         var said = out["said"] as? [String] ?? []
         var frameNeeds: String?
+        var hidden = hiddenFrames(markers)
+        out["frames"] = markers.filter { !hidden.contains($0["k"] as? Int ?? 0) }
         let group = DispatchGroup()
         for marker in markers {
-            guard let k = marker["k"] as? Int else { continue }
+            guard let k = marker["k"] as? Int, !hidden.contains(k) else { continue }
             let src = marker["src"] as? String ?? ""
             guard let info = frame(in: tab.page, src: src, w: marker["w"] as? Double ?? 0, h: marker["h"] as? Double ?? 0) else {
                 trees[k] = "(a frame from \(URL(string: src)?.host ?? "another site") that hasn't said it is there yet; take a new snapshot)"
@@ -349,7 +411,11 @@ enum AgentPage {
             framed[key, default: [:]]["f\(k)"] = info
             group.enter()
             run(tab, snapshot, ["interactive": interactive, "ref": NSNull(), "prefix": "f\(k)"], frame: info) { result in
-                if case .success(let value) = result, let inner = value as? [String: Any], inner["error"] == nil {
+                if Self.hidden(try? result.get()) {
+                    // It went on to such a site since the page wrote it.
+                    hidden.insert(k)
+                    framed[key]?["f\(k)"] = nil
+                } else if case .success(let value) = result, let inner = (value as? [String: Any]).map(unmarked), inner["error"] == nil {
                     trees[k] = inner["tree"] as? String ?? ""
                     said += inner["said"] as? [String] ?? []
                     // A sign-in form in another site's frame: the page needs it.
@@ -364,11 +430,10 @@ enum AgentPage {
         group.notify(queue: .main) {
             MainActor.assumeIsolated {
                 let lines = (result["tree"] as? String ?? "").components(separatedBy: "\n").flatMap { line -> [String] in
-                    guard let at = line.range(of: "\u{0}frame:") else { return [line] }
-                    let parts = line[at.upperBound...].split(separator: ":", maxSplits: 2).map(String.init)
-                    guard parts.count >= 2, let k = Int(parts[0]), let depth = Int(parts[1]) else { return [line] }
+                    guard let (k, rest) = marked(line), let depth = Int(rest[0]) else { return [line] }
                     let pad = String(repeating: "  ", count: depth)
-                    let host = parts.count > 2 ? (URL(string: parts[2])?.host ?? parts[2]) : ""
+                    if hidden.contains(k) { return [pad + hiddenFrame] }
+                    let host = rest.count > 1 ? (URL(string: rest[1])?.host ?? rest[1]) : ""
                     let inner = (trees[k] ?? "").components(separatedBy: "\n").filter { !$0.isEmpty }.map { pad + "  " + $0 }
                     return [pad + "frame f\(k) (\(host))"] + inner
                 }

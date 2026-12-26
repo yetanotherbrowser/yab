@@ -296,6 +296,10 @@ enum NativeActions {
                                  "mail-people", "sync-passwords", "activity", "crashes",
                                  // Profile selection changes access to signed-in accounts; the person confirms it.
                                  "space-sign-ins",
+                                 // A space's privacy (SpacePrivacy): the person's to say, never an agent's.
+                                 "space-hide-from-ai",
+                                 // The sites hidden from AI (HiddenSites): the same.
+                                 "ai-hidden-sites",
                                  // The person's consent for mail going to their AI (MailConsent): theirs alone.
                                  "mail-ahead", "mail-summaries", "mail-agents-others",
                                  // AI in Yab (AIUse): the person turns AI on or off, never an agent.

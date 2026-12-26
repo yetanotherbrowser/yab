@@ -258,6 +258,9 @@ enum Command: String, CaseIterable {
     case back, forward, stopLoading, closeWindow, pasteAndGo, findNext, findPrevious
     case nextTab, previousTab, moveTabLeft, moveTabRight, renameTab, pickAllTabs, moveTabToWindow
     case moveToWindow, copyTabToWindow, keepTab, releaseTab, sleepTabs, keepSiteAwake, allowSiteSleep
+    /// The site of the page in front, kept from agents and models in every
+    /// space or given back (HiddenSites).
+    case hideSiteFromAI, showSiteToAI
     case muteTab, unmuteTab, muteSite, unmuteSite, resetPinnedTab, replacePinnedURL, editPinnedURL
     case clearToday, tidyTabs, newSpace, manageSpaces, switchSpace, nextSpace, previousSpace
     case moveToSpace, renameSpace, changeSpaceIcon, deleteSpace, moveToFolder, moveOutOfFolder, openFolder

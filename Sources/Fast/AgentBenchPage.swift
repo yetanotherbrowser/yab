@@ -511,7 +511,9 @@ extension Bench {
         let pendingStop = c.browser.stuck.outgrown.contains(tab.id)
         let escaping = url != tab.address && (pendingStop || tab.failure == StuckWatch.memoryStopped)
         let oldPage = tab.builtPage
-        tab.go(to: url, fresh: escaping && pendingStop)
+        // Off a site hidden from AI, its document goes at once: what is read
+        // next is the new page, never the one still shown.
+        tab.go(to: url, fresh: escaping && pendingStop || tab.onHiddenSite)
         // A special route can replace the Tab object while preserving its
         // id. Clear old advice only if the actual tab accepted this address
         // and no longer holds the old document. A refused route keeps it.
@@ -655,6 +657,7 @@ extension Bench {
             let paths = files.map(\.path)
             Task { @MainActor in
                 guard await AgentSecrets.check(chromium) else { reply(["error": AgentSecrets.Refused(chromium).localizedDescription]); return }
+                guard await !AgentPage.hides(frame, in: tab) else { reply(["error": HiddenFromAI.siteRefusal]); return }
                 do {
                     if try await chromium.agentSetFiles(AgentFiles.field, arguments: ["ref": ref], frame: frame, paths: paths) {
                         reply(["ok": true, "how": "field", "files": names]); return
@@ -865,7 +868,7 @@ extension Bench {
             guard allowed() else { answer(["error": "This context was cleared."]); return }
             let store = Spaces.store(for: space)
             AgentRead.run(url, method: method, body: request["body"] as? String, type: request["type"] as? String,
-                          keepHTML: request["html"] as? Bool ?? false, store: store, allowed: allowed) { got in
+                          keepHTML: request["html"] as? Bool ?? false, store: store, forAgent: true, allowed: allowed) { got in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard allowed() else { answer(["error": "This context was cleared."]); return }
@@ -889,9 +892,14 @@ extension Bench {
                 answer(["error": "no space named \(name): \(browser.spaces.map(\.name).joined(separator: ", "))"])
                 return
             }
+            if browser.hidesFromAI(space: found.id) { answer(["error": HiddenFromAI.spaceRefusal]); return }
             read(in: found.id, note: nil)
         } else {
-            SignIns.pick(host, in: browser, allowed: allowed) { read(in: $0 ?? Spaces.current, note: $1) }
+            SignIns.pick(host, in: browser, allowed: allowed) { picked, note in
+                // Never in a space hidden from AI (Browser.spaceForAgent).
+                guard let away = browser.spaceForAgent(picked) else { answer(["error": HiddenFromAI.spaceRefusal]); return }
+                read(in: away ?? Spaces.current, note: note)
+            }
         }
     }
 
@@ -963,8 +971,8 @@ extension Bench {
         var seen: Set<Tab.ID> = []
         let rows = listed.compactMap { tab -> [String: Any]? in
             guard seen.insert(tab.id).inserted else { return nil }
-            // A private tab isn't an agent's to know of.
-            guard !tab.shy else { return nil }
+            // A private tab isn't an agent's to know of, nor one hidden from AI.
+            guard !browser.hiddenFromAI(tab) else { return nil }
             if let grant, !grant.permits(tab, in: browser) { return nil }
             if let grant, !tab.bench, Assistants.shared.refusal(grant, url: tab.address ?? tab.pending) != nil { return nil }
             var row = describe(tab)
@@ -1010,8 +1018,16 @@ extension Bench {
             answer(["error": "agent-browse needs an http(s) url"])
             return
         }
+        // A site hidden from AI: refused with or without a session, and the
+        // command told, so it doesn't open the page another way (browse).
+        // Only a sign-in under way may be on one, or go ahead with every space
+        // hidden: its page is for you alone, and nothing of it is answered.
+        let hidden = AIUse.hidesSite(of: url)
+        if !agents.signsIn(session), let why = hidden ? HiddenFromAI.siteRefusal : c.browser.spaceForAgent(nil) == nil ? HiddenFromAI.spaceRefusal : nil {
+            answer(["error": why, "hidden": true]); return
+        }
         guard let tab = agents.browse(url, for: session) else { answer(["error": "no browser"]); return }
-        answer(describe(tab))
+        answer(hidden || !tab.bench ? ["ok": true] : describe(tab))
     }
 
     func handleAgentEval(_ c: AgentCall) {

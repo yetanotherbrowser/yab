@@ -69,6 +69,12 @@ final class AgentFiles {
         return (folder(for: session), session)
     }
 
+    /// One let go because it comes from a site hidden from AI: the task
+    /// hears why in its place, and nothing of the file, its name included.
+    func refused(for session: String) {
+        got[session, default: []].append(Got(session: session, path: "", done: true, failed: HiddenFromAI.siteRefusal))
+    }
+
     func began(_ download: any PageDownload, at url: URL, for session: String) {
         got[session, default: []].append(Got(session: session, path: url.path))
         mine[ObjectIdentifier(download)] = (session, got[session]!.count - 1)

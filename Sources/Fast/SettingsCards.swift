@@ -44,6 +44,7 @@ final class SettingsCards {
         if RoutineEditing.shared.card != nil { return { RoutineEditing.shared.closeCard() } }
         if #available(macOS 15.4, *), BlockEditing.shared.draft != nil { return { BlockEditing.shared.close() } }
         if AwakeSiteEditing.shared.draft != nil { return { AwakeSiteEditing.shared.close() } }
+        if HiddenSiteEditing.shared.draft != nil { return { HiddenSiteEditing.shared.close() } }
         if PasswordManagers.Connections.shared.card != nil { return { PasswordManagers.Connections.shared.card = nil } }
         if SnippetEditing.shared.card != nil || SnippetEditing.shared.bring != nil { return { SnippetEditing.shared.close() } }
         return nil
@@ -60,6 +61,7 @@ final class SettingsCards {
             EngineSiteEditing.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             RoutineEditing.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             AwakeSiteEditing.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            HiddenSiteEditing.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             PasswordManagers.Connections.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             SnippetEditing.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
@@ -179,6 +181,7 @@ private struct SettingsCardStack: View {
                 RoutineCardLayer(browser: browser)
                 if #available(macOS 15.4, *) { BlockCardLayer() }
                 AwakeSiteCardLayer()
+                HiddenSiteCardLayer()
                 PasswordCardLayer()
                 SnippetCardLayer()
             }
@@ -202,6 +205,7 @@ struct SettingsVeil: View {
     @ObservedObject private var engine = EngineSiteEditing.shared
     @ObservedObject private var routine = RoutineEditing.shared
     @ObservedObject private var awake = AwakeSiteEditing.shared
+    @ObservedObject private var hidden = HiddenSiteEditing.shared
     @ObservedObject private var passwords = PasswordManagers.Connections.shared
     @ObservedObject private var snippets = SnippetEditing.shared
     @State private var tick = 0

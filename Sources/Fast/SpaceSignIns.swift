@@ -60,7 +60,8 @@ enum SignIns {
 
     /// Each place, as signed in to the host as it looks.
     static func check(_ host: String, in browser: Browser, allowed: @escaping @MainActor () -> Bool = { true }, _ done: @escaping @MainActor ([Place]) -> Void) {
-        guard allowed() else { return done([]) }
+        // Nor is a site hidden from AI one it is told of.
+        guard allowed(), !AIUse.hidesSite(host: host) else { return done([]) }
         let site = site(host)
         let names = Array(Set(Skills.for(URL(string: "https://\(site)/")).flatMap(\.signedIn)))
         let people = BrowserWindows.shared.browsers.isEmpty ? [browser] : BrowserWindows.shared.browsers
@@ -69,7 +70,12 @@ enum SignIns {
             else { return false }
             return SignIns.same(SignIns.site(there), site) && !SignIns.loginPage(url)
         }
-        let all = places(browser)
+        // A space hidden from AI is no place an agent signs in from; a
+        // store it shares with others is still theirs.
+        let all = places(browser).compactMap { place -> Place? in
+            let open = place.spaces.filter { !browser.hidesFromAI(space: $0.id) }
+            return open.isEmpty ? nil : Place(spaces: open, store: place.store)
+        }
         Task { @MainActor in
             var out: [Place] = []
             for var place in all {

@@ -9582,8 +9582,22 @@ extension Browser: PageDownloadEvents {
             : DownloadRequest.filename(proposed)
         let host = download.originalRequest?.url?.host() ?? ""
 
-        // An agent's: into its task's folder, never a panel.
-        if let (folder, session) = AgentFiles.shared.claim(download) {
+        let refuse = { [weak self] in
+            guard let self else { return completionHandler(nil) }
+            self.downloadPages.removeValue(forKey: ObjectIdentifier(download))
+            self.downloadFolders.removeValue(forKey: ObjectIdentifier(download))
+            self.hoard.drop(download)
+            download.webKitFailed(resumable: false, canceled: true)
+            completionHandler(nil)
+        }
+
+        // An agent's: into its task's folder, never a panel. One that comes
+        // from a site hidden from AI, wherever its link was, is let go; with
+        // its tab in the person's hands it is theirs, saved below as any is.
+        let hidden = hiddenFromAI(download, response)
+        let theirs = hidden && download.page.flatMap { self.tab(owning: $0) }.map { $0.handoff != nil || AgentFeed.shared.driving.contains($0.id) } == true
+        if !theirs, let (folder, session) = AgentFiles.shared.claim(download) {
+            if hidden { AgentFiles.shared.refused(for: session); return refuse() }
             downloadFolders[ObjectIdentifier(download)] = folder
             let url = DownloadDestinations.reserve(name, in: folder, for: download.downloadID)
             prepareDownload(download, response: response, destination: url, from: host, agent: session, completionHandler)
@@ -9599,14 +9613,6 @@ extension Browser: PageDownloadEvents {
 
         // Started by the page with nobody's click: asked first, the answer
         // kept for the site (SiteDownloads). No leaves nothing behind.
-        let refuse = { [weak self] in
-            guard let self else { return completionHandler(nil) }
-            self.downloadPages.removeValue(forKey: ObjectIdentifier(download))
-            self.downloadFolders.removeValue(forKey: ObjectIdentifier(download))
-            self.hoard.drop(download)
-            download.webKitFailed(resumable: false, canceled: true)
-            completionHandler(nil)
-        }
         let go = { [weak self] in
             guard let self else { return completionHandler(nil) }
             self.saveDownload(download, response: response, name: name, from: host, completionHandler)
@@ -9627,6 +9633,12 @@ extension Browser: PageDownloadEvents {
             return
         }
         saveDownload(download, response: response, name: name, from: host, completionHandler)
+    }
+
+    /// Whether a file comes from a site hidden from AI (HiddenSites): by the
+    /// address asked for, the one it was sent on to, or the page it began on.
+    private func hiddenFromAI(_ download: any PageDownload, _ response: URLResponse) -> Bool {
+        [download.originalRequest?.url, response.url, download.pageURL].contains { AIUse.hidesSite(of: $0) }
     }
 
     /// One card per tab and site for the files a page sends that nobody's
@@ -9735,7 +9747,11 @@ extension Browser: PageDownloadEvents {
             return
         }
         let url = DownloadDestinations.reserve(name, in: destinationFolder, for: download.downloadID)
-        if !download.isExtensionDownload {
+        // Named by a model later (DownloadNames). A tab gone already can't
+        // say whether its space is hidden from AI, so while one is, no.
+        let tab = download.page.flatMap { self.tab(owning: $0) }
+        if !download.isExtensionDownload, AIUse.allows(.background, for: tab), !hiddenFromAI(download, response),
+           tab != nil || AIUse.hiddenSpaces.isEmpty {
             tidyDownloadFiles.insert(ObjectIdentifier(download))
             DownloadNames.warm(url.lastPathComponent, browser: self)
         }
