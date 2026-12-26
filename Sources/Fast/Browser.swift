@@ -3008,6 +3008,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // stages, each where it always was (AppStartup.swift).
         if windowID == nil { AppStartup.links(for: self) }
         hoard.browser = self
+        restoreParallelDownloadsIfNeeded()
         if windowID == nil { AppStartup.services(for: self) }
         // `yab setup` in a terminal turns agents on while yab is open.
         cliAllowed = DistributedNotificationCenter.default().addObserver(forName: Cli.allowed, object: Bundle.main.bundleIdentifier, queue: .main) { [weak self] _ in
@@ -9761,6 +9762,37 @@ extension Browser: PageDownloadEvents {
             // An agent's file goes into its task's folder, not one anyone watches.
             let part = try DownloadFile(destination: destination, root: Self.downloadPartsFolder, showsPartial: agent == nil,
                                         replacesExisting: replacesExisting)
+            if agent == nil, prefs.parallelDownloads, let http = response as? HTTPURLResponse,
+               ParallelDownload.isEligible(download, response: response) {
+                let parallel = ParallelDownload(upgrading: download, response: http,
+                                                suggestedFilename: destination.lastPathComponent,
+                                                destination: destination, fromHost: host,
+                                                replacesExisting: replacesExisting,
+                                                persistsCheckpoint: windowPurpose != .privateOnly)
+                let parallelID = ObjectIdentifier(parallel)
+                DownloadDestinations.transfer(from: download.downloadID, to: parallel.downloadID)
+                if let pageInfo = downloadPages.removeValue(forKey: id) { downloadPages[parallelID] = pageInfo }
+                if let folderInfo = downloadFolders.removeValue(forKey: id) { downloadFolders[parallelID] = folderInfo }
+                if tidyDownloadFiles.remove(id) != nil { tidyDownloadFiles.insert(parallelID) }
+                // Replace the old engine object in `downloading` and transfer extension tracking.
+                downloading.removeAll { $0 === download }
+                downloading.append(parallel)
+                resumed(parallel, from: id)
+                // Detach and cancel the single-stream engine transfer cleanly.
+                download.downloadEvents = nil
+                completionHandler(nil)
+                parallel.downloadEvents = self
+                downloadParts[parallelID] = part
+                downloadFiles[parallelID] = destination
+                parallel.webKitNamed(file: destination, response: response)
+                hoard.begin(parallel, name: destination.lastPathComponent, from: host)
+                if let partial = part.partial {
+                    partial.follow(parallel.progress)
+                    DispatchQueue.global(qos: .userInitiated).async { partial.place() }
+                }
+                parallel.start(to: part.staging)
+                return
+            }
             downloadParts[id] = part
             downloadFiles[id] = destination
             download.webKitNamed(file: destination, response: response)
@@ -9956,16 +9988,40 @@ extension Browser: PageDownloadEvents {
         else { try? FileManager.default.removeItem(at: file) }
     }
 
-    /// Quitting: nothing unfinished outlives Yab, resume data included, so
-    /// every piece still under way or kept for Resume goes rather than
-    /// staying behind in Downloads as a broken file.
+    private static var restoredParallelDownloads = false
+
+    /// Restores any unfinished parallel downloads saved before Yab quit.
+    private func restoreParallelDownloadsIfNeeded() {
+        guard !Self.restoredParallelDownloads, windowPurpose != .privateOnly else { return }
+        Self.restoredParallelDownloads = true
+        let checkpoints = ParallelDownload.loadCheckpoints(in: Self.downloadPartsFolder)
+        for cp in checkpoints {
+            let parallel = ParallelDownload(restoring: cp)
+            let id = ObjectIdentifier(parallel)
+            parallel.downloadEvents = self
+            downloadParts[id] = DownloadFile(destination: cp.destination, ownedStaging: cp.staging, replacesExisting: cp.replacesExisting)
+            downloadFiles[id] = cp.destination
+            if let pageURL = cp.pageURL {
+                downloadPages[id] = (pageURL, "")
+            }
+            hoard.restorePaused(parallel, name: cp.filename, from: cp.fromHost, elapsed: cp.activeElapsed)
+        }
+    }
+
+    /// Quitting: flush and preserve parallel download checkpoints so they
+    /// can resume on next launch; clear all other unfinished transfers.
     func discardUnfinishedDownloads() {
+        let preserved = hoard.pauseAllParallelForQuit()
         for download in downloading {
+            let id = ObjectIdentifier(download)
+            guard !preserved.contains(id) else { continue }
             failedDownloadIDs.insert(download.downloadID)
             DownloadDestinations.release(download.downloadID)
             download.cancelDownload { _ in }
         }
-        for id in Set(downloadFiles.keys).union(downloadFolders.keys) { discardPart(of: id) }
+        for id in Set(downloadFiles.keys).union(downloadFolders.keys) where !preserved.contains(id) {
+            discardPart(of: id)
+        }
     }
 
     /// WebKit refuses to write over a file that is already there, so the name
