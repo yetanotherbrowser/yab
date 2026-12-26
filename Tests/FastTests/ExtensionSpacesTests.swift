@@ -307,6 +307,44 @@ struct ExtensionSpacesTests {
             w.owner.setPickedSpaces([w.home.id], for: w.id)
             #expect(ExtensionExternal.shared.runs(hidden, w.id))
             #expect(ExtensionExternal.shared.place(hidden, w.id)?.index == 1)
+
+            // Its page lives on when its Space is left, off there as before.
+            w.browser.switchSpace(to: w.work.id)
+            #expect(ExtensionExternal.shared.runs(hidden, w.id))
+            w.owner.setPickedSpaces([w.work.id], for: w.id)
+            #expect(!ExtensionExternal.shared.runs(hidden, w.id))
+            // A page in no tab is in no Space.
+            let loose = WKWebView(frame: .zero, configuration: Web.configuration(store: Spaces.store(for: w.work.id)))
+            #expect(!ExtensionExternal.shared.runs(loose, w.id))
+            w.owner.setPickedSpaces(nil, for: w.id)
+            #expect(ExtensionExternal.shared.runs(hidden, w.id) && ExtensionExternal.shared.runs(loose, w.id))
+        }
+    }
+
+    @Test func itsDebuggerReachesOnlyItsSpacesTabs() async throws {
+        try await world { w in
+            let work = w.page("work")
+            _ = try await w.visit(work)
+            let context = try #require(w.owner.contexts[w.id]), debugger = ExtensionDebugger.shared
+            let spec: [String: Any] = ["tabId": 7, "index": 0, "url": try #require(work.address).absoluteString]
+            func held() async throws -> Int {
+                (try await debugger.run("debugger.attached", [], context: context, owner: w.owner) as? [[String: Any]] ?? []).count
+            }
+            _ = try await debugger.run("debugger.attach", [spec], context: context, owner: w.owner)
+            let before = try await held()
+            #expect(before == 1)
+            // Turned off here: let go of the tab, and no way back to it.
+            w.owner.setPickedSpaces([w.home.id], for: w.id)
+            let after = try await held()
+            #expect(after == 0)
+            #expect(debugger.find(spec, owner: w.owner, for: w.id) == nil)
+
+            // Of a sign-in of its own, whose key it is kept by there.
+            let signIn = UUID()
+            let key = ExtensionExternal.key(w.id, in: signIn)
+            #expect(debugger.find(spec, owner: w.owner, for: key) == nil)
+            w.owner.setPickedSpaces([w.work.id], for: w.id)
+            #expect(debugger.find(spec, owner: w.owner, for: key) === work)
         }
     }
 

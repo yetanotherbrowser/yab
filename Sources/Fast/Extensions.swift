@@ -1166,11 +1166,12 @@ final class Extensions: NSObject, ObservableObject {
     /// The windows it follows.
     var followed: [Browser] { windowOrder.compactMap { windows[$0]?.browser } }
 
-    /// The tab whose page this is, in any window, in its row or outside it.
+    /// The tab whose page this is, in any window: in its row, in a Space
+    /// not on screen, whose pages stay alive, or outside both.
     func tab(showing web: WKWebView) -> Tab? {
         for key in windowOrder {
             guard let browser = windows[key]?.browser else { continue }
-            if let tab = (browser.tabs + browser.outside).first(where: { $0.webKitOnly("Legacy WebKit extension tab", build: false) === web }) { return tab }
+            if let tab = (browser.everyTab + browser.outside).first(where: { $0.webKitOnly("Legacy WebKit extension tab", build: false) === web }) { return tab }
         }
         return nil
     }
@@ -4012,7 +4013,14 @@ extension Extensions: WKWebExtensionControllerDelegate {
         let tab = browser.open(url, foreground: configuration.shouldBeActive, atEnd: true, rowNow: true)
         if configuration.shouldBePinned { browser.pin(tab) }
         if configuration.index != NSNotFound, !browser.tabs.isEmpty {
-            browser.move(tab, to: min(configuration.index, browser.tabs.count - 1))
+            let id = extensionContext.uniqueIdentifier, last = browser.tabs.count - 1
+            var place = configuration.index
+            if pickedSpaces(id) != nil {
+                // Counted among the tabs it knows of (`listing`).
+                let known = browser.tabs.filter { $0 !== tab && offered($0, in: browser) && told(id, of: $0) }
+                place = known.indices.contains(place) ? browser.tabs.firstIndex { $0 === known[place] } ?? last : last
+            }
+            browser.move(tab, to: min(place, last))
         }
         return adapter(for: tab)
     }

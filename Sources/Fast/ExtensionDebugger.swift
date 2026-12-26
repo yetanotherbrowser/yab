@@ -187,7 +187,9 @@ final class ExtensionDebugger: ObservableObject {
     /// The tab the extension means: where it says the tab stands in the
     /// row, checked against the address it read, as everything the shim
     /// does by tab is (tabs.move, tabs.discard).
-    private func find(_ spec: [String: Any], owner: Extensions, for id: String) -> Tab? {
+    func find(_ spec: [String: Any], owner: Extensions, for key: String) -> Tab? {
+        // Its Spaces are kept by its own id, not the sign-in's key.
+        let id = ExtensionExternal.parts(key).id
         let index = (spec["index"] as? NSNumber)?.intValue ?? -1
         let url = spec["url"] as? String ?? ""
         let visible = owner.visibleTabs(for: id)
@@ -202,6 +204,15 @@ final class ExtensionDebugger: ObservableObject {
         // Only its own sign-in's pages, of the Spaces it is on in.
         let all = BrowserWindows.shared.browsers.flatMap(\.tabs).filter { owner.seen($0) && owner.told(id, of: $0) }
         return all.first { $0.address?.absoluteString == url }
+    }
+
+    /// Let go of tabs now in a Space their extension is off in: moved there,
+    /// or it was turned off.
+    func settleSpaces() {
+        for session in sessions.values {
+            guard let tab = session.tab, !Extensions.of(tab: tab).runs(ExtensionExternal.parts(session.extensionID).id, on: tab) else { continue }
+            end(session, reason: "target_closed")
+        }
     }
 
     /// Stop on the dock: every extension on the tab let go, each told.

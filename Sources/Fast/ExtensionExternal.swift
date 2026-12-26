@@ -188,7 +188,8 @@ final class ExtensionExternal {
             return reply(["error": Self.noReceiver])
         }
         // Off in the page's Space: as if it weren't installed.
-        guard runs(web, id) else { return reply(["error": Self.noReceiver]) }
+        let on = runs(web, id)
+        guard on || ["post", "disconnect"].contains(kind) else { return reply(["error": Self.noReceiver]) }
         let key = body["port"] as? String ?? ""
         // Its sign-in's extension, by that key from here on.
         let keyed = Self.key(id, in: signIn(web))
@@ -222,6 +223,13 @@ final class ExtensionExternal {
         case "post", "disconnect":
             guard let open = pagePorts[key], open.id == keyed, open.web === web else { return reply(nil) }
             if kind == "disconnect" { pagePorts[key] = nil }
+            // Opened before it was turned off here: closed on both ends.
+            if !on, kind == "post" {
+                pagePorts[key] = nil
+                tell(open, port: key, ["disconnect": true, "error": Self.noReceiver])
+                if let link = live(keyed) { Task { try? await link.sendMessage(["__yabExternal": "disconnect", "port": key]) } }
+                return reply(nil)
+            }
             if let link = live(keyed) {
                 var said: [String: Any] = ["__yabExternal": kind, "port": key]
                 if kind == "post" { said["message"] = body["message"] ?? NSNull() }
@@ -250,10 +258,11 @@ final class ExtensionExternal {
         ]
     }
 
-    /// Whether an extension is on in the Space a page is in.
+    /// Whether an extension is on in the Space a page is in. A page in no
+    /// tab is in none, where one kept to some Spaces is off.
     var runs: (WKWebView, String) -> Bool = { web, id in
         let owner = Extensions.of(store: web.configuration.websiteDataStore)
-        return owner.tab(showing: web).map { owner.runs(id, on: $0) } ?? true
+        return owner.tab(showing: web).map { owner.runs(id, on: $0) } ?? owner.runs(id, in: .elsewhere)
     }
 
     /// Where a page's tab is: its place among its window's tabs, as the

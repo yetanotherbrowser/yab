@@ -246,6 +246,7 @@ extension Extensions {
     /// the others when next looked at.
     func settleSpaces() {
         guard limitsSpaces || ExtensionsOff.any else { return }
+        ExtensionDebugger.shared.settleSpaces()
         for browser in Extensions.everyBrowser {
             let front = Set([browser.active, browser.peeking].compactMap { $0?.id })
             for tab in browser.tabs + browser.parkedTabs + browser.outside {
