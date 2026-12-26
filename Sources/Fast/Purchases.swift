@@ -158,6 +158,7 @@ final class Purchases: ObservableObject {
                 let hosts = Array(Set(all.compactMap(\.purchase.host)))
                 let visits = AgentHistory.lastVisits(to: hosts, days: Purchases.window)
                 for index in all.indices { all[index].opened = all[index].purchase.host.flatMap { visits[$0] } }
+                let read = all
                 DispatchQueue.main.async {
                     self.known = kept
                     if done {
@@ -166,7 +167,7 @@ final class Purchases: ObservableObject {
                         // long run is never followed by the next at once.
                         self.read = now.addingTimeInterval(Date().timeIntervalSince(began))
                     }
-                    self.apply(all, now: now)
+                    self.apply(read, now: now)
                 }
             }
             let (items, kept, fresh) = Purchases.pass(engines, since: since, now: now, before: before) { items, kept in

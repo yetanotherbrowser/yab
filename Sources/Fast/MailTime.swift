@@ -144,8 +144,8 @@ enum MailTime {
                     }
                     total = page["total"] as? Int ?? 0
                     offset += max(json.count, 1)
-                    let done = min(offset, total)
-                    await MainActor.run { loading.count = done; loading.total = total }
+                    let done = min(offset, total), all = total
+                    await MainActor.run { loading.count = done; loading.total = all }
                 }
                 store.set("synced", String(Date().timeIntervalSince1970))
                 await MainActor.run {

@@ -291,8 +291,9 @@ final class FileShelf: ObservableObject {
                     let words = Words.extract(URL(fileURLWithPath: path)) ?? ""
                     got[path] = Kept(changed: date, text: String(words.prefix(Words.cap)))
                 }
+                let read = got
                 DispatchQueue.main.async {
-                    for (path, one) in got {
+                    for (path, one) in read {
                         self.kept[path] = one
                         self.low[path] = one.text.lowercased()
                     }
