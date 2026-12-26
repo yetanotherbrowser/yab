@@ -114,6 +114,37 @@ struct McpToolsTests {
         #expect(Mcp.tabList([], [:]) == "No tabs.")
     }
 
+    @Test func tabFiltersNarrowTheSameListBeforeTakingTheLimit() {
+        let rows: [[String: Any]] = [
+            ["id": "personal", "space": "Work Trips", "title": "Plan", "whose": "user", "active": true],
+            ["id": "mine", "space": "Work", "title": "Plan", "whose": "yours"],
+            ["id": "other", "space": "Work", "title": "Plan", "bench": true],
+            ["id": "sub", "space": "Work", "title": "Plan", "whose": "your subagent's"],
+            ["id": "front", "space": "Work", "title": "Team", "whose": "user"],
+            ["id": "wanted", "space": "Work", "url": "https://example.test/plan"],
+            ["id": "unknown", "title": "Plan"]
+        ]
+        let only = Mcp.tabList(rows, ["space": " work ", "owner": "user", "match": "plan", "limit": 1])
+        #expect(only == Mcp.tabList([rows[5]], [:]))
+        #expect(Mcp.tabList(rows, ["owner": "yours"]) == Mcp.tabList([rows[1]], [:]))
+        #expect(Mcp.tabList(rows, ["owner": "agent", "full": true]) == Mcp.tabList(Array(rows[1...3]), [:]))
+        #expect(Mcp.tabList(rows, ["owner": "unknown"]) == "No tab matches; 7 open.")
+        #expect(Mcp.tabList(rows, ["space": "Trip"]) == "No tab matches; 7 open.")
+        #expect(Mcp.tabList(rows, ["space": "Work", "limit": 2]).contains("… 3 more."))
+    }
+
+    @Test func runForwardsTabFiltersAndReadsMultiwordOwners() throws {
+        var sent: [String: Any] = [:]
+        let got = McpRun.run("return tabs({space: 'Work', owner: 'agent'}).map(t => t.id).join(',')") { _, input in
+            sent = input
+            return ["content": [["type": "text", "text": "abc [parent's, read only] Page\ndef [yours] Page"]]]
+        }
+        #expect(sent["space"] as? String == "Work")
+        #expect(sent["owner"] as? String == "agent")
+        #expect(sent["full"] as? Bool == true)
+        #expect(Self.text(got).hasPrefix("abc,def"))
+    }
+
     @Test func coordinateAndRefDragsUseTheSameTool() {
         let tools = Tools()
         let got = McpRun.run("const t = tab('ab12'); t.drag({x: 120, y: 240}, {x: 360, y: 240}); t.drag('e4', {dx: 30, dy: -5}); t.drag('e4', 'e5')") { tools.call($0, $1) }
