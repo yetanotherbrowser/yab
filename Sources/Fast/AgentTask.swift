@@ -726,7 +726,7 @@ final class TaskLine: ObservableObject {
         }
     }
 
-    private static func browser(of tab: Tab) -> Browser? {
+    static func browser(of tab: Tab) -> Browser? {
         BrowserWindows.shared.owner(of: tab.id)?.browser
             ?? BrowserWindows.shared.browsers.first { $0.chatTab(tab.id) === tab }
             ?? Agents.shared.browser
@@ -968,7 +968,8 @@ struct TaskLineView: View {
     @FocusState private var typing: Bool
     @State private var cardHeight: CGFloat = 0
 
-    private var browser: Browser? { Agents.shared.browser }
+    /// The tab's own window's, not the first window's.
+    private var browser: Browser? { TaskLine.browser(of: tab) }
 
     var body: some View {
         Group {
@@ -998,9 +999,24 @@ struct TaskLineView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
+    /// This page, a site's, not already among what the words go with.
+    private var mentionable: Bool {
+        ChatComposer.page(tab) != nil && !line.context.contains { $0.tab == tab.id }
+    }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             pills
+            if typing, mentionable {
+                HStack(spacing: 6) {
+                    KeyGlyphs(keys: "\u{21E5}", size: 11, tint: Palette.muted)
+                    Text("to add @\(ChatComposer.host(tab))").lineLimit(1)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.muted)
+                .padding(.horizontal, 4)
+                .allowsHitTesting(false)
+            }
             TextField(line.here ? "Ask about this page\u{2026}" : "Ask \(AgentSetupModel.name(ModelDefaults.shared.pickNow(.chats).cli))\u{2026}", text: $line.words, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
@@ -1009,6 +1025,14 @@ struct TaskLineView: View {
                 .focused($typing)
                 .onSubmit { line.run(on: tab) }
                 .onExitCommand { line.close() }
+                // ⇥ adds this page, as @ it, when it was taken off.
+                .onKeyPress(keys: [.tab], phases: .down) { press in
+                    guard !InputMethod.composing(), press.modifiers.isEmpty, mentionable else { return .ignored }
+                    if line.words.hasSuffix("@") { line.words.removeLast() }
+                    line.context.insert(.page(tab), at: 0)
+                    PageWords.warm(tab)
+                    return .handled
+                }
                 .padding(.horizontal, 4)
                 .frame(minHeight: ButtonSize.regular.height, alignment: .leading)
             if line.here { macAnswer }

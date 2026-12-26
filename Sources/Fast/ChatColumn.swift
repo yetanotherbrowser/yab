@@ -270,6 +270,12 @@ extension Browser {
         if selection == nil, context.isEmpty, words.isEmpty, let own = chatOfTab(tab),
            (Agents.shared.session(own)?.cli ?? Chats.shared.chat(own)?.cli) == chatAgent {
             showChat(own)
+            // The page as it is now goes with the next words: the chat may
+            // have begun on what this tab showed before, and a follow-up
+            // with nothing attached went about that.
+            if let page = ChatComposer.page(tab) {
+                chatAttach.add(.tab(page.id), chat: Chats.shared.chat(own), browser: self)
+            }
             chatFocus += 1
             return
         }
@@ -281,15 +287,21 @@ extension Browser {
         for item in given { if let tab = item.tab.flatMap(chatTab) { PageWords.warm(tab) } }
         // The new chat first: the words below are its draft (chatDraft).
         newChat()
-        chatAttach.set(given.compactMap { item -> ChatAttachment? in
-            switch item.kind {
-            case .page, .tab: return item.tab.map(ChatAttachment.tab)
-            case .selection: return item.text.map(ChatAttachment.quote)
-            case .file: return item.url.map(ChatAttachment.file)
-            case .mail: return item.mail.map(ChatAttachment.mail)
-            case .item: return item.text.map(ChatAttachment.quote)
-            }
-        })
+        // Only the page in front: left to follow the front page, so a tab
+        // switched to before sending is the one asked about.
+        if selection == nil, context.isEmpty, tab === chatPage, given.count == 1, given.first?.kind == .page {
+            chatAttach.clear(for: nil)
+        } else {
+            chatAttach.set(given.compactMap { item -> ChatAttachment? in
+                switch item.kind {
+                case .page, .tab: return item.tab.map(ChatAttachment.tab)
+                case .selection: return item.text.map(ChatAttachment.quote)
+                case .file: return item.url.map(ChatAttachment.file)
+                case .mail: return item.mail.map(ChatAttachment.mail)
+                case .item: return item.text.map(ChatAttachment.quote)
+                }
+            })
+        }
         if !words.isEmpty { chatDraft = words }
         moveChat(open: true)
     }

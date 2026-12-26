@@ -63,6 +63,14 @@ struct ChatComposer: View {
     /// while it stands, and takes them back once it has gone.
     private var covered: Bool { asking != nil && !choosing }
     private var queued: [String] { chat.flatMap { Agents.shared.session($0.id)?.queue } ?? [] }
+    /// The page in front while the words don't go with it yet: ⇥ adds it,
+    /// so a follow-up is about the page you are on, not the one the chat
+    /// began on.
+    private var mentionable: Tab? {
+        guard asking == nil, let page = ChatComposer.page(browser.chatPage),
+              !attached.contains(.tab(page.id)) else { return nil }
+        return page
+    }
     /// One of this chat's messages of yours being edited: Return sends from it.
     private var editing: ChatEdit? { browser.chatEditing.flatMap { $0.chat == chat?.id ? $0 : nil } }
 
@@ -113,6 +121,17 @@ struct ChatComposer: View {
                 .padding(.horizontal, 12)
             }
             if let trouble { troubleRow(trouble.0, trouble.1) }
+            if focused, editing == nil, let page = mentionable {
+                HStack(spacing: 6) {
+                    KeyGlyphs(keys: "\u{21E5}", size: 11, tint: Palette.muted)
+                    Text("to add @\(ChatComposer.host(page))").lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.muted)
+                .padding(.horizontal, 12)
+                .allowsHitTesting(false)
+            }
             field
         }
         .padding(.horizontal, ChatLook.fieldInset)
@@ -408,6 +427,15 @@ struct ChatComposer: View {
                 // ⇧Esc puts it (register 1130). Words keep it out.
                 guard words.isEmpty, asking == nil, browser.chatOpen else { return .ignored }
                 browser.hideChat()
+                return .handled
+            }
+            // ⇥ adds the page in front, as @ it; a lone @ typed before it
+            // is that mention, not a word.
+            .onKeyPress(keys: [.tab], phases: .down) { press in
+                // Not while an earlier message is edited: its send takes no tabs.
+                guard editing == nil, !InputMethod.composing(), press.modifiers.isEmpty, let page = mentionable else { return .ignored }
+                if words.hasSuffix("@") { put(String(words.dropLast())) }
+                attach.add(.tab(page.id), chat: chat, browser: browser)
                 return .handled
             }
             // ↑↓ over the choices from the empty field, ↩ picks the lit one.

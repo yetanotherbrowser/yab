@@ -452,6 +452,15 @@ private struct ChatTurn: View, Equatable {
     /// The session's answer, but never for a report's turn: a quiet one
     /// has no words, and the answer before it isn't said again.
     private var fallen: String { report == nil ? fallback : "" }
+
+    /// All this turn said, its messages on the way and its answer, one after
+    /// another as they came: a reply is often several bubbles.
+    private var reply: String {
+        var parts = along.filter { $0.kind == .message && $0.name != ChatItem.compacted && !$0.isAside && !$0.isNote && !$0.isThought }
+            .map(\.text)
+        if let answer { parts.append(answer.text) } else if !fallen.isEmpty { parts.append(fallen) }
+        return ChatReply.whole(parts)
+    }
     /// yab's line where the agent ran out of room and the other carried on.
     private var handover: ChatItem? { turn.last { $0.kind == .message && $0.name == Agents.handedOver } }
     private var steps: [ChatItem] {
@@ -647,6 +656,15 @@ private struct ChatTurn: View, Equatable {
                         .foregroundStyle(Palette.muted)
                         .lineLimit(1)
                         .padding(.leading, MessageBubble.words)
+                }
+                // The whole reply, as words or as a picture of it.
+                if !working, writing == nil, !writingOut, !failed {
+                    let reply = reply
+                    if !reply.isEmpty {
+                        ChatReplyCopy(reply: reply)
+                            .padding(.leading, MessageBubble.words)
+                            .transition(.opacity)
+                    }
                 }
                 // Pictures its steps took or looked at (a screenshot, an
                 // image it read), small, in the order they came: right under
@@ -1199,6 +1217,99 @@ private struct ChatCopy: View {
     static func put(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+/// A reply copied whole: its words, or a picture of it as the chat draws it.
+private struct ChatReplyCopy: View {
+    let reply: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ChatReplyButton(symbol: "doc.on.doc", tip: "Copy Text") { ChatReply.copyText(reply) }
+            ChatReplyButton(symbol: "photo.on.rectangle", tip: "Copy as Image") { ChatReply.copyImage(reply, dark: scheme == .dark) }
+        }
+    }
+}
+
+/// One way of copying a reply, a checkmark a moment once it is copied.
+private struct ChatReplyButton: View {
+    let symbol: String
+    let tip: String
+    let copy: () -> Bool
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            guard copy() else { return }
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+        } label: { Symbol(copied ? "checkmark" : symbol, size: 10.5) }
+            .buttonStyle(.yab(.quiet, .small, icon: .square))
+            .focusable(false)
+            .keyTip(copied ? "Copied" : tip)
+    }
+}
+
+/// A reply off the chat: plain words, or a picture of its Markdown drawn.
+@MainActor enum ChatReply {
+    /// Its Markdown as plain words: lines, paragraphs and list marks kept,
+    /// the marks around words gone, a link as its words and its address.
+    /// A turn's messages and answer as one reply, in order, without the line
+    /// of counts the column leaves out of a reply (ChatWords.counts).
+    static func whole(_ parts: [String]) -> String {
+        parts.map { part in
+            part.components(separatedBy: "\n\n").filter { !ChatWords.counts($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                .joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        .filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Code keeps every character it has, in a block or inline: only its
+    /// fences and backticks go (`__init__`, `x ** 2`).
+    nonisolated static func text(_ markdown: String) -> String {
+        var fenced = false
+        return markdown.components(separatedBy: "\n").compactMap { line -> String? in
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                fenced.toggle()
+                return nil
+            }
+            if fenced { return line }
+            return line.components(separatedBy: "`").enumerated().map { index, piece in
+                guard index.isMultiple(of: 2) else { return piece }
+                return (index == 0 ? piece.replacingOccurrences(of: #"^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression) : piece)
+                    .replacingOccurrences(of: #"!?\[([^\]]*)\]\(([^)\s]*)[^)]*\)"#, with: "$1 ($2)", options: .regularExpression)
+                    .replacingOccurrences(of: #"\*\*|__|~~"#, with: "", options: .regularExpression)
+            }
+            .joined()
+        }
+        .joined(separator: "\n")
+    }
+
+    @discardableResult
+    static func copyText(_ markdown: String) -> Bool {
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text(markdown), forType: .string)
+    }
+
+    /// The reply drawn as the chat draws it, on a ground of its own.
+    static func image(_ markdown: String, dark: Bool) -> NSImage? {
+        let page = ChatWords(text: markdown, streaming: false)
+            .frame(width: 560, alignment: .leading)
+            .padding(28) // design: a picture's own margin round the words
+            .background(dark ? Color.black : Color.white)
+            .environment(\.colorScheme, dark ? .dark : .light)
+        let renderer = ImageRenderer(content: page)
+        renderer.scale = 2
+        return renderer.nsImage
+    }
+
+    @discardableResult
+    static func copyImage(_ markdown: String, dark: Bool) -> Bool {
+        guard let picture = image(markdown, dark: dark) else { return false }
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.writeObjects([picture])
     }
 }
 
