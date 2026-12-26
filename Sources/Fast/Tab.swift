@@ -2139,6 +2139,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// own: `build` adds every one, `Web.release` takes every one off, so
     /// the two never disagree.
     static let relays: [(name: String, handler: (Tab) -> Relay)] = [
+        (SingleKeyRelay.name, { _ in .plain(SingleKeyRelay.shared) }),
         (ScrollRelay.name, { .plain($0.scrollRelay) }),
         (VeilRelay.name, { .plain($0.veils_) }),
         (ImageRelay.name, { .plain($0.images) }),

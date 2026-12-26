@@ -6,6 +6,12 @@ extension PageScriptMessage {
     }
 }
 
+extension SingleKeyRelay: WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        receive(PageScriptMessage(message))
+    }
+}
+
 extension ScrollRelay: WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         receive(PageScriptMessage(message))
