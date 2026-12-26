@@ -424,9 +424,10 @@ extension Browser {
     }
 
     /// Going to another tab leaves its question waiting on it; coming back
-    /// brings it down again.
+    /// brings it down again. So does one of the row's own coming up in a peek
+    /// and going; a page of the peek's own has no tab to wait on.
     func asksFollow(left: Tab?, to front: Tab?) {
-        if let left, !onScreen(left.id), !left.asks.isEmpty, left.asks[0].parked == false {
+        if let left, !onScreen(left.id), !outside.contains(where: { $0 === left }), !left.asks.isEmpty, left.asks[0].parked == false {
             left.asks[0].parked = true
         }
         if let front, !front.asks.isEmpty, front.asks[0].parked {
@@ -1093,13 +1094,22 @@ private final class Once {
 struct AskLayer: View {
     @ObservedObject var browser: Browser
     /// A small window's page; the browser's tab in front otherwise.
-    var page: Tab? = nil
+    let page: Tab?
+    /// The page in the peek, which asks over itself (#1356).
+    @ObservedObject private var peek: PeekFront
+
+    init(browser: Browser, page: Tab? = nil) {
+        self.browser = browser
+        self.page = page
+        self.peek = browser.peekFront
+    }
 
     var body: some View {
         GeometryReader { proxy in
+            let peeked = page == nil ? peek.page : nil
             if let tab = page ?? browser.active {
                 Placed(browser: browser, tab: tab, sky: browser.keySky, offers: page == nil,
-                       origin: proxy.frame(in: .global).origin, window: proxy.size)
+                       origin: proxy.frame(in: .global).origin, window: proxy.size, peek: peeked)
             }
             // The other half on screen asks over itself; a password to keep
             // is the half in front's alone.
@@ -1109,6 +1119,12 @@ struct AskLayer: View {
                let other = browser.tabs.first(where: { $0.id == pair.other(than: id) }) {
                 Placed(browser: browser, tab: other, sky: browser.keySky, offers: false,
                        origin: proxy.frame(in: .global).origin, window: proxy.size, keyed: false)
+            }
+            // A peek's page is in no row: without this its question waited
+            // out of sight until the peek was made a tab.
+            if let peeked {
+                Placed(browser: browser, tab: peeked, sky: browser.keySky, offers: false,
+                       origin: proxy.frame(in: .global).origin, window: proxy.size, peek: peeked)
             }
         }
     }
@@ -1123,6 +1139,9 @@ struct AskLayer: View {
         let window: CGSize
         /// Its question may take Return and Esc: not the half behind's.
         var keyed = true
+        /// The page in the peek, whose question alone has Return and Esc
+        /// while it is up.
+        var peek: Tab? = nil
         /// Told where the card stands, for the corner's notice: the main
         /// window's half in front alone, not a small window's.
         private var room: AskRoom? { keyed && offers ? browser.askRoom : nil }
@@ -1138,7 +1157,7 @@ struct AskLayer: View {
             // A card or an address to keep waits behind both (WalletKeep).
             let pay = question == nil && offer == nil && offers ? tab.payOffer.flatMap { $0.parked ? nil : $0 } : nil
             let page = pageFrame
-            let covered = browser.fieldShowing && (offers || !keyed)
+            let covered = browser.fieldShowing && (offers || !keyed || peek != nil)
             ZStack(alignment: .topLeading) {
                 Color.clear.allowsHitTesting(false)
                 if let offer {
@@ -1197,7 +1216,7 @@ struct AskLayer: View {
             // The half in front's card, when it hangs from its tab; one in
             // the middle of the page hangs from nothing.
             .onChange(of: question?.id, initial: true) { _, id in
-                guard keyed else { return }
+                guard keyed, peek !== tab else { return }
                 sky.watched = id != nil && question?.centered == false ? tab.id : nil
             }
             .frame(width: window.width, height: window.height, alignment: .topLeading)
@@ -1263,7 +1282,7 @@ struct AskLayer: View {
         /// into anything, and one that tries to open an app takes the keys
         /// from its field; see `Browser.askKey`.
         private func keys(_ question: PageAsk?) -> Bool {
-            guard let question, keyed else { return false }
+            guard let question, keyed, peek == nil || peek === tab else { return false }
             let free = !browser.fieldShowing && !browser.finding && browser.editingTab == nil
                 && !browser.welcoming && !(holding && browser.selectionHolds(tab))
             return free && (question.centered || !tab.typing)
@@ -1283,17 +1302,17 @@ struct AskLayer: View {
 
         /// Under its tab, lined up with it, with the tabs along the top;
         /// beside it at the page's edge, its well on the tab's line, with
-        /// them down the side; at the top
-        /// of the page when the tab can't be seen. It grows from the middle
-        /// of the tab's own edge that faces it: its top edge under a tab in
-        /// the row, however far the window's edge has pushed it along; its
-        /// left edge, level with the tab, beside the column.
+        /// them down the side; at the top of the page when the tab can't be
+        /// seen, or for a peek. It grows from the middle of the tab's own
+        /// edge that faces it: its top edge under a tab in the row, however
+        /// far the window's edge has pushed it along; its left edge, level
+        /// with the tab, beside the column.
         private func anchor(_ page: CGRect, width given: CGFloat? = nil) -> Spot {
             let width = given ?? AskCard.width(tab.asks.first)
             let margin: CGFloat = 12
             func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
             // A column put away still says where its rows were.
-            guard !(browser.prefs.sidebar && browser.prefs.sideShut), let frame = sky.place(tab.id), frame.width > 0 else {
+            guard peek !== tab, !(browser.prefs.sidebar && browser.prefs.sideShut), let frame = sky.place(tab.id), frame.width > 0 else {
                 let x = page.midX - width / 2, y = page.minY + margin
                 return Spot(x: x, y: y, growth: at(page.midX, y))
             }
@@ -1448,6 +1467,12 @@ final class AskView: NSView {
         placed?(covered ? nil : card)
     }
     var showing: Bool { card != nil && !covered && window != nil }
+
+    /// The caret is in a card's own field: a prompt's, or a sign-in's.
+    static func typing(in window: NSWindow?) -> Bool {
+        guard let field = window?.firstResponder as? NSText else { return false }
+        return sequence(first: field as NSView, next: \.superview).contains { $0 is AskView }
+    }
 
     /// For the bench: the card on the screen without its shadow's room, its
     /// window, and what has the keys there.
