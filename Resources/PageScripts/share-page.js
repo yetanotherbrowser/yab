@@ -315,6 +315,7 @@
       function word(x) { return typeof x === 'string' ? x : x && (x.exact || x.ideal) || ''; }
       ask({ kind: 'ask', token: t, audio: !!c.audio, width: most(v.width), height: most(v.height),
             surface: word(v.displaySurface), own: c.selfBrowserSurface || '', screens: c.monitorTypeSurfaces || '',
+            system: c.systemAudio || '',
             current: !!c.preferCurrentTab });
     });
   } };
