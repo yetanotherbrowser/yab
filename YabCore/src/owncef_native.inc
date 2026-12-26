@@ -1031,7 +1031,9 @@ static bool NativeHookRequest(Tab& t, NSString* method, NSDictionary* p, NSStrin
     AccessibilityFocused(t, focused);
     Reply(request, @{@"focused": @(focused)});
 #else
-    (void)t; (void)p;
+    // Stock CEF cannot delegate native key status, but Yab still knows
+    // which page owns accessibility focus. Leave native focus unchanged.
+    AccessibilityFocused(t, [p[@"focused"] boolValue]);
     Reply(request, nil, @"External focus is unavailable in this CEF build");
 #endif
     return true;

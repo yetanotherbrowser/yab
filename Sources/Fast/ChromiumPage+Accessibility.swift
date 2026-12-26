@@ -37,28 +37,39 @@ final class ChromiumRemoteAccessibility {
         return unsafeBitCast(send, to: Make.self)(blank, NSSelectorFromString("initWithRemoteToken:"), token as NSData)?.takeRetainedValue()
     }
 
-    /// This view as a token the helper can open, for the way up from the page.
-    private static func token(for view: NSView) -> String {
-        guard let bridge, let send else { return "" }
+    /// A web field lives in YabCore. When macOS asks that process for
+    /// its focused window, it needs the actual browser window in Yab.
+    private static func token(for element: AnyObject?) -> String {
+        guard let element, let bridge, let send else { return "" }
         typealias Token = @convention(c) (AnyClass, Selector, AnyObject) -> Unmanaged<NSData>?
-        let data = unsafeBitCast(send, to: Token.self)(bridge, NSSelectorFromString("remoteTokenForLocalUIElement:"), view)?.takeUnretainedValue()
+        let data = unsafeBitCast(send, to: Token.self)(bridge, NSSelectorFromString("remoteTokenForLocalUIElement:"), element)?.takeUnretainedValue()
         return (data as Data?)?.base64EncodedString() ?? ""
     }
 
+    private weak var owner: NSWindow?
+
     func request(_ page: ChromiumPage) {
-        guard !asked, element == nil else { return }
+        guard !asked, element == nil || owner !== page.window else { return }
         asked = true
         Task { @MainActor [weak self, weak page] in
-            defer { self?.asked = false }
-            guard let page, !page.retired, page.remoteID != nil,
-                  let reply = try? await page.navigationRequest("tab.accessibility", ["client": .number(Double(getpid())),
-                                                                                      "parent": .string(Self.token(for: page))]),
-                  let self, case .object(let fields) = reply,
+            guard let self, let page else { return }
+            let window = page.window
+            defer {
+                self.asked = false
+                // A tab can move to another window while the helper replies.
+                if page.window !== window { self.request(page) }
+            }
+            guard !page.retired, page.remoteID != nil,
+                  let reply = try? await page.navigationRequest("tab.accessibility", [
+                      "client": .number(Double(getpid())), "parent": .string(Self.token(for: page)),
+                      "window": .string(Self.token(for: window))]),
+                  case .object(let fields) = reply,
                   let token = fields["token"]?.string.flatMap({ Data(base64Encoded: $0) }),
                   let pid = fields["pid"]?.number else { return }
             guard let remote = Self.remote(token: token, presenter: pid_t(pid)) else { return }
-            remote.setValue(page.window, forKey: "windowUIElement")
-            remote.setValue(page.window, forKey: "topLevelUIElement")
+            self.owner = window
+            remote.setValue(window, forKey: "windowUIElement")
+            remote.setValue(window, forKey: "topLevelUIElement")
             self.helper = pid_t(pid)
             self.element = remote
             if Store.testing, ProcessInfo.processInfo.environment["YAB_PROBE"] != nil {
@@ -83,7 +94,7 @@ final class ChromiumRemoteAccessibility {
     /// its own, needs nothing here: the helper's element for the tab answers
     /// with the view of the moment (accessibility.inc).
     func reset() {
-        element = nil; asked = false; helper = 0
+        element = nil; owner = nil; asked = false; helper = 0
     }
 }
 
