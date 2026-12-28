@@ -31,12 +31,12 @@ enum McpRun {
     Run JavaScript that drives tabs with the same tools, several steps in one call: loops over \
     pages, forms filled in a go, a list scrolled until a row shows. Each method is the tool of the \
     same name and goes through the same checks (Send, Pay and the like still wait for the user). \
-    Synchronous (await is fine and does nothing). Print with console.log; the value you return is \
+    Synchronous (await is fine and does nothing; t.scroll alone gives a promise, already done: await it to read its text). Print with console.log; the value you return is \
     printed too. A failed step throws with the tool's message.
       const t = open(url)            // or tab(id), tabs()
       t.snapshot({interactive})      // text; t.refs(/Invite/) → [{ref, line}], t.find('Save') → ref or null
       t.locate(['Email', 'Save'])    // one look, every name at once: {Email: 'e4', Save: null}
-      t.eval(js) t.upload(ref, paths) t.download(ref)
+      t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)
       open(url).opened is the page's first snapshot; tab() with no id is the tab last opened
       t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)
       t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)
@@ -162,7 +162,9 @@ enum McpRun {
             return [name, line ? line.split(' ')[0] : null];
           }));
         },
-        eval(js) { return __tool('eval', { tab: id, js }); },
+        // The eval tool says the value as JSON, so it comes back as the value.
+        // With a note (a press after the script) it isn't JSON: the text comes back.
+        eval(js) { const said = __tool('eval', { tab: id, js }); try { return JSON.parse(said); } catch (e) { return said; } },
         upload(ref, paths) { return __tool('upload', { tab: id, ref, files: [].concat(paths) }); },
         download(ref) { return __tool('download', { tab: id, ref }); },
         click(ref) { return typeof ref === 'object' && ref ? __tool('click', { tab: id, x: ref.x, y: ref.y }) : __tool('click', { tab: id, ref }); },
@@ -174,7 +176,12 @@ enum McpRun {
           if (ref && typeof ref === 'object' && to && typeof to === 'object') return __tool('drag', { tab: id, x: ref.x, y: ref.y, toX: to.x, toY: to.y });
           return to && typeof to === 'object' ? __tool('drag', { tab: id, ref, dx: to.dx || 0, dy: to.dy || 0 }) : __tool('drag', { tab: id, ref, to });
         },
-        scroll(ref, dy = 600) { return ref ? __tool('scroll', { tab: id, ref, dy }) : __tool('scroll', { tab: id, dy }); },
+        // Done by now, and a promise all the same, as scripts chain .catch on
+        // it. A scroll that failed throws here, as every step does.
+        scroll(ref, dy = 600) {
+          const said = ref ? __tool('scroll', { tab: id, ref, dy }) : __tool('scroll', { tab: id, dy });
+          return Object.assign(Promise.resolve(said), { toString: () => said, toJSON: () => said });
+        },
         dialog(accept = true, text) { return __tool('dialog', { tab: id, accept, text }); },
         text() { return __tool('text', { tab: id }); },
         wait(words, seconds) { return __tool('wait', { tab: id, for: words, seconds }); },
@@ -198,7 +205,7 @@ enum McpRun {
       return t;
     }
     function tabs() {
-      return __tool('tabs', {}).split('\n').map(l => { const m = l.match(/^(\w+) \[(\w+)\]/); return m ? { id: m[1], whose: m[2], line: l } : null; }).filter(Boolean);
+      return __tool('tabs', { full: true }).split('\n').map(l => { const m = l.match(/^(\w+) \[(\w+)\]/); return m ? { id: m[1], whose: m[2], line: l } : null; }).filter(Boolean);
     }
     function __native(name, input) {
       const said = __tool(name, input);

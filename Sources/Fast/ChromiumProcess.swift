@@ -21,8 +21,10 @@ final class ChromiumProcess {
     private var generation = UUID()
     private var pages: [String: WeakPage] = [:]
     private var early: [YabCoreEvent] = []
+    private var hidden = ChromiumHiddenTabs()
     private var adopting: Set<String> = []
     private var downloads: [String: ChromiumDownload] = [:]
+    private var sources = DownloadSources()
     private var endingRenderers: [String: Task<Void, Never>] = [:]
     private var losses: [Date] = []
     private struct WeakPage { weak var value: ChromiumPage? }
@@ -108,15 +110,19 @@ final class ChromiumProcess {
     /// Shared by eager and lazy startup. Keep audio attributed to the containing
     /// Yab application: SCK app filters omit the separate CEF audio utility.
     /// Audio stays outside Swift UI, but loses its utility-process isolation.
+    /// Chrome's own warning before an http site is a page nobody sees here: the
+    /// site only failed to load. Without it an http site opens, as on WebKit.
     nonisolated static func launchArguments(socket: String, dataRoot: URL) -> [String] {
         ["--socket=" + socket, "--data-root=" + dataRoot.path,
-         "--disable-features=AudioServiceOutOfProcess"]
+         "--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode"]
     }
 
     /// What the helper is started with, however it is started. Its end is
     /// watched from here, before it runs, so no exit goes unseen.
     private nonisolated static func configure(_ child: Process, socket: String) throws -> ChildExit {
         ChromiumNativeHosts.refreshAppleBeforeLaunch(dataRoot: Store.file("Chromium"))
+        // 1Password's host on Chromium tabs is this app's child (ChromiumHostStarter).
+        ChromiumHostStarter.startForBrowser()
         // Before the helper writes Local State: which Chromium ran this profile last.
         _ = ChromiumCookieRecovery.ran158
         // Keep Chrome’s native recovery of visible failed documents enabled.
@@ -152,7 +158,8 @@ final class ChromiumProcess {
         if child.arguments?.contains("--use-mock-keychain") == true { broker = nil }
         else {
             // Refused this launch: a helper would only fail closed on EOF and
-            // be started again for the waiting tabs. Start none until relaunch.
+            // be started again for the waiting tabs. Start none until the
+            // person's own Try Again or Reload (Tab.askKeychainAgain).
             if let refused = ChromiumSafeStorage.launch.refused {
                 throw YabCoreError.transport("Yab Safe Storage unavailable (\(refused.status))")
             }
@@ -224,65 +231,94 @@ final class ChromiumProcess {
                 started.child.terminate()
                 await Task.detached { started.child.waitUntilExit() }.value
             }
-            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("yc-" + UUID().uuidString.prefix(8))
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
-                                                   attributes: [.posixPermissions: 0o700])
-            directory = dir
-            let socket = dir.appendingPathComponent("core.sock").path
-            // SwiftPM's synchronous AppKit host is outside an app bundle.
-            // Tests point to the exact CEF app assembled in this farm job.
-            let testApp = Store.unitTests ? ProcessInfo.processInfo.environment["YAB_TEST_CEF_APP"] : nil
-            let app = testApp.map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL
-            let helper = app.appendingPathComponent("Contents/Frameworks/YabCore.app/Contents/MacOS/YabCore")
-            guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-                throw YabCoreError.transport("This dev app has no YabCore helper. Build with YAB_CEF=1.")
-            }
-            let child = Process()
-            child.executableURL = helper
-            let exit = try Self.configure(child, socket: socket)
-            let preparedPeer: NativePeerIdentity.PreparedLaunch?
-            if let diagnostic = originalCallerDiagnostic {
-                child.arguments?.append("--observe-original-caller")
-                if diagnostic.deadline { child.arguments?.append("--original-caller-deadline-gate") }
-                switch NativePeerIdentity.prepareDiagnosticLaunchResult(child) {
-                case .prepared(let prepared): preparedPeer = prepared
-                case .helperImageRefused:
-                    diagnostic.helperImageRefused = true
-                    throw YabCoreError.transport("Original diagnostic exact helper image refused")
-                case .unavailable: throw YabCoreError.transport("Original diagnostic static helper preparation unavailable")
-                }
-            } else { preparedPeer = NativePeerIdentity.prepareLaunch(child) }
-            OpenTrace.mark("chromium.helper.run")
-            try child.runValidated()
-            exit.launched(pid: child.processIdentifier)
-            let originalPeer = preparedPeer?.captureLaunched() // Actual same child, before the first await.
-            process = child
-            processExit = exit
-            originalCallerDiagnostic?.process = child
-            originalCallerDiagnostic?.witness = originalPeer
-            do {
-                if originalCallerDiagnostic != nil && originalPeer == nil {
-                    throw YabCoreError.transport("Original diagnostic child birth witness unavailable")
-                }
-                let until = Date().addingTimeInterval(Self.startAllowance)
-                while !FileManager.default.fileExists(atPath: socket) {
-                    guard child.isRunning, Date() < until else { throw YabCoreError.transport("YabCore did not start") }
-                    try await Task.sleep(nanoseconds: 5_000_000)
-                }
-                OpenTrace.mark("chromium.helper.socket")
-                let core = try await YabCoreClient.connect(path: socket, originalLaunch: originalPeer)
-                OpenTrace.mark("chromium.helper.hello")
-                await adopt(core, token: token)
-                originalCallerDiagnostic?.client = core
-                return core
-            } catch {
-                if child.isRunning { child.terminate() }
-                throw error
+            do { return try await launch(token: token) }
+            catch {
+                guard await startsAgain() else { throw error }
+                return try await launch(token: token)
             }
         }
         starting = task
         do { let core = try await task.value; starting = nil; return core }
         catch { starting = nil; exited(endedBy: nil, starting: true); throw error }
+    }
+
+    /// A helper that crashed before it was ready gets one more start, for the
+    /// pages waiting on it: macOS can free memory on a thread of its own while
+    /// the engine is still being loaded, and that ends the helper at random.
+    /// One that refused to start (its own exit) is not asked again.
+    private func startsAgain() async -> Bool {
+        guard let exit = processExit, let ended = await exit.end(within: .seconds(2)),
+              Self.crashedStarting(ended), mayRecover() else { return false }
+        let pid = process?.processIdentifier
+        LaunchJournal.record("core.start.again", child: pid)
+        Self.noteLoss(exit, pid: pid, endedBy: nil, starting: true, recovering: true)
+        process = nil
+        processExit = nil
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+        directory = nil
+        return true
+    }
+    /// SIGTERM and SIGKILL are someone ending it (Yab itself, macOS, the person).
+    nonisolated static func crashedStarting(_ end: ChildExit.End) -> Bool {
+        end.reason == .uncaughtSignal && end.status != SIGTERM && end.status != SIGKILL
+    }
+
+    private func launch(token: UUID) async throws -> YabCoreClient {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("yc-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        directory = dir
+        let socket = dir.appendingPathComponent("core.sock").path
+        // SwiftPM's synchronous AppKit host is outside an app bundle.
+        // Tests point to the exact CEF app assembled in this farm job.
+        let testApp = Store.unitTests ? ProcessInfo.processInfo.environment["YAB_TEST_CEF_APP"] : nil
+        let app = testApp.map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL
+        let helper = app.appendingPathComponent("Contents/Frameworks/YabCore.app/Contents/MacOS/YabCore")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw YabCoreError.transport("This dev app has no YabCore helper. Build with YAB_CEF=1.")
+        }
+        let child = Process()
+        child.executableURL = helper
+        let exit = try Self.configure(child, socket: socket)
+        let preparedPeer: NativePeerIdentity.PreparedLaunch?
+        if let diagnostic = originalCallerDiagnostic {
+            child.arguments?.append("--observe-original-caller")
+            if diagnostic.deadline { child.arguments?.append("--original-caller-deadline-gate") }
+            switch NativePeerIdentity.prepareDiagnosticLaunchResult(child) {
+            case .prepared(let prepared): preparedPeer = prepared
+            case .helperImageRefused:
+                diagnostic.helperImageRefused = true
+                throw YabCoreError.transport("Original diagnostic exact helper image refused")
+            case .unavailable: throw YabCoreError.transport("Original diagnostic static helper preparation unavailable")
+            }
+        } else { preparedPeer = NativePeerIdentity.prepareLaunch(child) }
+        OpenTrace.mark("chromium.helper.run")
+        try child.runValidated()
+        exit.launched(pid: child.processIdentifier)
+        let originalPeer = preparedPeer?.captureLaunched() // Actual same child, before the first await.
+        process = child
+        processExit = exit
+        originalCallerDiagnostic?.process = child
+        originalCallerDiagnostic?.witness = originalPeer
+        do {
+            if originalCallerDiagnostic != nil && originalPeer == nil {
+                throw YabCoreError.transport("Original diagnostic child birth witness unavailable")
+            }
+            let until = Date().addingTimeInterval(Self.startAllowance)
+            while !FileManager.default.fileExists(atPath: socket) {
+                guard child.isRunning, Date() < until else { throw YabCoreError.transport("YabCore did not start") }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            OpenTrace.mark("chromium.helper.socket")
+            let core = try await YabCoreClient.connect(path: socket, originalLaunch: originalPeer)
+            OpenTrace.mark("chromium.helper.hello")
+            await adopt(core, token: token)
+            originalCallerDiagnostic?.client = core
+            return core
+        } catch {
+            if child.isRunning { child.terminate() }
+            throw error
+        }
     }
 
     func attach(_ page: ChromiumPage, id: String) {
@@ -296,9 +332,43 @@ final class ChromiumProcess {
         buffered.forEach(page.receive)
         page.accessibilityAttached()
     }
+    /// A tab Yab works in out of sight, with no ChromiumPage. The helper asks
+    /// about its loads as about any tab's, and holds each until it is
+    /// answered: this one's are always let through.
+    func openHidden(profile: String, url: String = "about:blank", core: YabCoreClient) async throws -> String {
+        let id = try await core.createTab(profile: profile, url: url)
+        // Not this helper's any more: nothing of the tab will be heard here.
+        guard isCurrent(core) else { return id }
+        // What it asked before its name came back was kept with the rest.
+        let kept = early.filter { $0.tab == id }
+        early.removeAll { $0.tab == id }
+        hidden.insert(id)
+        kept.forEach { _ = receiveHidden($0, core) }
+        return id
+    }
+    private func receiveHidden(_ event: YabCoreEvent, _ core: YabCoreClient) -> Bool {
+        guard hidden.take(event) else { return false }
+        if let reply = ChromiumHiddenTabs.reply(to: event) {
+            Task { _ = try? await core.request("page.actionReply", params: reply) }
+        }
+        return true
+    }
+    /// The probe waits for OnBeforeClose without delivering it to the detached page.
+    func bufferedCloseForTesting(_ id: String) -> Bool {
+        Store.testing && early.contains { $0.tab == id && $0.name == "tab.closed" }
+    }
     func detach(_ id: String) {
         pages.removeValue(forKey: id)
         guard let client else { return }
+        if sources.closing(id, live: downloads.values.map(\.tabID)) {
+            // Blank, so a closed page plays and runs nothing; the transfer
+            // belongs to the download system, not the document.
+            Task { _ = try? await client.request("tab.navigate", params: ["tab": .string(id), "url": .string("about:blank")]) }
+            return
+        }
+        close(id, client)
+    }
+    private func close(_ id: String, _ client: YabCoreClient) {
         let ending = endingRenderers.removeValue(forKey: id)
         Task {
             await ending?.value
@@ -315,9 +385,22 @@ final class ChromiumProcess {
             self.endingRenderers[id] = nil
         }
     }
-    func keepDownload(_ download: ChromiumDownload) { downloads[download.remoteID] = download }
+    func keepDownload(_ download: ChromiumDownload) {
+        downloads[download.remoteID] = download
+        sources.resumed(download.remoteID)
+    }
     func forgetDownload(_ download: ChromiumDownload) {
         if downloads[download.remoteID] === download { downloads[download.remoteID] = nil }
+        release(download.tabID)
+    }
+    private func release(_ tab: String) {
+        guard sources.release(tab, live: downloads.values.map(\.tabID)), let client else { return }
+        close(tab, client)
+    }
+    /// The row of an interrupted file let go: nothing will resume it now.
+    func letGo(_ download: ChromiumDownload) {
+        sources.letGo(download.remoteID)
+        release(download.tabID)
     }
 
     private func receive(_ event: YabCoreEvent, from source: YabCoreClient, generation sourceGeneration: UUID) {
@@ -334,10 +417,20 @@ final class ChromiumProcess {
             download.receive(event.params)
             if event.params["complete"] == .bool(true) || event.params["canceled"] == .bool(true) || event.params["interrupted"] == .bool(true) {
                 downloads[id] = nil
+                if event.params["interrupted"] == .bool(true), event.params["resumable"] == .bool(true) {
+                    sources.rest(download.remoteID, tab: download.tabID)
+                }
+                release(download.tabID)
             }
             return
         }
         guard let id = event.tab else { return }
+        if receiveHidden(event, source) { return }
+        // A closed tab kept for its file: nothing of its page is anyone's.
+        if sources.held.contains(id) {
+            if event.name == "tab.closed" { sources.held.remove(id) }
+            return
+        }
         if event.name == "cookies.touched" {
             if let page = pages[id]?.value, let url = event.params["url"]?.string.flatMap(URL.init(string:)) {
                 page.cookiesTouched(url, mainFrame: event.params["main"] == .bool(true))
@@ -369,10 +462,11 @@ final class ChromiumProcess {
         nativeHooks = [:]
         process = nil
         processExit = nil
+        sources = DownloadSources()
         let lostDownloads = Array(downloads.values); downloads.removeAll()
         lostDownloads.forEach { $0.fail(YabCoreError.disconnected) }
         let live = pages.values.compactMap(\.value)
-        pages.removeAll(); early.removeAll(); adopting.removeAll()
+        pages.removeAll(); early.removeAll(); adopting.removeAll(); hidden = ChromiumHiddenTabs()
         let recover = mayRecover()
         LaunchJournal.record(recover ? "core.recovery.allowed" : "core.recovery.stopped", child: endedPID)
         live.forEach { $0.helperExited(recover: recover) }
@@ -582,5 +676,25 @@ final class ChildExit: @unchecked Sendable {
             let continuation = lock.withLock { waiting.removeValue(forKey: id) }
             continuation?.resume(returning: nil)
         }
+    }
+}
+
+/// The tabs Yab opened for its own work, which no page here answers for.
+struct ChromiumHiddenTabs {
+    private var ids = Set<String>()
+
+    mutating func insert(_ id: String) { ids.insert(id) }
+
+    /// True for an event of one of them: nobody else is to hear it.
+    mutating func take(_ event: YabCoreEvent) -> Bool {
+        guard let id = event.tab, ids.contains(id) else { return false }
+        if event.name == "tab.closed" { ids.remove(id) }
+        return true
+    }
+
+    /// The yes to a load the helper holds, or nil for anything else.
+    static func reply(to event: YabCoreEvent) -> [String: JSONValue]? {
+        guard event.name == "page.action", let id = event.tab, let token = event.params["request"]?.string else { return nil }
+        return ["tab": .string(id), "request": .string(token), "allow": .bool(true)]
     }
 }

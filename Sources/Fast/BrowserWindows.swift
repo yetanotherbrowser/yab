@@ -150,6 +150,8 @@ final class BrowserWindows: ObservableObject {
     private var quitting = false
     private var watches: [UUID: [NSObjectProtocol]] = [:]
     private var menuWatches: [UUID: Set<AnyCancellable>] = [:]
+    /// A closed window's watch for the end of its closing (endEventTurns).
+    private var closingWatches: [UUID: NSObjectProtocol] = [:]
     private var fullscreen: [UUID: WindowFullscreen] = [:]
 
     private init() {
@@ -313,7 +315,7 @@ final class BrowserWindows: ObservableObject {
     }
 
     /// A new window's size, where nothing else gives it one.
-    static let freshSize = CGSize(width: 1080, height: 730)
+    nonisolated static let freshSize = CGSize(width: 1080, height: 730)
 
     /// `space`: the one it opens in, as the Dock's menu asks; otherwise
     /// the space of the window it was asked from. `blank`: a Blank Window
@@ -384,6 +386,21 @@ final class BrowserWindows: ObservableObject {
         return normalBrowsers.last { window(for: $0)?.isVisible == true } ?? kept
     }
 
+    /// A new window follows the one it was asked from into full screen.
+    /// Not a window reopened (it keeps its own choice), a tab let go at a
+    /// spot (TearOff), or a private window, which never keeps full screen.
+    nonisolated static func opensInFullScreen(restoring: Bool, placed: Bool, purpose: BrowserWindowPurpose,
+                                              sourceFullscreen: Bool) -> Bool {
+        sourceFullscreen && !restoring && !placed && purpose == .normal
+    }
+
+    /// A private window is as large as the window it was asked from, unless
+    /// that one fills its screen.
+    nonisolated static func size(purpose: BrowserWindowPurpose, source: CGSize?, filling: Bool) -> CGSize {
+        guard purpose == .privateOnly, !filling, let source else { return freshSize }
+        return source
+    }
+
     /// `near`: the window it was asked from, the one in front if none.
     @discardableResult
     private func open(id: UUID, restoring: Bool, frame placed: NSRect? = nil, near: NSWindow? = nil, purpose: BrowserWindowPurpose = .normal) -> Browser {
@@ -398,7 +415,9 @@ final class BrowserWindows: ObservableObject {
             screens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
             fallback: (NSScreen.main ?? NSScreen.screens.first)?.frame ?? .zero,
             taken: entries.values.map { CGPoint(x: $0.window.frame.minX, y: $0.window.frame.maxY) },
-            open: max(entries.count - 1, 0), size: Self.freshSize)
+            open: max(entries.count - 1, 0),
+            size: Self.size(purpose: purpose, source: entries.values.contains { $0.window === source } ? source?.frame.size : nil,
+                            filling: source.map { $0.styleMask.contains(.fullScreen) || $0.isZoomed } ?? false))
         let window = BrowserWindow(contentRect: frame,
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -423,6 +442,14 @@ final class BrowserWindows: ObservableObject {
             WindowFrameAutosave.keep(window, name: frameName, restoring: restoring)
         }
         keepVisible(window)
+        // ⌘N in a window in full screen opens another in full screen, in a
+        // Space of its own that macOS slides to, as Arc does (#78). Without
+        // this the new window stood small over the full-screen one. Its
+        // WindowFullscreen enters once the window is on screen.
+        if Self.opensInFullScreen(restoring: restoring, placed: placed != nil, purpose: purpose,
+                                  sourceFullscreen: source.map(isSettledFullscreen) ?? false) {
+            Store.settings.set(true, forKey: "window.\(id.uuidString).fullscreen")
+        }
         register(window, for: browser)
         let added = !shown.open.contains(id)
         let reopened = shown.closed.contains(id)
@@ -471,6 +498,7 @@ final class BrowserWindows: ObservableObject {
             for token in watches.removeValue(forKey: id) ?? [] { NotificationCenter.default.removeObserver(token) }
             menuWatches[id] = nil
             fullscreen[id] = nil
+            endEventTurns(after: entry.window, id: id)
         } else {
             // Kept, and watched still: shown again, its window is the same
             // one, and the second close went unseen once these were let go.
@@ -482,6 +510,40 @@ final class BrowserWindows: ObservableObject {
         focusedID = order.last(where: { entries[$0]?.window.isVisible == true })
         menuRevision += 1
         save()
+    }
+
+    /// NSApplication's run loop empties its autorelease pool once per event,
+    /// after handling it. AppKit autoreleases a window as it closes it, and
+    /// again as its close animation ends, a moment later, when it reads its
+    /// list of windows; through its views the window holds its browser and
+    /// every page in it. All of it waited in the pool for the next event,
+    /// which a Yab in the background, or a window closed by a script or an
+    /// agent, does not get: the closed window stayed in memory until the
+    /// person next came back to Yab. An event of Yab's own after each of the
+    /// two ends the turn and empties the pool: after the close's own turn,
+    /// and once the window is out of sight, the animation over. AppKit hands
+    /// an application-defined event with no window to nothing.
+    private func endEventTurns(after window: NSWindow, id: UUID) {
+        Self.endEventTurn()
+        if let token = closingWatches.removeValue(forKey: id) { NotificationCenter.default.removeObserver(token) }
+        closingWatches[id] = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard window?.occlusionState.contains(.visible) != true else { return }
+                if let token = self?.closingWatches.removeValue(forKey: id) { NotificationCenter.default.removeObserver(token) }
+                Self.endEventTurn()
+            }
+        }
+    }
+
+    private static func endEventTurn() {
+        DispatchQueue.main.async {
+            guard let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                                 context: nil, subtype: 0, data1: 0, data2: 0) else { return }
+            NSApp.postEvent(event, atStart: false)
+        }
     }
 
     /// A unit test's window let go entirely, the first one too, which a

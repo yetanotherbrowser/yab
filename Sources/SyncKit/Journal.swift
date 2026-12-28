@@ -81,15 +81,26 @@ public final class Journal: @unchecked Sendable {
     }
 
     /// Changes made here that the server hasn't taken, with the version of
-    /// each that this device last had from it.
+    /// each that this device last had from it. A row that can't be read
+    /// doesn't count toward `limit`: enough of them first in the order hid
+    /// every change after them, and none of those ever went up.
     public func pending(limit: Int = 500, excluding collections: Set<String> = []) -> [(record: Record, version: Int64)] {
         queue.sync {
             let excluded = collections.sorted()
             let clause = excluded.isEmpty ? "" : " AND collection NOT IN (" + excluded.map { _ in "?" }.joined(separator: ",") + ")"
-            let values: [Any] = excluded.map { $0 as Any } + [Int64(limit)]
-            return rows("SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ?", values).compactMap { row in
-                decode(row[0]).map { ($0, (row[1] as? Int64) ?? 0) }
+            let sql = "SELECT body, version FROM records WHERE dirty = 1\(clause) ORDER BY collection, id LIMIT ? OFFSET ?"
+            var out: [(record: Record, version: Int64)] = []
+            var passed = 0
+            func take(_ row: [Any?]) -> Bool {
+                passed += 1
+                if let record = decode(row[0]) { out.append((record, (row[1] as? Int64) ?? 0)) }
+                return out.count < limit
             }
+            each(sql, excluded.map { $0 as Any } + [Int64(limit), Int64(0)], take)
+            // Some of them couldn't be read: the rest in one go, up to
+            // as many as are still wanted.
+            if passed == limit, out.count < limit { each(sql, excluded.map { $0 as Any } + [Int64(-1), Int64(limit)], take) }
+            return out
         }
     }
 
@@ -259,6 +270,46 @@ public final class Journal: @unchecked Sendable {
             out[id] = fields
         }
         return out
+    }
+
+    /// Records' last word from the files (`shown`) put as `fields`, nil for
+    /// one the files are taken never to have held: a row put back to what
+    /// it held before, or lost with its file, is no edit made here.
+    public func show(_ collection: String, _ records: [String: [String: Value]?]) throws {
+        guard !records.isEmpty else { return }
+        try queue.sync {
+            try transaction {
+                for (id, fields) in records {
+                    if let fields {
+                        try run("INSERT INTO shown (collection, id, fields) VALUES (?, ?, ?) ON CONFLICT (collection, id) DO UPDATE SET fields = excluded.fields",
+                                [collection, id, try JSONEncoder().encode(fields)])
+                    } else {
+                        try run("DELETE FROM shown WHERE collection = ? AND id = ?", [collection, id])
+                    }
+                }
+            }
+        }
+    }
+
+    /// What was held under a name on this device only (`hold`).
+    public func held(_ name: String) -> [String: [String: Value]]? {
+        queue.sync {
+            Journal.meta(db, "held." + name).flatMap { try? JSONDecoder().decode([String: [String: Value]].self, from: Data($0.utf8)) }
+        }
+    }
+
+    /// Records' fields kept under a name beside the journal, never sent; nil
+    /// lets them go.
+    public func hold(_ name: String, _ records: [String: [String: Value]]?) throws {
+        try queue.sync {
+            try transaction {
+                if let records {
+                    setMeta("held." + name, String(decoding: try JSONEncoder().encode(records), as: UTF8.self))
+                } else {
+                    try run("DELETE FROM meta WHERE key = ?", ["held." + name])
+                }
+            }
+        }
     }
 
     /// Records the files haven't drawn as the journal has them: one there
@@ -975,13 +1026,19 @@ public final class Journal: @unchecked Sendable {
     }
 
     private func rows(_ sql: String, _ values: [Any]) -> [[Any?]] {
+        var out: [[Any?]] = []
+        each(sql, values) { out.append($0); return true }
+        return out
+    }
+
+    /// Reads row by row for as long as `more` says so.
+    private func each(_ sql: String, _ values: [Any], _ more: ([Any?]) -> Bool) {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(statement) }
         bind(statement, values)
-        var out: [[Any?]] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            out.append((0..<sqlite3_column_count(statement)).map { column -> Any? in
+            let row = (0..<sqlite3_column_count(statement)).map { column -> Any? in
                 switch sqlite3_column_type(statement, column) {
                 case SQLITE_INTEGER: return sqlite3_column_int64(statement, column)
                 case SQLITE_BLOB:
@@ -991,8 +1048,8 @@ public final class Journal: @unchecked Sendable {
                 case SQLITE_TEXT: return sqlite3_column_text(statement, column).map { String(cString: $0) }
                 default: return nil
                 }
-            })
+            }
+            if !more(row) { return }
         }
-        return out
     }
 }

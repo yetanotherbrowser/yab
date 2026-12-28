@@ -1,3 +1,4 @@
+import OSLog
 import ImageIO
 import Combine
 import SwiftUI
@@ -1480,6 +1481,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     }
     /// One of those rows picked, for the picture.
     @ObservationIgnored var onImageAct: ((Tab, ImageAct, URL, Bool) -> Void)?
+    /// Copy Link to Highlight picked in the page's menu (HighlightLink).
+    @ObservationIgnored var onHighlightLink: ((Tab) -> Void)?
     @ObservationIgnored var onCapturePage: ((Tab) -> Void)?
     /// A picture's words put on the pasteboard from its menu.
     @ObservationIgnored var onPictureCopied: ((Tab) -> Void)?
@@ -2441,6 +2444,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 (self?.delegate as? Browser)?.newPrivateWindow(opening: url)
             }
         }
+        web.onHighlightLink = { [weak self] in
+            guard let self, HighlightLink.offered(on: self), let copy = self.onHighlightLink else { return nil }
+            return { copy(self) }
+        }
         web.onHideAt = { [weak self] point in
             guard let self else { return }
             self.page.runInYab("window.__yabVeil && window.__yabVeil.at(\(point.x), \(point.y))")
@@ -2957,30 +2964,32 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// an agent, a place, a manager, fills the page itself.
     func fill(user: String, password: String, agent: Bool = false, automatic: Bool = false, caret: Bool = false,
               proven: Bool = false, pickedName: UUID? = nil, done: ((Filled) -> Void)? = nil) {
-        guard builtPage != nil else { done?(.gone); return }
+        let log = Logger(subsystem: "dev.serafim.fast", category: "Fill")
+        guard builtPage != nil else { log.notice("fill: no page"); done?(.gone); return }
         let frame = caret ? fieldFrame : nil
         let target = frame.flatMap { Tab.url(of: $0.origin) } ?? address
         let origin = Tab.origin(of: target)
         let document = automatic ? fieldDocument : nil
         let identity = automatic ? fieldIdentity : nil
-        if automatic, document == nil || identity == nil { done?(.gone); return }
+        if automatic, document == nil || identity == nil { log.notice("fill: no field"); done?(.gone); return }
         Vault.proveToFill(on: target?.host()?.lowercased() ?? "", agent: agent, already: proven) { [weak self] proven in
             // Closed or put to sleep while it was asked: nothing to fill,
             // and whoever waits (an agent's sign-in) hears so. An agent's
             // sign-in holds the tab while it waits, so `self` being there
             // doesn't mean the tab is still open, and the page filled is
             // only ever the one already built, never a new one made here.
-            guard let self, !self.gone, !self.asleep, let web = self.builtPage else { done?(.gone); return }
+            guard let self, !self.gone, !self.asleep, let web = self.builtPage else { log.notice("fill: tab gone"); done?(.gone); return }
             switch proven {
             case .yes: break
-            case .no: done?(.refused); return
-            case .cannot: done?(.unasked); return
+            case .no: log.notice("fill: refused"); done?(.refused); return
+            case .cannot: log.notice("fill: unasked"); done?(.unasked); return
             }
             // Only into the page it was asked for: the same scheme, host
             // and port, so never over http when asked on https.
             guard Tab.origin(of: frame == nil ? self.address : self.fieldAddress) == origin,
                   (frame == nil) == (self.fieldFrame == nil)
             else {
+                log.notice("fill: origin or frame moved")
                 done?(.gone)
                 return
             }
@@ -2989,12 +2998,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                       !web.isHiddenOrHasHiddenAncestor, let window = web.window, window.isKeyWindow,
                       let responder = window.firstResponder as? NSView,
                       responder === web || responder.isDescendant(of: web)
-                else { done?(.gone); return }
+                else { log.notice("fill: automatic field moved"); done?(.gone); return }
             }
             if let pickedName {
                 guard let data = try? JSONEncoder().encode([pickedName.uuidString, user]),
                       let literal = String(data: data, encoding: .utf8) else { done?(.gone); return }
                 web.runInYab("window.__yabForms?.fillPickedName(...\(literal))") { result in
+                    log.notice("fill: picked name \(String(describing: result), privacy: .public)")
                     done?((result as? Bool) == true ? .filled : .gone)
                 }
                 return
@@ -3002,11 +3012,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             let script = Tab.fillScript(user: user, password: password, automaticDocument: document, automaticField: identity)
             guard let frame = self.fieldFrame, caret else {
                 web.runInYab(script) { result in
+                    log.notice("fill: page \(String(describing: result), privacy: .public) automatic \(automatic)")
                     done?((result as? Bool) == true ? .filled : .gone)
                 }
                 return
             }
             web.run(script, in: .yab, frame: frame) { result in
+                log.notice("fill: frame \(String(describing: try? result.get()), privacy: .public) automatic \(automatic)")
                 done?((try? result.get()) as? Bool == true ? .filled : .gone)
             }
         }
@@ -4457,6 +4469,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         return there.absoluteString == "about:blank" && pending == nil && address != nil
     }
 
+    /// Before a reload the person asked for themselves (Try Again, ⌘R): a
+    /// page that waits on the keychain has macOS ask once more. An agent's
+    /// or an extension's reload never brings that window up.
+    func askKeychainAgain() {
+        if failure == PageLoadFailure.needsKeychain { ChromiumSafeStorage.launch.askAgain() }
+    }
+
     /// Again from the network. A view that has lost its document is given
     /// the address back instead: there is nothing else for it to reload.
     func reload() {
@@ -4777,7 +4796,29 @@ final class Farewell: NSObject, WKNavigationDelegate {
         if preferences.responds(to: Self.pageCache) { preferences.setValue(false, forKey: "usesPageCache") }
         web.load(URLRequest(url: URL(string: "about:blank")!))
         trace("leave")
-        Self.after(1.5) { [weak self] in self?.trace("deadline"); self?.end() }
+        Self.after(1.5) { [weak self] in
+            guard let self, !self.ended else { return }
+            self.trace("deadline")
+            let pid = Browser.process(of: self.web)
+            self.end()
+            if let pid, let born = PageProcessLife.started(pid) { Self.endStuck(pid, born: born) }
+        }
+    }
+
+    /// A page that didn't even take the empty page is stuck in its own
+    /// script. Closing its view ended its process on macOS 26; macOS 27 only
+    /// asks the process to go, which a loop never hears, and it kept a core
+    /// busy under a tab that was closed (evals/golden/webkit_hung_close.py).
+    /// A second later it is ended by its pid, as `killContent` does, unless
+    /// another view is in it or WebKit won't say.
+    private static func endStuck(_ pid: Int32, born: UInt64) {
+        after(1) {
+            guard PageProcessLife.started(pid) == born, let all = PageProcesses.census() else { return }
+            if let process = all.first(where: { $0.pid == pid }) {
+                guard let views = process.views, views.isEmpty else { return }
+            }
+            PageProcessLife.end(pid, born: born)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -5011,7 +5052,7 @@ final class PageTip {
 
     /// The page's tip as WebKit has it now, empty for none.
     private var now: String {
-        guard let page, PageTip.can else { return "" }
+        guard let page, PageTip.can, !PageBehind.shared.quiet else { return "" }
         typealias Ask = @convention(c) (AnyObject, Selector, NSView, Int, NSPoint, UnsafeMutableRawPointer?) -> Unmanaged<NSString>?
         let ask = unsafeBitCast(class_getMethodImplementation(WKWebView.self, PageTip.ask), to: Ask.self)
         let said = ask(page, PageTip.ask, page, 0, .zero, nil)?.takeUnretainedValue() as String? ?? ""

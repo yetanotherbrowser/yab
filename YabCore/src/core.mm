@@ -161,6 +161,14 @@ struct Profile { CefRefPtr<CefRequestContext> context; bool privateMode = false;
 #else
 #define YABCORE_NATIVE_TAB_MODEL 0
 #endif
+// Chrome's extension action state read in the browser process, and told
+// when it changes (cef-patches/0091): no DevTools session on the worker,
+// which Chrome never stops while one is attached.
+#if defined(CEF_YAB_EXTENSION_ACTION_STATE_VERSION) && defined(CEF_YAB_EXTENSION_ACTION_CHANGED_VERSION) && CEF_API_ADDED(CEF_EXPERIMENTAL)
+#define YABCORE_NATIVE_ACTION_STATE 1
+#else
+#define YABCORE_NATIVE_ACTION_STATE 0
+#endif
 struct Tab {
   std::deque<std::shared_ptr<QueuedKeyboardEvent>> keyboard;
   std::string healthToken, healthFrame;
@@ -232,6 +240,8 @@ struct Tab {
   int capturing = 0;
   // A hide that came while a picture was in flight: run once it is taken.
   bool clearAfterCapture = false;
+  // A tab.discard that came while such a hide was held: run after it (DiscardTab).
+  NSString* discardAfterCapture = nil;
   NSDictionary* textState = nil;
   NSString* closeOwner = nil;
   NSString* closeWireRequest = nil;
@@ -651,6 +661,7 @@ static void CancelPending(int browser, NSString* reason) {
 static bool PushDoorEvent(Tab& tab, NSString* method, NSDictionary* params);
 static bool DevToolsMessage(CefRefPtr<CefBrowser> browser, NSDictionary* message);
 static void DevToolsClosed(const std::string& tab);
+static Tab* DevToolsOwner(const std::string& front);
 class Observer : public CefDevToolsMessageObserver {
  public:
   bool OnDevToolsMessage(CefRefPtr<CefBrowser> browser, const void* bytes, size_t size) override {
@@ -932,6 +943,7 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
     // popup delegate closes its unreserved Window without adding the view;
     // CreateBrowser then dereferences that view's missing widget.
     auto t = Find(b);
+    if (t && t->devToolsFrontend && !t->closing) t = DevToolsOwner(t->id);
     if (t && !t->internal && !t->closing && !t->devToolsFrontend)
       Event(@"page.devToolsCommand", t, @{@"action": @(action)});
     return true;
@@ -1113,6 +1125,7 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
         if (i->first.rfind(id + "|", 0) == 0) i = authAttempts.erase(i); else ++i;
       }
       CancelPrintFind(*t, @"Tab closed"); nativeFinds.erase(id); MediaForget(id);
+      if (NSString* held = t->discardAfterCapture) { t->discardAfterCapture = nil; Reply(held, nil, @"Tab closed"); }
       t->observer = nullptr; t->browser = nullptr; t->window = nullptr; t->view = nullptr;
       tabs.erase(id); ForgetReadPage(id);
     }
@@ -1614,8 +1627,12 @@ static std::shared_ptr<QueuedKeyboardEvent> TakeKeyboard(Tab& tab, NSEvent* even
   tab.keyboard.erase(tab.keyboard.begin(), std::next(found));
   return entry;
 }
+// Keys of another app's Edit shortcuts already run as their commands: their
+// key-ups go nowhere either, as a menu's never reach the page.
+static std::set<unsigned short> foreignEdits;
 static NSEvent* DispatchPageKeyboard(NSEvent* event) {
   Tab* target = nullptr;
+  bool foreign = false;
 #if YABCORE_EXTENSION_HOOKS
   for (auto& [token, popup] : nativePopupInputs) {
     if (popup.native == event.window) { target = &popup; break; }
@@ -1636,6 +1653,7 @@ static NSEvent* DispatchPageKeyboard(NSEvent* event) {
     for (auto& [id, tab] : tabs) {
       if (tab.externallyHosted && tab.focused && tab.visible && !tab.closing && tab.native && tab.browser) { target = &tab; break; }
     }
+    foreign = target != nullptr;
     if (target && getenv("YAB_PROBE") && *getenv("YAB_PROBE"))
       fprintf(stderr, "YabCore keyboard from another app: %lu characters to %s\n", (unsigned long)event.characters.length, target->id.c_str());
   }
@@ -1656,6 +1674,23 @@ static NSEvent* DispatchPageKeyboard(NSEvent* event) {
     if (delivery) {
       delivery->canceled = {};
       if (delivery->edit) { delivery->edit(); return nil; }
+    }
+    // A text expander (Raycast, register 2838) deletes its keyword and
+    // presses ⌘V here, the process of the field it was handed. As a key the
+    // page only saw a V; the view's own Edit command pastes, as a Chromium browser's menu
+    // and the action popup's (kind "edit") do. Its backspaces went to the
+    // view before it, and the paste is ordered after them on the renderer.
+    if (foreign && event.type == NSEventTypeKeyUp && foreignEdits.erase(event.keyCode)) return nil;
+    if (foreign && event.type == NSEventTypeKeyDown) {
+      NSString* command = ForeignEditCommand(event.keyCode, event.charactersIgnoringModifiers, event.modifierFlags);
+      SEL action = command ? NSSelectorFromString([command stringByAppendingString:@":"]) : nullptr;
+      if (action && [view respondsToSelector:action]) {
+        if (getenv("YAB_PROBE") && *getenv("YAB_PROBE"))
+          fprintf(stderr, "YabCore keyboard from another app: %s to %s\n", command.UTF8String, tab.id.c_str());
+        if (!event.isARepeat) foreignEdits.insert(event.keyCode);
+        ((void (*)(id, SEL, id))objc_msgSend)(view, action, nil);
+        return nil;
+      }
     }
     NSEvent* native = delivery && delivery->native ? delivery->native : event;
     if (getenv("YAB_PROBE") && *getenv("YAB_PROBE") && event.type == NSEventTypeKeyDown &&
@@ -1957,7 +1992,11 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
       NSEvent* event = [NSEvent enterExitEventWithType:NSEventTypeMouseExited location:point
         modifierFlags:flags timestamp:Now() windowNumber:w.windowNumber context:nil
         eventNumber:0 trackingNumber:0 userData:nullptr];
-      [view mouseExited:event];
+      // An exit's point is outside the page, so Chromium's view "ignores" it:
+      // it passes on the first one as a leave and swallows every later one
+      // until a move reaches the view. Moves go through CDP, never the view,
+      // so only the first leave cleared the page's hover.
+      PointerLockDeliver(view, event);
     } else {
       CefMouseEvent event;
       event.x = static_cast<int>(x); event.y = static_cast<int>(y);
@@ -2311,6 +2350,20 @@ static void Request(NSDictionary* request) {
   if (NativeSwitchGroupRequest(method, p, id)) return;
   if (LifecycleBatchRequest(method, p, id)) return;
   auto found = tabs.find(Key(S(p, @"tab")));
+  // IDs are allocated monotonically and never reused in this helper. Only a
+  // previously issued ID absent from the map has no document left to ask.
+  // An unready or closing entry might still own a live document.
+  if (found == tabs.end() && [method isEqual:@"tab.close.prepare"] &&
+      [p[@"reportAbsent"] isEqual:@YES]) {
+    NSString* remote = S(p, @"tab");
+    NSString* owner = S(p, @"owner");
+    NSInteger number = [remote hasPrefix:@"tab-"] ? [remote substringFromIndex:4].integerValue : 0;
+    if (number > 0 && number <= tabSequence && [remote isEqual:[NSString stringWithFormat:@"tab-%ld", (long)number]] &&
+        owner.length && owner.length <= 128) {
+      Reply(id, @{@"version": @1, @"phase": @"absent", @"tab": remote, @"owner": owner});
+      return;
+    }
+  }
   const bool resetTouch = [method isEqual:@"input.resetTouch"];
   if (found == tabs.end() || !found->second.browser || (found->second.closing && !resetTouch)) { Reply(id, nil, @"Unknown or unready tab"); return; }
   Tab& t = found->second;
@@ -2824,6 +2877,11 @@ class App : public CefApp, public CefBrowserProcessHandler {
   void OnExtensionConsent(CefRefPtr<CefBrowser> b, CefRefPtr<CefDictionaryValue> request, CefRefPtr<CefExtensionConsentCallback> callback) override { NativeConsentRequest(Find(b), request, callback); }
   void OnExtensionConsentWithdrawn(const CefString& request) override { NativeConsentWithdrawn(request.ToString()); }
 #endif
+#if YABCORE_NATIVE_ACTION_STATE
+  void OnExtensionActionChanged(CefRefPtr<CefBrowser> b, const CefString& extension, const CefString& profilePath) override {
+    NativeActionChanged(b, Str(extension), Str(profilePath));
+  }
+#endif
 #if YABCORE_EXTENSION_DESKTOP_MEDIA
   void OnExtensionDesktopMedia(CefRefPtr<CefBrowser> b, CefRefPtr<CefDictionaryValue> request,
                                CefRefPtr<CefExtensionDesktopMediaCallback> callback) override {
@@ -3073,7 +3131,15 @@ class App : public CefApp, public CefBrowserProcessHandler {
       id watch = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
           usingBlock:^(NSNotification* note) {
         if (![note.object isKindOfClass:NSWindow.class]) return;
-        auto changed = ^{ ++windowNotifications; PollHurry(); };
+        const bool closing = [note.name isEqual:NSWindowWillCloseNotification];
+        [[maybe_unused]] const int number = (int)[(NSWindow*)note.object windowNumber];
+        auto changed = ^{
+          ++windowNotifications; PollHurry();
+          if (!closing) return;
+#if YABCORE_EXTENSION_HOOKS
+          NativePopupWindowClosing(number);
+#endif
+        };
         if (NSThread.isMainThread) changed();
         else dispatch_async(dispatch_get_main_queue(), changed);
       }];

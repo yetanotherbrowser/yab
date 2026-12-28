@@ -14,11 +14,12 @@
 #include INPUT_GESTURE
 #include "../src/input_view.h"
 #include "keyboard_event.h"
+#include "touch_line.h"
 #include "key_commands.h"
 
 static int nativePastes = 0;
 static int inserted = 0, marked = 0, unmarked = 0, mouseEvents = 0, keyEvents = 0;
-static std::function<void()> onInsert, onKey;
+static std::function<void()> onInsert, onKey, onExit;
 static NSEvent* lastKey;
 @interface RenderWidgetHostViewCocoa : NSView
 @end
@@ -34,6 +35,7 @@ static NSEvent* lastKey;
 - (void)rightMouseDown:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDown); ++mouseEvents; }
 - (void)rightMouseUp:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseUp); ++mouseEvents; }
 - (void)rightMouseDragged:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDragged); ++mouseEvents; }
+- (void)mouseExited:(NSEvent*)event { assert(event.type == NSEventTypeMouseExited); if (onExit) onExit(); }
 - (void)insertText:(id)text replacementRange:(NSRange)range {
   assert([text isKindOfClass:NSString.class]); ++inserted;
   if (onInsert) onInsert();
@@ -79,6 +81,7 @@ struct Tab {
   bool focused = false, visible = false;
   uint64_t documentGeneration = 0;
   yabcore::PageZoomCache zoomRead;
+  yabcore::TouchLine touch;
   // Pointer lock (pointer_lock.inc, R2472): Input() reads these. The fixture's
   // pages never lock, so they stay at core.mm's defaults.
   bool pointerLocked = false, pointerPointKnown = false;
@@ -140,6 +143,9 @@ static InputApplication* fixtureApplication;
 static void ScriptRequest(Tab&, NSString* name, NSDictionary* arguments, NSString* request) {
   ++commands; method = name; params = arguments; Reply(request);
 }
+// No touch can reach a transport without a live host. The state machine
+// itself is exercised in touch_line_test.cc.
+[[maybe_unused]] static void TouchPump(const std::string&) { std::abort(); }
 #include INPUT_HELPERS
 #include INPUT_FUNCTION
 
@@ -193,6 +199,14 @@ int main(int argc, char**) { @autoreleasepool {
     @"dragEnter", @"dragOver", @"drop", @"dragCancel", @"dragIntercept"];
   for (bool emptyHost : {false, true}) {
     popup.browser = emptyHost ? std::make_shared<Browser>() : nullptr;
+#if INPUT_HAS_TOUCH
+    for (NSString* kind in @[@"touchStart", @"touchMove", @"touchEnd", @"touchCancel"]) {
+      Send(popup, kind, false, @{@"gesture": @1});
+      Check(replies == 1 && [error isEqual:@"Page input browser not ready"] &&
+            !commands && !health && popup.touch.waiting.empty(),
+            "touch without a browser or host replies once and queues nothing");
+    }
+#endif
     for (NSString* kind in browserKinds) {
       Send(popup, kind);
       Check(replies == 1 && [error isEqual:@"Page input browser not ready"] && commands == 0 && health == 0,
@@ -373,6 +387,21 @@ int main(int argc, char**) { @autoreleasepool {
   }
   page.externallyHosted = false; Send(page, @"mouseLeave");
   Check(replies == 1 && !error && page.browser->host->leaves == 1 && !commands, "live CEF mouseLeave delivered");
+  // Chromium's view as it treats an exit (RenderWidgetHostViewCocoa
+  // -mouseEvent:): a point outside it is ignored, and only the first ignored
+  // event becomes a leave. Page moves go through CDP and never reset that.
+  int viewLeaves = 0; bool viewIgnored = false;
+  onExit = [&] {
+    if (!pointerLockDelivering) { if (!viewIgnored) ++viewLeaves; viewIgnored = true; return; }
+    viewIgnored = false; ++viewLeaves;
+  };
+  page.externallyHosted = true;
+  for (int i = 1; i <= 3; ++i) {
+    Send(page, @"mouseMove");
+    Send(page, @"mouseLeave", false, @{@"x": @-5});
+    Check(replies == 1 && !error && viewLeaves == i && !commands, "every hosted mouseLeave reaches the page, not only the first");
+  }
+  onExit = nullptr; page.externallyHosted = false;
   onInsert = [] { tabs.erase("page"); };
   Send(tabs.at("page"), @"text");
   Check(replies == 1 && [error isEqual:@"Page input target is no longer live"] && !health && tabs.empty(),

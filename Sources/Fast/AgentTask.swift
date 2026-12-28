@@ -111,7 +111,10 @@ enum TaskWords {
         if ["dark mode", "light mode"].contains(text) { return true }
         if undoRequest(text) { return true }
         let first = words[0].trimmingCharacters(in: .punctuationCharacters)
-        let verbs: Set<String> = ["turn", "set", "enable", "disable", "change", "add", "connect", "reconnect", "disconnect", "create", "rename", "move", "pin", "unpin", "hide", "show", "make", "keep"]
+        let field = text.contains("command bar") || text.contains("omnibox") || text.contains("field style") || text.contains("field size")
+            || (words.contains("field") && words.contains(where: { ["full", "compact", "arc"].contains($0) }))
+        var verbs: Set<String> = ["turn", "set", "enable", "disable", "change", "add", "connect", "reconnect", "disconnect", "create", "rename", "move", "pin", "unpin", "hide", "show", "make", "keep"]
+        if field { verbs.formUnion(["switch", "use"]) }
         let asking = ["can", "could"].contains(first)
         guard verbs.contains(first) || (asking && words.dropFirst().contains(where: { verbs.contains($0) })) else { return false }
         // Every setting native_apply can change (NativeSetting.all), by the
@@ -127,7 +130,7 @@ enum TaskWords {
                         // Energy Saver (EnergySaver), as a Chromium browser and macOS name it.
                         "energy saver", "battery saver", "power saving", "battery",
                         "recent here", "pin hover", "favorite hover", "pin previews", "favorite previews"]
-        return subjects.contains { text.contains($0) }
+        return field || subjects.contains { text.contains($0) }
     }
 
     static func undoRequest(_ text: String) -> Bool {
@@ -295,7 +298,7 @@ extension Agents {
             Decide where the work belongs. What is about this page itself (reading it, clicking or filling in it) \
             you do in that tab. What needs other pages (finding, comparing, looking things up) you do in tabs of \
             your own: open them with `open`, several at once when you compare. Do not use another user tab \
-            just because its URL or domain matches. \(Agents.closeTabsLine)
+            just because its URL or domain matches. \(Agents.closeTabsLine) \(Agents.routinesLine)
             \(Agents.boostHint)
             If you open tabs of your own, call `name` right away with two to four words for the task. \
             \(browser.prefs.agentsAsking == .bypass ? Agents.bypassLine : Agents.askFirstLine)
@@ -367,6 +370,8 @@ extension Agents {
     /// The user's tabs are theirs to close: only when they ask, through
     /// Yab's own action, so Undo brings them back (docs/agent-asks.md).
     static let closeTabsLine = "When the user asks you to close their tabs (all of a site's, the duplicates, the ones they haven't used in a week), find them in `native_context`'s tabs (`url`, `duplicateOf`, `lastUsed`) and close them with `native_apply` `tabs.close`, all in one call; pinned and kept ones only if they named those. Never ask first, whatever the count (up to 50 per call; split a larger set into calls): closing is undoable. Then answer in plain words, like “Closed 9 YouTube tabs.”, with no list and no Undo of your own: Yab's corner notice and ⌘Z bring them back. `close` is only for tabs you opened."
+    /// A routine is the user's; an agent lists and changes one when asked.
+    static let routinesLine = "When the user asks about their routines (tasks that run on a schedule), or to stop, pause, reschedule, rename, rewrite or delete one, find it in `native_context`'s `routines` by meaning, not exact words, and change it with `native_apply` `routine.set` or `routine.delete`, target kind `routine`. \u{201C}Stop\u{201D} means pause (`on` false), with `stopRun` when it is running now; delete only when they say delete. Ask which one only when two fit. Never send them to Settings for it."
     static let askFirstLine = "Before anything that pays, sends, books or deletes, stop and ask with `ask`, saying what would happen."
 
     /// A task in tabs of its own, as it is asked: your words, what it was
@@ -379,7 +384,7 @@ extension Agents {
         when the same URL or domain is already open. Only inspect or work in an existing user tab when \
         the user explicitly refers to it or gives it as the task's target; a site name or URL alone is \
         not that request. Do not search the user's tabs by domain to choose where to work: their pins \
-        and open tabs may hold unfinished work. \(Agents.closeTabsLine) Leave the user's other tabs as they are\(pointed ? ", except the ones named above: read them, and what is about them themselves (clicking or filling in them) do there" : "").
+        and open tabs may hold unfinished work. \(Agents.closeTabsLine) \(Agents.routinesLine) Leave the user's other tabs as they are\(pointed ? ", except the ones named above: read them, and what is about them themselves (clicking or filling in them) do there" : "").
         Right away, call `name` with two to four words for the task. Once you know how many places or steps it \
         takes, call `name` again with `progress` too, like "4 of 10", nothing longer, and again as that moves.
         If the words can be read two ways and that changes the answer, ask once, at the start, with `ask` and two \
@@ -409,14 +414,16 @@ extension Agents {
     /// `given`: what went with the words (ChatAttachment.said), said after
     /// them, not inside the quote of their own words. `about`: the tabs
     /// among it, which make the message theirs, not the earlier work's.
-    func refine(_ session: Session, _ words: String, given: String = "", about tabs: [Tab] = []) {
-        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return }
+    func refine(_ session: Session, _ text: String, given: String = "", about tabs: [Tab] = [],
+                labels: [String] = [], attachments: [ChatAttachment] = []) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        let words = trimmed.isEmpty ? ChatAttachment.noWords : trimmed
         if !session.result.isEmpty { session.earlier = session.result }
         session.progress = "Updating"
         session.read = false
         session.asked.append(words)
-        session.saying.append(words)
+        session.stageFollowUp(text, labels: labels, attachments: attachments)
         // Without tabs, files, quotes and mail go in as they always did.
         let quoted = tabs.isEmpty ? given + words : words
         let prompt = !tabs.isEmpty ? Agents.aboutTabsPrompt(words, given: given, bypass: browser?.prefs.agentsAsking == .bypass) : """

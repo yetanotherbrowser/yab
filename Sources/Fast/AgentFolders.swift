@@ -261,18 +261,16 @@ extension Agents {
         return tabs.filter { $0.agent != nil && self.root(of: $0.agent) == root }
     }
 
-    /// The browser holding `id`'s work tabs when acting from `browser`:
-    /// its live browsing window, any open normal window holding its tabs,
-    /// or the live normal fallback when the chat lives in a private window.
+    /// Done follows a task's recorded browsing window. Without one, the
+    /// same task can have tabs in several windows. Only a private chat
+    /// needs to look elsewhere, since its work tabs open in a normal window.
     func tabBrowser(of id: String, from browser: Browser) -> Browser {
         if let origin = browsingWindow(of: id) { return BrowserWindows.shared.live(origin) }
+        guard browser.windowPurpose == .privateOnly else { return browser }
         if let holder = BrowserWindows.shared.browsers.first(where: { $0.windowPurpose != .privateOnly && !leftovers(id, among: $0.tabs).isEmpty }) {
             return holder
         }
-        if browser.windowPurpose == .privateOnly, let fallback = self.browser.map({ BrowserWindows.shared.live($0) }) {
-            return fallback
-        }
-        return browser
+        return self.browser.map { BrowserWindows.shared.live($0) } ?? browser
     }
 
     /// Done, pressed in a finished task's chat: the column goes, and the
@@ -577,7 +575,10 @@ final class Folders: ObservableObject {
     private func work(again: Bool = true) {
         guard let browser else { return }
         settle(browser)
-        let tasks = Folders.tasks(in: browser.tabs, rowed: true)
+        // The agents' row is only in the column: across the top their tabs
+        // have their folders, or nothing would stand for them.
+        let rowed = browser.prefs.sidebar
+        let tasks = Folders.tasks(in: browser.tabs, rowed: rowed)
         let yours = Folders.nests(in: browser.tabs)
         // Empty ones: this space's, less any a tab has since gone into.
         var empty = emptyBySpace[browser.spaceID] ?? []
@@ -651,7 +652,7 @@ final class Folders: ObservableObject {
         // The tabs the agents' row stands for (AgentRow): out of sight as
         // a folded space's kept are, the one on screen and one asking too,
         // since the row is that tab then.
-        if AgentRow.on {
+        if rowed, AgentRow.on {
             for tab in browser.tabs where placed[tab.id] == nil && AgentRow.holds(tab) && tucking.insert(tab.id).inserted { hidden += 1 }
         }
         tucked = hidden

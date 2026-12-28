@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import Testing
 @testable import Fast
 
@@ -64,6 +65,53 @@ struct McpToolsTests {
         let got = McpRun.run("const t = tab('ab12'); try { t.click('e9') } catch (e) { console.log('caught: ' + e.message) } t.click('e9')") { tools.call($0, $1) }
         #expect(got["isError"] as? Bool == true)
         #expect(Self.text(got).contains("caught: stale ref e9"))
+    }
+
+    /// Feedback 3483: `t.scroll(…).catch(…)` was "catch is not a function".
+    @Test func aScrollIsAPromiseThatHasAlreadyRun() {
+        let tools = Tools()
+        let got = McpRun.run("const t = tab('ab12'); t.scroll(null, 300).catch(() => {}); const a = await t.scroll('e4'); t.click('e3'); console.log(t.scroll(null)); return a") { tools.call($0, $1) }
+        #expect(got["isError"] as? Bool == false)
+        #expect(Self.text(got).components(separatedBy: "Nothing on the page changed.").count == 3)
+        #expect(tools.calls.map(\.0) == ["scroll", "scroll", "click", "scroll"])
+        #expect(tools.calls[0].1["ref"] == nil && tools.calls[1].1["ref"] as? String == "e4")
+    }
+
+    @Test func aFailedScrollThrowsAsEveryStepDoes() {
+        let got = McpRun.run("tab('ab12').scroll('e9'); console.log('went on')") { _, _ in
+            ["content": [["type": "text", "text": "stale ref e9, take a new snapshot"]], "isError": true]
+        }
+        #expect(got["isError"] as? Bool == true)
+        #expect(Self.text(got).contains("stale ref e9") && !Self.text(got).contains("went on"))
+    }
+
+    @Test func anEmptyRefIsNotCalledStale() throws {
+        for script in [AgentPage.act, AgentFiles.opener] {
+            let js = try #require(JSContext())
+            js.setObject("", forKeyedSubscript: "ref" as NSString)
+            js.evaluateScript("(async () => {\(script)\n})().then(v => { globalThis.said = v.error })")
+            let said = js.objectForKeyedSubscript("said")?.toString() ?? ""
+            #expect(said.hasPrefix("the ref is empty"), "\(said)")
+        }
+    }
+
+    @Test func theTabListIsShortUnlessAskedForAll() {
+        let long = "https://ads.example/manager?" + String(repeating: "x", count: 200)
+        var tabs: [[String: Any]] = (0..<260).map { ["id": "t\($0)", "whose": "user", "title": "Ad \($0)", "url": long] }
+        tabs.append(["id": "mine", "whose": "yours", "title": "Mine", "url": "https://a.example/"])
+        tabs.append(["id": "front", "whose": "user", "active": true, "title": "Roadmap", "url": "https://b.example/", "visible": false, "space": "Work"])
+        let short = Mcp.tabList(tabs, [:]).components(separatedBy: "\n")
+        #expect(short.count == 51)
+        #expect(short[0] == "mine [yours] Mine, https://a.example/")
+        #expect(short[1] == "front [user] (in front) (parked) (space: Work) Roadmap, https://b.example/")
+        #expect(short[2].count < 120 && short[2].hasSuffix("…"))
+        #expect(short[50].hasPrefix("… 212 more."))
+        #expect(Mcp.tabList(tabs, ["match": "road B.example"]) == short[1])
+        #expect(Mcp.tabList(tabs, ["match": "nothing here"]) == "No tab matches; 262 open.")
+        #expect(Mcp.tabList(tabs, ["limit": 3]).components(separatedBy: "\n").count == 4)
+        let all = Mcp.tabList(tabs, ["full": true])
+        #expect(all.components(separatedBy: "\n").count == 262 && all.contains(long))
+        #expect(Mcp.tabList([], [:]) == "No tabs.")
     }
 
     @Test func coordinateAndRefDragsUseTheSameTool() {
@@ -144,6 +192,97 @@ struct McpToolsTests {
         #expect((Wire.ask(new, ["do": "agent-eval"])["error"] as? String ?? "").contains("doesn't know eval"))
         // What it knows passes as it came.
         #expect(Wire.ask(old, ["do": "app-status"])["build"] as? String == "202609251159")
+    }
+
+    /// A browser that takes the call and never answers (2026-12-20: its
+    /// main thread stopped, so even the bench's own late answer never came)
+    /// is called silent in the time given, not waited on forever; the next
+    /// call looks for a few seconds only; and once it answers again, calls
+    /// go through as before.
+    @Test func aSilentBrowserIsAnsweredForInTime() throws {
+        let browser = try SilentBrowser()
+        defer { browser.stop() }
+        var start = Date()
+        let first = Wire.ask(browser.path, ["do": "agent-tabs"], within: 0.5)
+        #expect(Date().timeIntervalSince(start) < 3)
+        #expect((first["error"] as? String ?? "").hasPrefix("no answer within"))
+        #expect((first["error"] as? String ?? "").contains("isn't responding"))
+        // Silent last time: a quick look, not the call's whole patience.
+        start = Date()
+        let second = Wire.ask(browser.path, ["do": "open", "url": "https://example.com"])
+        #expect(Date().timeIntervalSince(start) < Wire.quickLook + 2)
+        #expect((second["error"] as? String ?? "").hasPrefix("no answer within"))
+        // Awake again: the look passes and the call is made.
+        browser.wake()
+        let third = Wire.ask(browser.path, ["do": "agent-tabs"], within: 2)
+        #expect(third["error"] == nil)
+        #expect(third["tabs"] as? [Any] != nil)
+    }
+
+    /// The bench's patience, which `yab mcp` waits past: a number as Swift
+    /// writes it counts as one from JSON.
+    @Test func patienceFollowsTheVerb() {
+        #expect(Bench.patience(["do": "open", "url": "https://example.com"]) == 25)
+        #expect(Bench.patience(["do": "wait", "id": "ab12", "seconds": 20]) == 25)
+        #expect(Bench.patience(["do": "handoff-wait", "seconds": 1]) == 6)
+        #expect(Bench.patience(["do": "agent-wait", "seconds": 300]) == 65)
+        #expect(Bench.patience(["do": "app-import"]) == 600)
+        #expect(Bench.patience(["do": "app-import", "check": true]) == 25)
+        #expect(Bench.patience(["do": "applescript"]) == 90)
+    }
+
+    /// Takes every call; answers none until woken, then answers each with
+    /// an empty list of tabs (app-status with its pid).
+    final class SilentBrowser: @unchecked Sendable {
+        let path = NSTemporaryDirectory() + "yab-silent-\(UUID().uuidString.prefix(8)).sock"
+        private let fd: Int32
+        private let lock = NSLock()
+        private var awake = false
+        private var held: [Int32] = []
+
+        init() throws {
+            let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+            fd = sock
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let room = MemoryLayout.size(ofValue: address.sun_path)
+            let path = self.path
+            withUnsafeMutablePointer(to: &address.sun_path) { sun in
+                sun.withMemoryRebound(to: CChar.self, capacity: room) { _ = strlcpy($0, path, room) }
+            }
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            try #require(bound == 0 && listen(sock, 8) == 0)
+            Thread { [self] in
+                while true {
+                    let peer = accept(sock, nil, nil)
+                    guard peer >= 0 else { return }
+                    var line = Data(), byte: UInt8 = 0
+                    while read(peer, &byte, 1) == 1, byte != 0x0A { line.append(byte) }
+                    lock.lock()
+                    let answering = awake
+                    if !answering { held.append(peer) }
+                    lock.unlock()
+                    guard answering else { continue }
+                    let asked = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+                    let reply: [String: Any] = asked?["do"] as? String == "app-status" ? ["pid": 1] : ["tabs": [Any]()]
+                    var out = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
+                    out.append(0x0A)
+                    _ = out.withUnsafeBytes { write(peer, $0.baseAddress, $0.count) }
+                    close(peer)
+                }
+            }.start()
+        }
+
+        func wake() { lock.lock(); awake = true; lock.unlock() }
+
+        func stop() {
+            lock.lock(); let peers = held; held = []; lock.unlock()
+            peers.forEach { close($0) }
+            close(fd)
+            unlink(path)
+        }
     }
 
     /// A browser on a socket of its own, for a few calls: it answers

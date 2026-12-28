@@ -16,6 +16,7 @@ struct NativeSetting {
     /// Read only the registered persisted value, without constructing a new
     /// Preferences object (whose initializer also migrates unrelated settings).
     var saved: NativeValue? {
+        if id == "field-size" { return .string(FieldStyle.read(from: Store.settings).rawValue) }
         let keys = ["theme": "look", "sidebar": "sidebar", "tab-icons": "tabs.glyph", "density": Density.key, "address-bar": "addressbar",
                     "full-url": "addressbar.full-url", "peek-address": "peek.address", "bookmarks-bar": "bookmarks.bar", "window": "backdrop",
                     "page-zoom": "pages.zoom", "warn-quit": "quit.warn", "sleep": "tabs.sleep",
@@ -233,6 +234,7 @@ struct NativeSetting {
         boolean("pin-recent-hover", "Show recent pages on pin hover", \.pinRecentHover),
         choice("tab-icons", "Tab icons", \.glyph, values: Glyph.allCases.map(\.rawValue)),
         choice("density", "Density", \.density, values: Density.allCases.map(\.rawValue)),
+        choice("field-size", "Field (command bar style)", \.fieldStyle, values: FieldStyle.allCases.map(\.rawValue)),
         boolean("address-bar", "Address bar", \.addressBar),
         boolean("full-url", "Show full URL", \.fullURL),
         boolean("peek-address", "Show address bar in Peek", \.peekAddress),
@@ -368,6 +370,16 @@ enum NativeActions {
                     "hidden": ["type": "array", "items": string, "minItems": 0, "maxItems": 50], "days": ["type": "integer", "enum": [0, 1, 7, 30]]], undo: true),
             action("live.update", "Update a live folder now", "liveFolder", [:]),
             action("live.stop", "Stop updating a live folder; its tabs stay as a plain folder", "liveFolder", [:], permission: "confirm"),
+            // A routine as its menu and editor in Settings › AI › Routines
+            // change it. What it may do without asking stays the person's.
+            action("routine.set", "Change a routine", "routine",
+                   ["on": ["type": "boolean", "description": "false pauses it, kept and not run (what \u{201C}stop my routine\u{201D} means); true resumes it at its next time"],
+                    "when": ["type": "string", "maxLength": 160, "description": "On local time: weekdays 9:00, daily 9:00,18:00, mon,thu 8:15, monthly 1 9:00, first monday 9:00, every 2 weeks mon 9:00, every 2h"],
+                    "name": ["type": "string", "maxLength": 160, "description": "Its title in the list; empty names it from its task"],
+                    "task": ["type": "string", "maxLength": 8000, "description": "The whole new task, in place of the old one: read it first with target"],
+                    "stopRun": ["type": "boolean", "description": "true also stops the run going on now; Undo doesn't bring that run back"]],
+                   undo: true, permission: "confirm_if_task_changes"),
+            action("routine.delete", "Delete a routine", "routine", [:], permission: "confirm"),
             action("mail.set_enabled", "Show or hide Mail without deleting accounts", "application", ["value": ["type": "boolean"]], required: ["value"], undo: true),
             action("mail.set_notify", "Set what an account's new mail notifies: off, needs (what needs you) or inbox (everything)", "mailAccount",
                    ["value": ["type": "string", "enum": MailNotify.Mode.allCases.map(\.rawValue)]], required: ["value"], undo: true),
@@ -393,7 +405,7 @@ enum NativeActions {
         "import-extensions", "agents-ask-sound", "dev-agents-allowed", "agents-claude", "agents-codex", "agents-cursor", "agents-details",
         "dev-measure", "dev-servers", "dev-command", "dev-claude", "dev-codex", "dev-mcp", "agents-skills", "agents-model-tasks",
         "agents-model-commands", "agents-model-drafts", "agents-model-field", "models-add", "models-mac", "models-lists", "memory-notes",
-        "memory-finder", "skills-new", "skills-yours", "skills-built-in", "space-dots", "field-size", "reading-mode", "site-notifications",
+        "memory-finder", "skills-new", "skills-yours", "skills-built-in", "space-dots", "reading-mode", "site-notifications",
         "reader-customize", "reader-colors", "browser-look", "page-kept", "field-fallbacks", "field-sections", "frequent-reach", "pins", "boosts",
         "boost-list", "boosts-sign-ins", "add-extension", "mail-all-accounts", "mail-default", "mail-sorting", "mail-splits", "mail-ahead-consent",
         "use-yab-passwords", "connect-password-manager", "never", "bring-cards", "drives", "by-site", "agents-drives", "save-to", "sync-devices",

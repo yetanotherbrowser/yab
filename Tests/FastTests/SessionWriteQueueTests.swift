@@ -30,6 +30,31 @@ struct SessionWriteQueueTests {
         #expect(!Session.waits(now: false, main: true, landing: 2))
     }
 
+    /// A row that is there but can't be read was taken for an empty one, and
+    /// the next save wrote over the only copy of its tabs.
+    @Test func aRowThatCantBeReadIsNotWrittenOver() throws {
+        try space { id, file in
+            Session.write(now: true, space: id, shape(1)); Session.settle()
+            let kept = try Data(contentsOf: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            let found = Session.reading(space: id)
+            #expect(found.shape.tabs.isEmpty && !found.readable)
+            Session.write(now: true, space: id, shape(2, tabs: 0)); Session.settle()
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            #expect(try Data(contentsOf: file) == kept)
+            Session.erase(space: id)
+        }
+    }
+
+    /// No file at all is a new space: nothing is set aside.
+    @Test func aMissingRowLeavesNothingAside() throws {
+        try space { id, file in
+            #expect(Session.read(space: id).tabs.isEmpty)
+            let names = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+            #expect(!names.contains { $0.hasPrefix("session-\(id.uuidString)") })
+        }
+    }
+
     @Test func aReadSeesTheLastOfManyWritesInOrder() {
         space { id, _ in
             for n in 0..<200 { Session.write(now: n % 2 == 0, space: id, shape(n)) }
