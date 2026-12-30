@@ -38,6 +38,9 @@ enum SitePiP {
         private(set) weak var controller: NSViewController?
         var gone: (() -> Void)?
         var rejectedAutomaticDeparture = false
+        fileprivate var entryAcknowledged = false
+
+        @MainActor func finishPendingEntry() -> Bool { Hand.finishPendingEntry(self) }
 
         fileprivate init(view: NSView, window: NSWindow?, rect: CGRect, shape: CGSize?, controller: NSViewController?, native: ChromiumVideoPiP? = nil) {
             self.view = view
@@ -255,6 +258,25 @@ enum SitePiP {
             return true
         }
 
+        /// If the panel closes before it takes the video, the view stays
+        /// above the page and WebKit ignores exitPIP while entering (#1449).
+        /// Finish entry so WebKit can perform its normal, non-pausing exit.
+        @MainActor static func finishPendingEntry(_ picture: Picture) -> Bool {
+            guard !picture.entryAcknowledged, let controller = picture.controller,
+                  held[ObjectIdentifier(controller)] === picture else { return false }
+            acknowledgeEntry(controller, picture)
+            // Let WebKit mark the exit before pipDidClose: arrives. Otherwise
+            // it treats the close as a stop button press and pauses playback.
+            let exit = NSSelectorFromString("exitPIP")
+            if held[ObjectIdentifier(controller)] === picture,
+               let delegate = controller.value(forKey: "delegate") as AnyObject?, delegate.responds(to: exit) {
+                _ = delegate.perform(exit)
+            }
+            // Fall back to the same dismissal as a rejected automatic request.
+            if held[ObjectIdentifier(controller)] === picture { _ = dismiss(controller) }
+            return true
+        }
+
         /// WebKit hears the video has arrived from its container's bounds
         /// changing while it enters (`boundsDidChangeForVideoViewContainer:`
         /// moves it from entering to in, and tells the page), which the
@@ -276,6 +298,7 @@ enum SitePiP {
         @MainActor private static func acknowledgeEntry(_ controller: NSViewController, _ picture: Picture) {
             let said = NSSelectorFromString("boundsDidChangeForVideoViewContainer:")
             if let delegate = controller.value(forKey: "delegate") as AnyObject?, delegate.responds(to: said) {
+                picture.entryAcknowledged = true
                 _ = delegate.perform(said, with: picture.view)
                 trace("entered: told")
             } else {
