@@ -13,6 +13,37 @@ enum BackdropTransparency {
     }
 }
 
+/// A browser window is see-through only while its look needs what is
+/// behind it: Liquid Glass, or a coating that is not fully opaque.
+/// An opaque look on a clear, non-opaque window still costs WindowServer
+/// a full composite of the desktop under every open window.
+enum WindowSurface {
+    static func seeThrough(glass: WindowGlassStyle, transparency: Double, reduced: Bool,
+                           overOpacity: Float, cover: Float, covering: Bool) -> Bool {
+        if glass.usesLiquid { return true }
+        if BackdropTransparency.opacity(transparency, reduced: reduced) < 1 { return true }
+        // A see-through space coming over an opaque one: the frost shows
+        // in the gap, so the window has to stay able to show it.
+        return overOpacity < 1 && (cover > 0 || covering)
+    }
+
+    static func wear(_ window: NSWindow, seeThrough: Bool, ground: NSColor) {
+        if seeThrough {
+            if window.isOpaque { window.isOpaque = false }
+            if window.backgroundColor != .clear { window.backgroundColor = .clear }
+        } else {
+            if window.backgroundColor != ground { window.backgroundColor = ground }
+            if !window.isOpaque { window.isOpaque = true }
+        }
+    }
+
+    /// Edge to edge, or any look with nothing see-through: opaque, filled
+    /// with the ground, so WindowServer can skip what is behind the window.
+    static func opaque(_ window: NSWindow, ground: NSColor = Palette.NS.ground) {
+        wear(window, seeThrough: false, ground: ground)
+    }
+}
+
 struct WindowBackdrop: NSViewRepresentable {
     @Environment(Browser.self) private var browser: Browser?
     let color: Color
@@ -81,6 +112,9 @@ final class WindowBackdropView: NSView {
     var overOpacity: Float = 0 {
         didSet { if overOpacity != oldValue { frost() } }
     }
+    /// The window this backdrop last dressed, so leaving it can put the
+    /// window back to opaque when the look no longer needs the desktop.
+    private weak var hostedWindow: NSWindow?
 
     /// The coating's opacity with `cover` of the other color over it.
     private func given(_ cover: Float, _ alpha: Float) -> Float {
@@ -93,7 +127,7 @@ final class WindowBackdropView: NSView {
         wantsLayer = true
         glass.material = .hudWindow
         glass.blendingMode = .behindWindow
-        glass.state = .active
+        glass.state = .followsWindowActiveState
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
         coating.frame = bounds
@@ -126,8 +160,13 @@ final class WindowBackdropView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.isOpaque = false
-        window?.backgroundColor = .clear
+        if hostedWindow !== window {
+            if let previous = hostedWindow, previous !== window {
+                WindowSurface.opaque(previous)
+            }
+            hostedWindow = window
+        }
+        applyWindowSurface()
         shapeGlass()
     }
 
@@ -262,6 +301,21 @@ final class WindowBackdropView: NSView {
         let hidden = !frosted
         if glass.isHidden != hidden { glass.isHidden = hidden }
         if veiled.isHidden != hidden { veiled.isHidden = hidden }
+        applyWindowSurface()
+    }
+
+    /// Match the window to the look now worn: see-through only while
+    /// glass or a less than opaque coating needs what is behind it.
+    private func applyWindowSurface() {
+        guard let window else { return }
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let covering = coating.layer?.animation(forKey: "space-cover") != nil
+        let transparency = effectivePaint?.transparency ?? 0
+        let seeThrough = WindowSurface.seeThrough(
+            glass: glassStyle, transparency: transparency, reduced: reduced,
+            overOpacity: overOpacity, cover: cover, covering: covering)
+        let ground = effectivePaint?.color ?? Palette.NS.ground
+        WindowSurface.wear(window, seeThrough: seeThrough, ground: ground)
     }
 
     private func refreshPaint() {

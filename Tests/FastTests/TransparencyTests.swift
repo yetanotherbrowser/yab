@@ -38,7 +38,7 @@ struct TransparencyTests {
         #expect(backdrop.coating.gradient.colors as? [CGColor] == stops)
         #expect(backdrop.glass.material == .hudWindow)
         #expect(backdrop.glass.blendingMode == .behindWindow)
-        #expect(backdrop.glass.state == .active)
+        #expect(backdrop.glass.state == .followsWindowActiveState)
         #expect(backdrop.glass.alphaValue == 1)
         #expect(backdrop.subviews[0] === backdrop.glass)
         #expect(backdrop.subviews[1] === backdrop.veiled)

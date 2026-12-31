@@ -44,7 +44,8 @@ final class BrowserWindow: NSWindow {
 // glass asks its window, not itself (an NSGlassEffectView that ignores the
 // key change goes flat all the same; environment overrides in SwiftUI change
 // nothing), through NSWindow's private _hasActiveAppearance. Answering yes
-// there keeps the glass as it is in front.
+// only while the window is active lets unfocused windows flatten and saves
+// WindowServer GPU compositing when multiple windows are open.
 //
 // The window is SwiftUI's, so it can't be a subclass of ours, and a subclass
 // slid under it at run time crashed on launch (KVO had already slid one in):
@@ -61,7 +62,9 @@ enum Awake {
         // would reach every window in the app.
         let cls: AnyClass = window.classForCoder
         guard cls != NSWindow.self, kept.insert(ObjectIdentifier(cls)).inserted else { return }
-        let lit: @convention(block) (NSWindow) -> Bool = { _ in true }
+        let lit: @convention(block) (NSWindow) -> Bool = { window in
+            NSApp.isActive && (window.isKeyWindow || window.isMainWindow)
+        }
         put(lit, "_hasActiveAppearance", "B@:", in: cls)
         // Honest for the buttons: lit while the window is where typing goes
         // and the app is in front, as AppKit's own are.
