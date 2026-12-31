@@ -159,17 +159,40 @@ final class SharePicker: ObservableObject {
         callerFirst = body["current"] as? Bool ?? false
         offersCaller = callerFirst || body["own"] as? String == "include"
         if body["screens"] as? String == "exclude" { kinds.remove(.screens) }
+        systemAudio = body["system"] as? String != "exclude"
     }
 
-    /// Whether the sound comes with this: a tab's, as a Chromium browser shares it
-    /// unless told not to. Never a window's, as on Chrome for the Mac. A
-    /// screen's stays off: Chrome leaves its "Also share system audio" off
-    /// until it is pressed, and this box has no such switch. Asking for it
-    /// also puts macOS's System Audio Recording question up, and the page's
+    /// The page didn't turn the screen's sound away (systemAudio).
+    var systemAudio = true
+
+    /// The doors whose sound the box's switch has off: a screen's until it
+    /// is pressed, as Chrome leaves its "Also share system audio".
+    @Published var silenced: Set<Kind> = [.screens]
+
+    /// Whether the door has Chrome's "Also share ... audio" switch: a tab's
+    /// and a screen's, when the page asked for sound and, for the screen,
+    /// didn't exclude the system's. Never a window's, as on Chrome for the
+    /// Mac. The screens only where Yab takes them itself: macOS's picker
+    /// shares no sound.
+    func offersSound(_ kind: Kind) -> Bool {
+        guard audio else { return false }
+        switch kind {
+        case .tabs: return true
+        case .screens: return systemAudio && sees
+        case .windows: return false
+        }
+    }
+
+    /// Whether the sound comes with this: a tab's and a screen's, as the
+    /// switch says. The first time a screen's does,
+    /// macOS asks about System Audio Recording, and the page's
     /// getDisplayMedia waits on that answer.
     func hears(_ source: Share.Source) -> Bool {
-        if case .tab = source { return audio }
-        return false
+        switch source {
+        case .tab: return audio && !silenced.contains(.tabs)
+        case .display: return audio && systemAudio && !silenced.contains(.screens)
+        case .window: return false
+        }
     }
 
     /// A door's items, narrowed to what is typed.
@@ -598,10 +621,26 @@ struct ShareBox: View {
         }
     }
 
+    /// Chrome's sound switch, for the open door.
+    private var sound: Binding<Bool> {
+        Binding(get: { !picker.silenced.contains(picker.door) },
+                set: { on in
+                    if on { picker.silenced.remove(picker.door) } else { picker.silenced.insert(picker.door) }
+                })
+    }
+
     /// As the field's foot: one glass pill on the right, what Return does
-    /// and Escape. Who asks is said once, at the head.
+    /// and Escape, and on the left the sound switch where Chrome has it.
+    /// Who asks is said once, at the head.
     private var foot: some View {
         HStack(spacing: 8) {
+            if picker.offersSound(picker.door) {
+                Toggle(picker.door == .tabs ? "Also share tab audio" : "Also share system audio", isOn: sound)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Palette.ink)
+                    .padding(.leading, 8)
+            }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 Button(action: yes) { FieldFoot.label(word, "↩") }

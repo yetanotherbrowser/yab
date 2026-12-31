@@ -28,8 +28,36 @@ import Testing
     @Test func soundComesAsChromeOffersIt() {
         let asked = picker(audio: true, [:])
         #expect(asked.hears(.tab(UUID())))
-        #expect(!asked.hears(.display(1)))
         #expect(!asked.hears(.window(1)))
         #expect(!picker(audio: false, [:]).hears(.tab(UUID())))
+    }
+
+    @Test func theSwitchSaysWhatSoundComes() {
+        // A screen's sound waits for the switch, as Chrome's does.
+        let asked = picker(audio: true, [:])
+        #expect(!asked.hears(.display(1)))
+        asked.silenced.remove(.screens)
+        #expect(asked.hears(.display(1)))
+        // A tab's comes until the switch is turned off.
+        asked.silenced.insert(.tabs)
+        #expect(!asked.hears(.tab(UUID())))
+        // The switch never brings sound the page didn't ask for.
+        let excluded = picker(audio: true, ["system": "exclude"])
+        excluded.silenced = []
+        #expect(!excluded.hears(.display(1)))
+        #expect(excluded.hears(.tab(UUID())))
+        let silent = picker(audio: false, [:])
+        silent.silenced = []
+        #expect(!silent.hears(.display(1)) && !silent.hears(.tab(UUID())))
+    }
+
+    @Test func theSwitchShowsWhereChromeHasIt() {
+        let asked = picker(audio: true, [:])
+        #expect(asked.offersSound(.tabs))
+        #expect(!asked.offersSound(.windows))
+        #expect(!picker(audio: false, [:]).offersSound(.tabs))
+        #expect(!picker(audio: true, ["system": "exclude"]).offersSound(.screens))
+        // Where macOS's picker takes the screens, no sound comes to switch.
+        #expect(asked.offersSound(.screens) == asked.sees)
     }
 }
