@@ -685,6 +685,8 @@ enum Spaces {
     static func erase(_ id: UUID) {
         guard id != Space.firstID, id != Space.mailID, id != Space.pinsID else { return }
         ChromiumPersistentProfiles.retireAssociation(id)
+        History.erase(id)
+        Diary.erase(id)
         WebPush.shared.drop(store: id)
         CertificateExceptions.forget(profile: id)
         Boosts.shared.forget(signIn: id)
@@ -1346,6 +1348,8 @@ extension Browser {
         }
         present(back, staying: tabs.filter(travels))
         rememberSession()
+        resetHistoryForProfileChange()
+        if fieldShowing { guessAgain() }
     }
 
     /// A space's row on screen: its tabs and what stays whatever the space,
