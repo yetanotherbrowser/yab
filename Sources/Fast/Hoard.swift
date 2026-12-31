@@ -43,10 +43,16 @@ final class Hoard: ObservableObject {
         var name: String
         let from: String
         var failed = false
-        /// Stopped by an extension (chrome.downloads.pause), with what WebKit
-        /// kept to go on from. Listed as stopped, but not as a failure.
+        /// Stopped by the user, offline auto-pause, sleep, or an extension.
+        /// Listed as paused, not as a failure.
         var paused = false
         let started = Date()
+        var activeElapsed: TimeInterval = 0
+        var activeSince: Date? = Date()
+
+        func elapsed(at now: Date = Date()) -> TimeInterval {
+            activeElapsed + (activeSince.map { max(0, now.timeIntervalSince($0)) } ?? 0)
+        }
     }
 
     /// How far one has got. Kept apart from `Fetch`, on the Meter.
@@ -55,6 +61,8 @@ final class Hoard: ObservableObject {
         var fraction: Double?
         var got: Int64 = 0
         var total: Int64 = 0
+        var parallel: Int = 1
+        var segments: [DownloadSegment] = []
     }
 
     /// The numbers, ten times a second. Only the open list watches `steps`;
@@ -257,6 +265,9 @@ final class Hoard: ObservableObject {
         watches[id] = Self.observeProgress(download.progress) { [weak self] step in
             DispatchQueue.main.async { self?.moved(id, step) }
         }
+        if let parallel = download as? ParallelDownload {
+            wireAutoPause(parallel, id: id)
+        }
 
         let fetch = Fetch(id: id, name: name, from: host)
         arriving[id] = fetch
@@ -344,7 +355,10 @@ final class Hoard: ObservableObject {
     }
 
     private func moved(_ id: ObjectIdentifier, _ step: Step) {
-        guard downloads[id] != nil else { return }
+        guard let download = downloads[id] else { return }
+        var step = step
+        step.parallel = download.parallelConnections
+        step.segments = download.downloadSegments
         heard[id] = step
         guard !telling else { return }
         telling = true
@@ -395,9 +409,23 @@ final class Hoard: ObservableObject {
         DockProgress.shared.report(ObjectIdentifier(self), [])
     }
 
+    /// Elapsed seconds for downloads completed in this session, keyed by filename.
+    @Published private(set) var durations: [String: TimeInterval] = [:]
+
+    static func durationText(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return String(format: "%.1fs", seconds) }
+        let mins = Int(seconds) / 60
+        let secs = Int(seconds) % 60
+        return "\(mins)m \(secs)s"
+    }
+
     func finish(_ download: any PageDownload) {
         let id = ObjectIdentifier(download)
-        let name = fetches.first { $0.id == id }?.name ?? arriving[id]?.name
+        let fetch = fetches.first { $0.id == id } ?? arriving[id]
+        let name = fetch?.name
+        if let fetch {
+            durations[fetch.name] = fetch.elapsed()
+        }
         forget(id)
         fetches.removeAll { $0.id == id }
         tell()
@@ -517,10 +545,98 @@ final class Hoard: ObservableObject {
         }
     }
 
-    /// Stopped where it is by an extension, keeping what WebKit needs to
-    /// go on; true when it kept enough. The row stays, saying Paused.
+    private func wireAutoPause(_ parallel: ParallelDownload, id: ObjectIdentifier) {
+        parallel.onAutoPause = { [weak self] in
+            guard let self else { return }
+            if let i = self.fetches.firstIndex(where: { $0.id == id }) {
+                self.fetches[i].activeElapsed = self.fetches[i].elapsed()
+                self.fetches[i].activeSince = nil
+                self.fetches[i].failed = true
+                self.fetches[i].paused = true
+            } else if var arr = self.arriving[id] {
+                arr.activeElapsed = arr.elapsed()
+                arr.activeSince = nil
+                arr.failed = true
+                arr.paused = true
+                self.arriving[id] = arr
+            }
+            self.tell()
+        }
+        parallel.onAutoResume = { [weak self] in
+            guard let self else { return }
+            if let i = self.fetches.firstIndex(where: { $0.id == id }) {
+                self.fetches[i].failed = false
+                self.fetches[i].paused = false
+                self.fetches[i].activeSince = Date()
+            }
+            if !self.fetches.contains(where: \.failed) { self.unseen = false }
+            self.tell()
+        }
+    }
+
+    /// Restores a parallel download saved before Yab quit, in Paused state.
+    func restorePaused(_ download: ParallelDownload, name: String, from host: String, elapsed: TimeInterval) {
+        let id = ObjectIdentifier(download)
+        downloads[id] = download
+        if !shown { shown = true }
+        watches[id] = Self.observeProgress(download.progress) { [weak self] step in
+            DispatchQueue.main.async { self?.moved(id, step) }
+        }
+        wireAutoPause(download, id: id)
+        var fetch = Fetch(id: id, name: name, from: host)
+        fetch.failed = true
+        fetch.paused = true
+        fetch.activeElapsed = elapsed
+        fetch.activeSince = nil
+        fetches.insert(fetch, at: 0)
+        let total = download.progress.totalUnitCount
+        let got = download.progress.completedUnitCount
+        meter.steps[id] = Step(
+            fraction: total > 0 ? Double(got) / Double(total) : nil,
+            got: got,
+            total: total,
+            parallel: download.parallelConnections,
+            segments: download.downloadSegments
+        )
+        tell()
+    }
+
+    /// Flushes checkpoints for all persistent active/paused parallel downloads before app quit.
+    func pauseAllParallelForQuit() -> Set<ObjectIdentifier> {
+        var preserved: Set<ObjectIdentifier> = []
+        for (id, download) in downloads {
+            guard let parallel = download as? ParallelDownload, parallel.persistsCheckpoint else { continue }
+            let elapsed = fetches.first(where: { $0.id == id })?.elapsed() ?? 0
+            parallel.pauseDownload(activeElapsed: elapsed)
+            preserved.insert(id)
+        }
+        return preserved
+    }
+
+    /// Stopped where it is by the user or an extension, keeping what is needed
+    /// to go on; true when it kept enough. The row stays, saying Paused.
     func pause(_ download: any PageDownload) async -> Bool {
         let id = ObjectIdentifier(download)
+        if let parallel = download as? ParallelDownload {
+            var elapsed: TimeInterval = 0
+            if let i = fetches.firstIndex(where: { $0.id == id }) {
+                elapsed = fetches[i].elapsed()
+                fetches[i].activeElapsed = elapsed
+                fetches[i].activeSince = nil
+                fetches[i].failed = true
+                fetches[i].paused = true
+            } else if var arr = arriving[id] {
+                elapsed = arr.elapsed()
+                arr.activeElapsed = elapsed
+                arr.activeSince = nil
+                arr.failed = true
+                arr.paused = true
+                arriving[id] = arr
+            }
+            parallel.pauseDownload(activeElapsed: elapsed)
+            tell()
+            return true
+        }
         pausing.insert(id)
         defer { pausing.remove(id) }
         browser?.downloading.removeAll { $0 === download }
@@ -541,10 +657,21 @@ final class Hoard: ObservableObject {
         return resume[id] != nil
     }
 
+    /// Pauses an active download row from the UI.
+    func pause(_ fetch: Fetch) async {
+        guard let download = downloads[fetch.id], !fetch.failed else { return }
+        _ = await pause(download)
+    }
+
+    /// Resumes a paused download row from the UI.
+    func resume(_ fetch: Fetch) {
+        retry(fetch)
+    }
+
     /// An extension's resume, of a pause or a failure: as Try Again.
     func resume(_ id: ObjectIdentifier) -> Bool {
         guard let fetch = fetches.first(where: { $0.id == id }), fetch.failed,
-              resume[id] != nil || downloads[id]?.originalRequest != nil else { return false }
+              (downloads[id] as? ParallelDownload)?.isPaused == true || resume[id] != nil || downloads[id]?.originalRequest != nil else { return false }
         retry(fetch)
         return true
     }
@@ -568,6 +695,16 @@ final class Hoard: ObservableObject {
     /// click looked like a click that did nothing.
     func retry(_ fetch: Fetch) {
         let download = downloads[fetch.id]
+        if let parallel = download as? ParallelDownload, fetch.paused, parallel.isPaused,
+           let i = fetches.firstIndex(where: { $0.id == fetch.id }) {
+            fetches[i].failed = false
+            fetches[i].paused = false
+            fetches[i].activeSince = Date()
+            if !fetches.contains(where: \.failed) { unseen = false }
+            tell()
+            parallel.resumeDownload()
+            return
+        }
         let data = resume[fetch.id]
         let request = download?.originalRequest
         // A pre-response row has only a display placeholder from the URL.
@@ -1108,6 +1245,7 @@ struct HoardFetchIcon: View {
     @ObservedObject var meter: Hoard.Meter
     let fetch: Hoard.Fetch
     var side: CGFloat = 20
+    var showBar: Bool = true
 
     var body: some View {
         Image(nsImage: HoardList.icon(named: fetch.name))
@@ -1115,7 +1253,7 @@ struct HoardFetchIcon: View {
             .frame(width: side, height: side)
             .opacity(fetch.failed ? 0.45 : 1)
             .overlay(alignment: .bottom) {
-                if !fetch.failed {
+                if showBar && !fetch.failed {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             // Ink, not a hairline: it has to read on a chosen row's wash too.
@@ -1164,6 +1302,44 @@ struct HoardFetchWords: View {
 
     var body: some View {
         Text(HoardList.said(fetch, step: meter.steps[fetch.id] ?? Hoard.Step()))
+    }
+}
+
+/// Single continuous progress bar that renders parallel segments (or a single bar) in `Palette.ink` (white in dark mode).
+struct HoardSegmentBar: View {
+    @ObservedObject var meter: Hoard.Meter
+    let fetch: Hoard.Fetch
+    var height: CGFloat = 6
+    var rounded: Bool = true
+
+    var body: some View {
+        let step = meter.steps[fetch.id] ?? Hoard.Step()
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Palette.ink.opacity(0.14))
+                if step.segments.count > 1 {
+                    ForEach(Array(step.segments.enumerated()), id: \.offset) { _, seg in
+                        let x = CGFloat(seg.start) * w
+                        let filledWidth = max(0, CGFloat(seg.filled - seg.start) * w)
+                        if filledWidth > 0 {
+                            Capsule()
+                                .fill(Palette.ink)
+                                .frame(width: filledWidth, height: geo.size.height)
+                                .offset(x: x)
+                        }
+                    }
+                } else if step.fraction == nil, step.got > 0 {
+                    HoardUnsized(width: w)
+                } else {
+                    Capsule()
+                        .fill(Palette.ink)
+                        .frame(width: w * (step.fraction ?? 0), height: geo.size.height)
+                }
+            }
+            .clipShape(rounded ? AnyShape(Capsule()) : AnyShape(Rectangle()))
+        }
+        .frame(height: height)
     }
 }
 
@@ -2461,15 +2637,21 @@ struct HoardList: View {
                     .modifier(HoardRowSpot(hoard: hoard, on: hoard.fetches.first?.id == fetch.id, inset: 1, side: 20))
             } end: { _ in
                 HStack(spacing: 2) {
-                    if fetch.failed {
-                        Tool(symbol: "arrow.clockwise", help: fetch.paused ? "Resume" : "Try Again") { hoard.retry(fetch) }
+                    if fetch.paused {
+                        Tool(symbol: "play.fill", help: "Resume") { hoard.resume(fetch) }
+                    } else if fetch.failed {
+                        Tool(symbol: "arrow.clockwise", help: "Try Again") { hoard.retry(fetch) }
+                    } else {
+                        Tool(symbol: "pause.fill", help: "Pause") { Task { await hoard.pause(fetch) } }
                     }
-                    Tool(symbol: "xmark", help: fetch.failed ? "Remove" : "Cancel") {
-                        fetch.failed ? hoard.dismiss(fetch) : hoard.cancel(fetch)
+                    Tool(symbol: "xmark", help: fetch.failed && !fetch.paused ? "Remove" : "Cancel") {
+                        fetch.failed && !fetch.paused ? hoard.dismiss(fetch) : hoard.cancel(fetch)
                     }
                 }
             } act: {
-                if fetch.failed { hoard.retry(fetch) }
+                if fetch.paused { hoard.resume(fetch) }
+                else if fetch.failed { hoard.retry(fetch) }
+                else { Task { await hoard.pause(fetch) } }
             }
         }
 
@@ -2490,9 +2672,14 @@ struct HoardList: View {
             abs(keep.date.timeIntervalSinceNow) < 10 ? "just now" : When.said(keep.date)
         }
 
+        private var detailLine: String {
+            let took = hoard.durations[keep.name].map { " · \(Hoard.durationText($0))" } ?? ""
+            return keep.from.isEmpty ? "\(when)\(took)" : "\(IDN.shown(keep.from))\(took) · \(when)"
+        }
+
         var body: some View {
             let there = keep.stillThere
-            Line(title: keep.name, detail: there ? (keep.from.isEmpty ? when : "\(IDN.shown(keep.from)) · \(when)") : "Moved or deleted") {
+            Line(title: keep.name, detail: there ? detailLine : "Moved or deleted") {
                 Thumb(keep: keep, side: 20)
                     .opacity(there ? 1 : 0.4)
                     .opacity(first && hoard.carrying ? 0 : 1)
@@ -2574,16 +2761,19 @@ struct HoardList: View {
     /// How far a download has got, in words: "144 MB of 452 MB · 13 min".
     static func said(_ fetch: Hoard.Fetch, step: Hoard.Step) -> String {
         let bytes = Self.bytes
+        let elapsed = fetch.elapsed()
         guard step.total > 0 else {
             guard step.got > 0 else { return fetch.from.isEmpty ? "Starting…" : IDN.shown(fetch.from) }
             // No size to go by: what has come, and how fast on average.
-            let elapsed = Date().timeIntervalSince(fetch.started)
             guard elapsed >= 1 else { return bytes.string(fromByteCount: step.got) }
             return "\(bytes.string(fromByteCount: step.got)) · \(bytes.string(fromByteCount: Int64(Double(step.got) / elapsed)))/s"
         }
         var line = "\(bytes.string(fromByteCount: step.got)) of \(bytes.string(fromByteCount: step.total))"
+        if elapsed >= 1, step.got > 0 {
+            line += " · \(bytes.string(fromByteCount: Int64(Double(step.got) / elapsed)))/s"
+        }
         if let fraction = step.fraction, fraction > 0.05, fraction < 1 {
-            let left = Date().timeIntervalSince(fetch.started) * (1 - fraction) / fraction
+            let left = elapsed * (1 - fraction) / fraction
             line += left < 60 ? " · \(max(1, Int(left))) s" : " · \(Int(left / 60)) min"
         }
         return line

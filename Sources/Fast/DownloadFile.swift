@@ -33,10 +33,10 @@ struct DownloadFile: Sendable {
         partial = showsPartial ? DownloadPartial(destination: destination, note: folder.appendingPathComponent(Self.noteName)) : nil
     }
 
-    /// Media assembly already has an owned temporary workspace.
-    init(destination: URL, ownedStaging: URL) {
+    /// Media assembly or restored parallel download already has an owned temporary workspace.
+    init(destination: URL, ownedStaging: URL, replacesExisting: Bool = false) {
         self.destination = destination
-        replacesExisting = false
+        self.replacesExisting = replacesExisting
         staging = ownedStaging
         partial = nil
     }
@@ -70,7 +70,14 @@ struct DownloadFile: Sendable {
 
     func discard() {
         activity.cancel()
-        partial?.remove()
+        if let partial {
+            partial.remove()
+        } else {
+            let note = staging.deletingLastPathComponent().appendingPathComponent(Self.noteName)
+            if let path = try? String(contentsOf: note, encoding: .utf8) {
+                DownloadPartial.removeLeftover(URL(fileURLWithPath: path))
+            }
+        }
         try? FileManager.default.removeItem(at: staging.deletingLastPathComponent())
     }
 
@@ -83,6 +90,10 @@ struct DownloadFile: Sendable {
     static func leftovers(in root: URL) -> [URL] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return folders.filter { folder in
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(ParallelDownload.checkpointFilename).path),
+               FileManager.default.fileExists(atPath: folder.appendingPathComponent("transfer").path) {
+                return false
+            }
             guard let owner = folder.lastPathComponent.split(separator: ".").first.flatMap({ pid_t($0) }),
                   owner != getpid() else { return true }
             return kill(owner, 0) != 0 && errno != EPERM
