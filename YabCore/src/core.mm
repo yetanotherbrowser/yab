@@ -76,6 +76,7 @@
 #include "owncef_surface.h"
 #include "page_zoom.h"
 #include "touch_line.h"
+#include "views_page.h"
 #include "accessibility_api.h"
 
 // The experimental callback is available only with matching patched CEF.
@@ -207,6 +208,11 @@ struct Tab {
   double width = 800, height = 600, scale = 1;
   NSString* lastLayer = nil;
   OwnCEFSurface surface;
+  // Where the page is in its Views window, and how much larger than the page
+  // that window was made for what Chrome put around it (views_page.h, #744).
+  yabcore::ViewsPageFrame viewsPage;
+  bool viewsPageKnown = false;
+  yabcore::ViewsPageExtra viewsPageExtra;
   bool externallyHosted = false;
   bool externalPage = false;
   bool pinched = false;
@@ -313,6 +319,17 @@ static void Event(NSString* name, Tab* tab, NSDictionary* payload = @{}) {
   NSMutableDictionary* p = [payload mutableCopy];
   if (tab) p[@"tab"] = @(tab->id.c_str());
   wire.Send(@{@"v": @1, @"event": name, @"params": p});
+}
+#if YABCORE_OWNCEF_SURFACES
+static void FitViewsPage(Tab& tab);  // after input_view.h
+#endif
+// Where the page's top left is in its window's content view: the drawn
+// surface's offset, which the client crops (layer.changed pageX, pageY).
+static NSPoint PageOffset(const Tab& tab) {
+  if (tab.externalPage)
+    return NSMakePoint([tab.nativePageReceipt[@"pageX"] doubleValue], [tab.nativePageReceipt[@"pageY"] doubleValue]);
+  if (tab.viewsPageKnown) return NSMakePoint(tab.viewsPage.x, tab.viewsPage.y);
+  return NSZeroPoint;
 }
 #include "owncef_surface.inc"
 #include "owncef_page.inc"
@@ -525,7 +542,35 @@ static NSWindow* Native(CefRefPtr<CefWindow> w) {
   return [(id)v isKindOfClass:NSWindow.class] ? (NSWindow*)(id)v : v.window;
 }
 #include "input_view.h"
+#include "views_page_view.h"
 #include "wheel_event.h"
+#if YABCORE_OWNCEF_SURFACES
+// A tab of Yab's own Views window, at each of its frames: where its page is,
+// and the window grown by what Chrome put around the page (views_page.h).
+static void FitViewsPage(Tab& tab) {
+  if (tab.externalPage || tab.nativeExtensions || tab.fitPage || tab.documentPiP ||
+      !tab.window || !tab.native) return;
+  NSView* content = tab.native.contentView;
+  const auto& frame = tab.surface;
+  const double contentWidth = NSWidth(content.bounds), contentHeight = NSHeight(content.bounds);
+  yabcore::ViewsPageFrame page;
+  if (!frame.context || !yabcore::ViewsFrameShowsContent(frame.pixelWidth, frame.pixelHeight,
+          frame.scale, contentWidth, contentHeight) || !ViewsPageFrameOf(content, &page)) return;
+  tab.viewsPage = page;
+  tab.viewsPageKnown = true;
+  // Grow only from the size last asked for: while a resize is on its way,
+  // the difference would be counted again.
+  int asked = 0, askedHeight = 0;
+  yabcore::ViewsWindowSizeFor(tab.width, tab.height, tab.viewsPageExtra, &asked, &askedHeight);
+  if (std::lround(contentWidth) != asked || std::lround(contentHeight) != askedHeight) return;
+  const auto extra = yabcore::ViewsPageExtraIn(contentWidth, contentHeight, page);
+  if (extra == tab.viewsPageExtra) return;
+  tab.viewsPageExtra = extra;
+  int width = 0, height = 0;
+  yabcore::ViewsWindowSizeFor(tab.width, tab.height, extra, &width, &height);
+  tab.window->SetSize(CefSize(width, height));
+}
+#endif
 // This private walk is confined to YabCore, never exposed in the client.
 static void Layers(CALayer* layer, NSView* owner, NSMutableArray* rows, int depth) {
   if (!layer || depth > 60) return;
@@ -1732,7 +1777,9 @@ static void SadTabInput(Tab& tab, NSDictionary* p, NSString* request) {
   if (!types[kind]) { Reply(request, nil, @"Input kind is not supported by the native crash view"); return; }
   const double x = [p[@"x"] doubleValue], y = [p[@"y"] doubleValue];
   if (!std::isfinite(x) || !std::isfinite(y)) { Reply(request, nil, @"Invalid native crash view point"); return; }
-  NSPoint local = NSMakePoint(x, content.isFlipped ? y : NSHeight(content.bounds) - y);
+  // The client's point is the page's; Chrome's crash view is where the page was.
+  const NSPoint offset = PageOffset(tab);
+  NSPoint local = NSMakePoint(x + offset.x, content.isFlipped ? y + offset.y : NSHeight(content.bounds) - (y + offset.y));
   NSView* target = [content hitTest:local];
   SEL selector = NSSelectorFromString(selectors[kind]);
   if (!target || ![target respondsToSelector:selector]) { Reply(request, nil, @"No native crash view at point"); return; }
@@ -2558,7 +2605,13 @@ static void Request(NSDictionary* request) {
       }
     } else
 #endif
-    if (!fitWindow) t.window->SetSize(CefSize((int)ceil(width), (int)ceil(height)));
+    if (!fitWindow) {
+      // With what Chrome put around the page (an infobar) the window is that
+      // much larger, so the page itself is the size asked (views_page.h).
+      int windowWidth = 0, windowHeight = 0;
+      yabcore::ViewsWindowSizeFor(width, height, t.viewsPageExtra, &windowWidth, &windowHeight);
+      t.window->SetSize(CefSize(windowWidth, windowHeight));
+    }
     t.lastLayer = nil;
     Reply(id, @{@"requestedScale": @(scale), @"actualScale": @(t.native.backingScaleFactor),
                 @"resizeAck": @(YABCORE_OWNCEF_SURFACES && serial.length > 0 && !t.documentPiP)});
