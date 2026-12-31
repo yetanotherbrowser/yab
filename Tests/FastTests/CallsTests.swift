@@ -115,6 +115,16 @@ struct CallsTests {
         #expect(Meetings.badge(in: [Self.meeting(0.5), Self.meeting(20)], at: Self.now) == .join)
     }
 
+    /// Click a pinned calendar to join, off: the countdown stays, and Join's
+    /// minute says Now, so the pin's click opens the calendar.
+    @Test @MainActor func pinCountsDownWithoutJoining() {
+        #expect(Meetings.badge(in: [Self.meeting(12)], at: Self.now, joins: false) == .minutes(12))
+        #expect(Meetings.badge(in: [Self.meeting(0.5)], at: Self.now, joins: false) == .now)
+        #expect(Meetings.badge(in: [Self.meeting(-9)], at: Self.now, joins: false) == .now)
+        #expect(Meetings.badge(in: [Self.meeting(0.5)], at: Self.now, joins: false, inCall: { $0 == "meet:abc-defg-hij" }) == nil)
+        #expect(Meetings.badge(in: [Self.meeting(-11)], at: Self.now, joins: false) == nil)
+    }
+
     @Test @MainActor func lastFiveMinutes() {
         let key = "meet:abc-defg-hij"
         #expect(Meetings.minutesLeft(in: [Self.meeting(-25, for: 30)], for: key, at: Self.now) == 5)

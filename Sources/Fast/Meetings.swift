@@ -44,6 +44,19 @@ final class Meetings: ObservableObject {
         }
     }
 
+    static let pinJoinsKey = "meetings.pinJoins"
+
+    /// Settings › Tabs: whether clicking a pinned calendar at the meeting's
+    /// minute joins the call. Off, the pin says Now and opens the calendar,
+    /// and ⌃⌘J still joins. On unless turned off.
+    var pinJoins: Bool {
+        get { Store.settings.object(forKey: Meetings.pinJoinsKey) as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            Store.settings.set(newValue, forKey: Meetings.pinJoinsKey)
+        }
+    }
+
     /// Made when first read, not with Meetings: the window's first body
     /// makes Meetings (CornerNotices), and an event store is 6-8 ms of the
     /// main thread before the window's first frame, for a calendar read
@@ -381,20 +394,23 @@ final class Meetings: ObservableObject {
     enum Badge: Equatable {
         case minutes(Int)
         case join
+        /// Join's minute with the pin's click left to the calendar.
+        case now
     }
 
     func badge(at now: Date? = nil, inCall: (String) -> Bool = { _ in false }) -> Badge? {
-        Meetings.badge(in: list, at: now ?? self.now, inCall: inCall)
+        Meetings.badge(in: list, at: now ?? self.now, joins: pinJoins, inCall: inCall)
     }
 
     /// Nothing more than an hour off; from a minute before to ten after,
     /// Join, if there is anything to join and you aren't already in it.
-    static func badge(in list: [Meeting], at now: Date, inCall: (String) -> Bool = { _ in false }) -> Badge? {
+    /// With joins off, Now in Join's place, and the click opens the calendar.
+    static func badge(in list: [Meeting], at now: Date, joins: Bool = true, inCall: (String) -> Bool = { _ in false }) -> Badge? {
         guard let meeting = next(in: list, at: now) else { return nil }
         let wait = meeting.start.timeIntervalSince(now)
         if wait <= 60 {
             guard let key = CallLink.key(meeting.link), !inCall(key) else { return nil }
-            return .join
+            return joins ? .join : .now
         }
         return .minutes(Int((wait / 60).rounded(.up)))
     }
@@ -554,6 +570,7 @@ private struct PinMeetingLive: ViewModifier {
             switch badge {
             case .minutes(let n)?: return Corner(words: "\(n)m")
             case .join?: return Corner(words: "Join", kind: .go)
+            case .now?: return Corner(words: "Now")
             case nil: return nil
             }
         }()
@@ -562,8 +579,11 @@ private struct PinMeetingLive: ViewModifier {
             // Down to the mark, which alone draws it (MarkCorners).
             .environment(\.meetingCorner, corner)
             .accessibilityValue(badge.map { badge -> String in
-                if case .minutes(let n) = badge { return "\(title) in \(n) minutes" }
-                return "Join \(title)"
+                switch badge {
+                case .minutes(let n): return "\(title) in \(n) minutes"
+                case .now: return "\(title) now"
+                case .join: return "Join \(title)"
+                }
             } ?? "")
             .overlay {
                 if badge == .join {
