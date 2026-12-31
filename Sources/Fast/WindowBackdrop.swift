@@ -292,8 +292,11 @@ final class WindowBackdropView: NSView {
         setCover(cover)
     }
 
-    private static let glassMask: NSImage = {
-        let corner = Radius.window
+    /// One mask per corner a window has worn, made once.
+    private static var glassMasks: [CGFloat: NSImage] = [:]
+
+    private static func glassMask(_ corner: CGFloat) -> NSImage {
+        if let made = glassMasks[corner] { return made }
         let side = corner * 2 + 1
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
@@ -302,17 +305,35 @@ final class WindowBackdropView: NSView {
         }
         image.capInsets = NSEdgeInsets(top: corner, left: corner, bottom: corner, right: corner)
         image.resizingMode = .stretch
+        glassMasks[corner] = image
         return image
-    }()
+    }
+
+    /// The window's own corner, as AppKit rounds it. The glass reaches the
+    /// window's edge, so its curve has to be the window's: cut at the
+    /// design's 18 in a window macOS 27 rounds at 16, the glass, its color
+    /// and its rim stood inside the window's curve at every corner, and the
+    /// desktop showed through between the two curves, ringed by the
+    /// window's rim and ours: a glow in the corner by the lights. AppKit
+    /// says the radius only privately (NSThemeFrame's `_cornerRadius`);
+    /// where it doesn't, or the window has no corners of its own
+    /// (borderless), the design's.
+    private var windowCorner: CGFloat {
+        let key = "_cornerRadius"
+        guard let window, window.responds(to: NSSelectorFromString(key)),
+              let said = window.value(forKey: key) as? NSNumber,
+              said.doubleValue > 0 else { return Radius.window }
+        return CGFloat(said.doubleValue)
+    }
 
     /// Mask the native material itself: clipping a parent can flatten
     /// a behind-window effect. Fullscreen uses the window's square contour.
     private func shapeGlass() {
         let fullscreen = window?.styleMask.contains(.fullScreen) == true
-        let corner: CGFloat = glassStyle.active && !fullscreen ? Radius.window : 0
+        let corner: CGFloat = glassStyle.active && !fullscreen ? windowCorner : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glass.maskImage = glassStyle.active && corner > 0 ? Self.glassMask : nil
+        glass.maskImage = glassStyle.active && corner > 0 ? Self.glassMask(corner) : nil
         veil?.layer?.cornerRadius = corner
         veil?.layer?.cornerCurve = .continuous
         // The color lies on the glass in the glass's own outline.
