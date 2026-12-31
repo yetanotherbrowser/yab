@@ -3339,8 +3339,9 @@ final class BrowserLookFinder: ObservableObject {
                 lock.withLock { colored[at] = places }
             }
             let first = sources.indices.first { !colored[$0].isEmpty }
+            let places = colored
             DispatchQueue.main.async {
-                if let first { self.found = (sources[first], colored[first]) }
+                if let first { self.found = (sources[first], places[first]) }
             }
         }
     }

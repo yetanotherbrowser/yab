@@ -21,7 +21,7 @@ extension Bench {
         let window = BrowserWindows.shared.window(for: browser) ?? Links.window
         let wait = (request["wait"] as? Double) ?? 0.25
 
-        func later(_ then: @escaping () -> Void) {
+        func later(_ then: @escaping @MainActor @Sendable () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: then)
         }
         /// The field's own editor, when it has the cursor, or a field of a
@@ -177,7 +177,7 @@ extension Bench {
             // Into the field's editor, as the keyboard's letters go in, so the
             // field's own delegate hears each one.
             let text = request["text"] as? String ?? ""
-            let go = {
+            let go: @MainActor @Sendable () -> Void = {
                 guard let editor = editor() else { answer(["error": "the field doesn't have the cursor"]); return }
                 for letter in text { editor.insertText(String(letter), replacementRange: editor.selectedRange()) }
                 later { answer(Bench.fieldState(browser)) }

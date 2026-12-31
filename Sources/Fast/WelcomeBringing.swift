@@ -125,12 +125,13 @@ final class Bringing: ObservableObject {
                 used[source.id] = source.lastUsed
             }
             let fallback = found.first(where: \.isDefault)?.id
+            let marks = icons, dates = used
             DispatchQueue.main.async {
                 self.loading = false
-                let fresh = BringCache.Found(sources: found, icons: icons, used: used, defaultID: fallback, at: .now)
+                let fresh = BringCache.Found(sources: found, icons: marks, used: dates, defaultID: fallback, at: .now)
                 BringCache.keep(fresh)
                 // The same browsers as shown already: nothing to draw again.
-                if self.loaded, self.sources == found, self.used == used, self.defaultID == fallback { return }
+                if self.loaded, self.sources == found, self.used == dates, self.defaultID == fallback { return }
                 self.show(fresh)
             }
         }
@@ -197,9 +198,10 @@ final class Bringing: ObservableObject {
             let found = Chromium.icons(in: source, for: urls, limit: 40)
             var icons: [String: NSImage] = [:]
             for (host, data) in found { icons[host] = NSImage(data: data) }
+            let pins = icons
             DispatchQueue.main.async {
-                guard !icons.isEmpty, var counts = self.counts[source.id] else { return }
-                counts.pinIcons = icons
+                guard !pins.isEmpty, var counts = self.counts[source.id] else { return }
+                counts.pinIcons = pins
                 self.counts[source.id] = counts
                 BringCache.keep(source, counts: counts)
             }

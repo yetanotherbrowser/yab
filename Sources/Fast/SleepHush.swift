@@ -38,8 +38,8 @@ final class SleepHush {
     private var watching: [NSObjectProtocol] = []
     private let diagnostics: FeedbackDiagnostics
 
-    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter, diagnostics: FeedbackDiagnostics = .shared) {
-        self.diagnostics = diagnostics
+    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter, diagnostics: FeedbackDiagnostics? = nil) {
+        self.diagnostics = diagnostics ?? .shared
         watching = [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification].map { name in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
