@@ -10,6 +10,8 @@ CefRefPtr<CefApp> MakeApp(NSString* root, NSString* socket);
 void SeedPreferences(NSString* path);
 void Shutdown();
 void TearDown();
+// The visible browser window in Yab that owns the focused web page.
+id AccessibilityFocusedWindow();
 // The focused node of the page Yab has focused, for NSApplication's
 // accessibilityFocusedUIElement (accessibility.inc); nil when none.
 id AccessibilityFocusedElement();

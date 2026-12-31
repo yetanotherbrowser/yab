@@ -26,6 +26,7 @@ static NSView* AccessibilityPageView(Tab& tab) {
   std::string _tab;
   // Yab's page view, in Yab: what is up from the page.
   ::id _parent;
+  ::id _ownerWindow;
 }
 - (NSView*)currentView {
   auto found = yc::tabs.find(_tab);
@@ -44,6 +45,8 @@ static NSView* AccessibilityPageView(Tab& tab) {
 - (BOOL)isAccessibilityElement { return YES; }
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
 - (id)accessibilityParent { return _parent; }
+- (id)accessibilityWindow { return _ownerWindow; }
+- (id)accessibilityTopLevelUIElement { return _ownerWindow; }
 - (NSArray*)accessibilityChildren {
   NSView* view = [self currentView];
   return view ? @[view] : @[];
@@ -74,6 +77,10 @@ static bool AccessibilityRequest(Tab& tab, NSString* method, NSDictionary* p, NS
   // Up from the page is the client's view, not the hidden window.
   NSData* parent = [[NSData alloc] initWithBase64EncodedString:S(p, @"parent") options:0];
   if (parent.length) element->_parent = [[NSAccessibilityRemoteUIElement alloc] initWithRemoteToken:parent];
+  // A tab can move between browser windows. Replace the old owner even
+  // when Yab sends an empty token while the view is detached.
+  NSData* window = [[NSData alloc] initWithBase64EncodedString:S(p, @"window") options:0];
+  element->_ownerWindow = window.length ? [[NSAccessibilityRemoteUIElement alloc] initWithRemoteToken:window] : nil;
   // The view of this moment, if any, is given its parent and its tree; a
   // page asked for as it opens has none yet, and its first document's
   // arrives with it (AccessibilityDocument).
@@ -99,6 +106,19 @@ static void AccessibilityDocument(Tab& tab) {
 // AXSelectedText there). The last focused page stands in while Yab's focus
 // is on its way back, as when a dictation panel hands it back.
 static std::string lastFocusedTab;
+static bool pageHasFocus = false;
+
+::id AccessibilityFocusedWindow() {
+  // Dictation can use the previous field while focus is moving back.
+  // Window managers must only move the window of a currently focused page.
+  if (!pageHasFocus) return nil;
+  auto it = tabs.find(lastFocusedTab);
+  if (it == tabs.end()) return nil;
+  Tab& tab = it->second;
+  if (tab.closing || !tab.visible || !tab.browser) return nil;
+  return [tab.accessibilityElement accessibilityWindow];
+}
+
 // Every page view shown in a window: a window of Chrome's own can hold more
 // than one tab's, and only views whose tree Yab asked for have one.
 static void PageViews(NSView* view, NSMutableArray* found) {
@@ -193,6 +213,7 @@ static void AccessibilityTypeIntoFocus() {
 }
 static void AccessibilityFocused(Tab& tab, bool focused) {
   if (focused) lastFocusedTab = tab.id;
+  if (tab.id == lastFocusedTab) pageHasFocus = focused;
 }
 // The window a page lives in never shows, but its place counts: its display
 // gives the page its pixel density and its frames give a tree its screen points.
