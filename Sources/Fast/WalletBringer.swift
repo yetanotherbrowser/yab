@@ -100,9 +100,10 @@ struct WalletBringer: View {
                 kept.cards += took.cards
                 kept.addresses += took.addresses
             }
+            let total = kept, denied = refused
             DispatchQueue.main.async {
-                let brought = kept.cards + kept.addresses == 0 ? "Nothing new: they are all here already." : "Brought in \(Browser.walletCount(kept.cards, kept.addresses))."
-                let trouble = refused.isEmpty ? "" : " \(refused.joined(separator: " and ")) didn’t hand over \(refused.count == 1 ? "its" : "their") key: try again and choose Always Allow."
+                let brought = total.cards + total.addresses == 0 ? "Nothing new: they are all here already." : "Brought in \(Browser.walletCount(total.cards, total.addresses))."
+                let trouble = denied.isEmpty ? "" : " \(denied.joined(separator: " and ")) didn’t hand over \(denied.count == 1 ? "its" : "their") key: try again and choose Always Allow."
                 stage = .said(brought + trouble)
             }
         }

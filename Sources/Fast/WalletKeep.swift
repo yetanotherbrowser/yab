@@ -404,12 +404,13 @@ extension Browser {
                     kept = address
                 }
             }
+            let newCard = card, oldExpiry = was, newAddress = kept
             DispatchQueue.main.async {
-                guard let self, let tab, card != nil || kept != nil else { return }
-                if tab.payOffer?.alreadyOffers(card: card, address: kept, site: site) == true { return }
+                guard let self, let tab, newCard != nil || newAddress != nil else { return }
+                if tab.payOffer?.alreadyOffers(card: newCard, address: newAddress, site: site) == true { return }
                 var sites: Set<String> = [Browser.site(host)]
                 if let here = tab.address?.host() { sites.insert(Browser.site(here)) }
-                var offer = PayOffer(card: card, was: was, address: kept, sites: sites)
+                var offer = PayOffer(card: newCard, was: oldExpiry, address: newAddress, sites: sites)
                 // An address from the step before and a card from this one
                 // are one question.
                 if let old = tab.payOffer, !old.refused {
@@ -445,8 +446,9 @@ extension Browser {
             var ok = true
             if offer.keepsCard, let card = offer.card { ok = Wallet.save(card) && ok }
             if offer.keepsAddress, let address = offer.address { ok = Wallet.save(address) && ok }
+            let saved = ok
             DispatchQueue.main.async {
-                guard let self, let tab, !ok, tab.payOffer == nil else { return }
+                guard let self, let tab, !saved, tab.payOffer == nil else { return }
                 var back = offer
                 back.refused = true
                 back.parked = tab.id != self.activeID
