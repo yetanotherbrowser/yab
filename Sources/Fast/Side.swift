@@ -4549,6 +4549,13 @@ struct SideEdge: View {
                                         return NSRect(x: rect.midX - 0.5, y: point.y - 0.5, width: 1, height: 1)
                                     })
             },
+            // Forward `.mouseMoved` events to the owning window's `TabGlance`
+            // before the resize strip consumes them so crossing the 4pt gap
+            // into a folder preview still updates hover state without letting
+            // the page underneath overwrite the resize cursor.
+            observeMoved: { [browser] event in
+                browser.glance.observeMouseMoved(event)
+            },
             anchor: tip
         )
         .frame(width: Metrics.edgeReach)
@@ -4589,6 +4596,10 @@ struct EdgeHandle: NSViewRepresentable {
     /// The pointer came onto the edge, or left it: for a divider that
     /// shows its grip only then.
     var hover: (Bool) -> Void = { _ in }
+    /// Notified before the handle consumes a `.mouseMoved` event, allowing
+    /// window-local hover coordinators to observe pointer travel across the
+    /// resize strip while the handle retains cursor ownership.
+    var observeMoved: ((NSEvent) -> Void)? = nil
     /// The real strip's frame and latest hover point for a delayed tip.
     var anchor: KeyTipAnchor? = nil
     /// Dragged up and down, travel upward: an edge across the window, as
@@ -4604,6 +4615,7 @@ struct EdgeHandle: NSViewRepresentable {
         view.doubled = doubled
         view.clicked = clicked
         view.hover = hover
+        view.observeMoved = observeMoved
         view.anchor = anchor
         anchor?.view = view
     }
@@ -4622,6 +4634,7 @@ struct EdgeHandle: NSViewRepresentable {
         var doubled: () -> Void = {}
         var clicked: (() -> Void)?
         var hover: (Bool) -> Void = { _ in }
+        var observeMoved: ((NSEvent) -> Void)?
         var anchor: KeyTipAnchor?
         var vertical = false
 
@@ -4655,7 +4668,7 @@ struct EdgeHandle: NSViewRepresentable {
             if inside { inside = false; hover(false); NSCursor.arrow.set() }
         }
 
-        private func moved(_ event: NSEvent) -> NSEvent? {
+        func moved(_ event: NSEvent) -> NSEvent? {
             guard !dragging else { return nil }
             let over = event.window === window
                 && window?.isKeyWindow == true
@@ -4663,6 +4676,7 @@ struct EdgeHandle: NSViewRepresentable {
                 && bounds.contains(convert(event.locationInWindow, from: nil))
                 && window?.contentView?.hitTest(event.locationInWindow) === self
             if over {
+                observeMoved?(event)
                 anchor?.hoverPoint = window?.convertPoint(toScreen: event.locationInWindow)
                 if !inside { hover(true) }
                 inside = true
