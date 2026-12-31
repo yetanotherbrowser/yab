@@ -435,7 +435,7 @@ final class MailCenter: ObservableObject {
                 do { try await MailOps.flush(store, provider: provider) } catch { failed = failed ?? error }
             }
             let came = news, trouble = failed
-            await MainActor.run { self?.ran(engine, news: came, failed: trouble) }
+            await MainActor.run { [weak self] in self?.ran(engine, news: came, failed: trouble) }
         }
     }
 
@@ -580,7 +580,7 @@ final class MailCenter: ObservableObject {
         let store = engine.store
         Task.detached(priority: .utility) { [weak self] in
             let skipped = MailSkip.run(store, sort: sort)
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 if let skipped {
                     MailDesk.shared.skipped(account: engine.account, skipped)
@@ -617,13 +617,13 @@ final class MailCenter: ObservableObject {
             }, read: { _, holding in
                 await MailNotify.shared.look(engine, accounts: accounts, holding: holding, synced: synced)
             }) {
-                Task { @MainActor in self?.note() }
+                Task { @MainActor [weak self] in self?.note() }
             }
             // What you promised in your own mail (MailPromise), rules alone.
-            if MailPromise.run(store) { Task { @MainActor in self?.note() } }
+            if MailPromise.run(store) { Task { @MainActor [weak self] in self?.note() } }
             // Kinds labeled in Gmail (Sorting), what was read as them since.
             if MailKindLabels.run(store, kinds: MailKinds.labeled) != nil {
-                Task { @MainActor in self?.acted(engine.account, after: 0) }
+                Task { @MainActor [weak self] in self?.acted(engine.account, after: 0) }
             }
             // Once a day, the people you write with in memory (MailPeople).
             MailPeople.run(store, open: { address in
@@ -632,7 +632,7 @@ final class MailCenter: ObservableObject {
             })
             early.cancel()
             await MailNotify.shared.look(engine, accounts: accounts, synced: synced)
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.sensing.remove(engine.account)
                 // Mail placed: a routine on a split's mail takes what came (docs/mail.md, Routines on a split's mail).
@@ -681,7 +681,7 @@ final class MailCenter: ObservableObject {
             let store = engine.store, account = engine.account
             Task.detached(priority: .utility) { [weak self] in
                 guard MailKindLabels.run(store, kinds: kinds) != nil else { return }
-                await MainActor.run { self?.acted(account, after: 0) }
+                await MainActor.run { [weak self] in self?.acted(account, after: 0) }
             }
         }
     }

@@ -632,7 +632,7 @@ final class MailSplitCache {
         guard asking.insert(id).inserted else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
             let asked = MailSplitSort.answer(rule, in: store, among: nil, now: now)
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.asking.remove(id)
                 // Gone meanwhile (its account): nothing kept of it.

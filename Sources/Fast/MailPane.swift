@@ -3767,8 +3767,8 @@ struct MailBody: NSViewRepresentable {
             (function(){var b=0;if(!document.body)return 0;document.body.querySelectorAll('*').forEach(function(e){var r=e.getBoundingClientRect();\
             if(r.width>1&&r.height>1&&getComputedStyle(e).visibility!=='hidden'){b=Math.max(b,r.bottom)}});return Math.ceil(b+window.scrollY)})()
             """
-            webView.evaluateJavaScript(contrast) { _, _ in
-                webView.evaluateJavaScript(foot) { [weak self] value, _ in
+            webView.evaluateJavaScript(contrast) { [weak self] _, _ in
+                webView.evaluateJavaScript(foot) { value, _ in
                     guard let tall = value as? Double else { return }
                     DispatchQueue.main.async { self?.grow?(CGFloat(tall)) }
                 }

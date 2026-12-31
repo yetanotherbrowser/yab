@@ -94,7 +94,8 @@ enum MailChat {
     /// account, while a new mail is written, or with agents kept out.
     /// `lines`: a list's threads too, a line each, only when it is given
     /// (they cost a little, and a chip is drawn on every key).
-    static func now(_ desk: MailDesk = .shared, lines wanted: Bool = false) -> MailRef? {
+    static func now(_ desk: MailDesk? = nil, lines wanted: Bool = false) -> MailRef? {
+        let desk = desk ?? .shared
         guard MailCenter.shared.connected, MailCenter.agentsAllowed else { return nil }
         switch desk.screen {
         case .compose:
@@ -320,7 +321,8 @@ enum MailChat {
     /// What the line offers under no words: on a thread, Do What It Asks
     /// (D) and, for a long one, Summarize; on threads picked and on a
     /// search, Summarize; on a list, What Needs Me Today.
-    static func actions(_ desk: MailDesk = .shared) -> [Action] {
+    static func actions(_ desk: MailDesk? = nil) -> [Action] {
+        let desk = desk ?? .shared
         guard let ref = now(desk) else { return [] }
         let summarize = Keymap.shared.text(.mailSummarize)
         switch ref.kind {
@@ -385,8 +387,9 @@ enum MailChat {
     /// the open thread's person and meeting, a subject the list shares, and
     /// what Sense made of the thread, so the rows are there at once and
     /// nothing leaves the Mac. A row only when there is what it is about.
-    static func ideas(_ ref: MailRef, desk: MailDesk = .shared, sensed: MailSensed? = nil,
+    static func ideas(_ ref: MailRef, desk: MailDesk? = nil, sensed: MailSensed? = nil,
                       meetings: [Meeting] = [], now: Date = Date()) -> [Action] {
+        let desk = desk ?? .shared
         var out = MailChat.now(desk)?.id == ref.id ? actions(desk) : []
         switch ref.kind {
         case .thread(let account, let thread):
