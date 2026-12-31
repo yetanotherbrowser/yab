@@ -33,7 +33,8 @@
     function receive(event) {
       var m;
       try { m = JSON.parse(event.detail); } catch (e) { return; }
-      if (!m || m.id !== id) return;
+      // The sound's own answers are `hear`'s.
+      if (!m || m.id !== id || m.audio) return;
       if (m.error) { if (self.onerror) self.onerror({ message: m.error }); return; }
       if (m.track) {
         try {
@@ -60,10 +61,35 @@
     clearTimeout(share.timer);
     if (share.worker) { try { share.worker.terminate(); } catch (e) {} share.worker = null; }
   }
+  // A shared WebKit tab's sound (ExtensionTabAudio.swift): Yab's side
+  // makes its track, only for an id Yab prepared, and hands it over as the
+  // picture's. Asked for inside Yab's answer, which counts as the click
+  // its audio needs to run. Without it the picture goes alone.
+  function hear(id, done) {
+    var answered = false;
+    function receive(event) {
+      var m;
+      try { m = JSON.parse(event.detail); } catch (e) { return; }
+      if (!m || m.id !== id || !m.audio || answered) return;
+      answered = true;
+      window.removeEventListener('yab-share-track', receive);
+      var stream = !m.error && event.target.srcObject;
+      done(stream && stream.getAudioTracks()[0] || null);
+    }
+    window.addEventListener('yab-share-track', receive);
+    window.dispatchEvent(new CustomEvent('yab-share-worker', { detail: JSON.stringify({ id: id, message: { type: 'sound' } }) }));
+    if (!answered) { answered = true; window.removeEventListener('yab-share-track', receive); }
+  }
   function stream(id, said, t, w) {
-    var share = { worker: null, track: null, ended: false, timer: null, token: t };
+    var share = { worker: null, track: null, audio: null, ended: false, timer: null, token: t };
     w.id = id;
     live.set(id, share);
+    if (said.sound) hear(id, function (audio) {
+      if (!audio) return;
+      share.audio = audio;
+      // As a Chromium browser names a tab's sound.
+      Object.defineProperty(audio, 'label', { configurable: true, value: 'Tab audio' });
+    });
     // A selected browser tab must stay a tab. Only window and screen
     // requests may continue through WebKit's own picker on failure.
     function failed(error) {
@@ -71,6 +97,7 @@
       share.ended = true;
       dispose(share);
       if (share.track) ended(share.track);
+      if (share.audio) ended(share.audio);
       // An extension's stream has nowhere else to go: it ends.
       if (waiting.has(t) && said.surface !== 'browser' && !w.stream) ask({ kind: 'fallback', token: t, id: id });
       else {
@@ -116,7 +143,7 @@
               if (!share.ended) { share.ended = true; live.delete(id); dispose(share); ask({ kind: 'stop', id: id }); }
               return stop.call(this);
             };
-            var made = new MediaStream([track]);
+            var made = new MediaStream(share.audio ? [track, share.audio] : [track]);
             clearTimeout(share.timer);
             waiting.delete(t);
             w.resolve(made);
@@ -194,6 +221,7 @@
         live.delete(id);
         dispose(share);
         if (share.track && !wasEnded) ended(share.track);
+        if (share.audio && !wasEnded) ended(share.audio);
         var w = waiting.get(share.token);
         waiting.delete(share.token);
         if (w) w.reject(new DOMException('Screen capture ended', 'AbortError'));
