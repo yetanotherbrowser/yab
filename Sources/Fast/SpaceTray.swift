@@ -1634,6 +1634,8 @@ struct SpaceMenu: View {
             KeptFolderItems(browser: browser)
         }
         Divider()
+        Button("Put Space to Sleep", mark: "yab.sleepa") { browser.sleepSpace(space.id) }
+            .disabled(!browser.canSleepSpace(space.id))
         Button(mail ? "Mail Settings…" : "Space Settings…", mark: "gearshape") {
             SpaceTray.shown?.leave()
             if mail { SettingsWindow.shared.show(.mail, for: browser) } else { SettingsWindow.shared.showSpace(space.id, for: browser) }
