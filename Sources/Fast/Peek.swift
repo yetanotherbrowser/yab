@@ -259,8 +259,16 @@ struct Column: View {
             LookWorn(browser: browser) { site, step in
                 CardGround(paint: SpaceWash.sited(paint, prefs: prefs, site: site), step: step).environment(browser)
             }
-        } else {
+        } else if browser.windowPurpose == .privateOnly {
+            // A private window's ground is its own plain one (Column.paint),
+            // as the window's is: no look's colors, turned or tinted.
             CardGround(paint: paint).environment(browser)
+        } else {
+            // On a color, as the window behind it wears it (ContentView),
+            // so the card turns and tints with the window.
+            LookWorn(browser: browser) { site, step in
+                CardGround(paint: SpaceWash.sited(paint, prefs: prefs, site: site), step: step).environment(browser)
+            }
         }
     }
 }

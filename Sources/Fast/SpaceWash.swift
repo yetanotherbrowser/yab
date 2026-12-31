@@ -418,6 +418,8 @@ private struct CardGroundLayer: NSViewRepresentable {
         view.bind(to: browser?.spaceWash)
         view.given(paint)
         view.turn(to: step)
+        // Moved with its column or the window: its slice of the window again.
+        view.needsLayout = true
     }
 
     static func dismantleNSView(_ view: CardGroundView, coordinator: ()) {
@@ -452,9 +454,8 @@ final class CardGroundView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layer?.masksToBounds = true
         base.autoresizingMask = [.width, .height]
-        base.upsideDown = true
-        overCoating.upsideDown = true
         addSubview(base)
         over.wantsLayer = true
         over.layer?.opacity = 0
@@ -470,16 +471,40 @@ final class CardGroundView: NSView {
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// Its coating spans the whole window and is cut to the card, so a
+    /// gradient reads the same on the card as on the window behind it: the
+    /// column brought out over the page wears the slice it wore docked,
+    /// rather than all its colors squeezed into its own width.
     override func layout() {
         super.layout()
-        base.frame = bounds
-        over.frame = bounds
+        let span = window?.contentView.map { convert($0.bounds, from: $0) } ?? bounds
+        base.frame = span
+        over.frame = span
         overCoating.frame = over.bounds
     }
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        needsLayout = true
+    }
+
+    private var resizing: NSObjectProtocol?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { wash?.mirror(self) } else { wash?.unmirror(self) }
+        if let resizing { NotificationCenter.default.removeObserver(resizing) }
+        resizing = nil
+        if let window {
+            resizing = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                self?.needsLayout = true
+            }
+        }
+        needsLayout = true
+    }
+
+    deinit {
+        if let resizing { NotificationCenter.default.removeObserver(resizing) }
     }
 
     /// Its colors turned to `step`, as the window's (BackdropCoatingView.turn).
