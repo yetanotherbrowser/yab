@@ -635,12 +635,12 @@ extension Browser {
     func bringWallets(_ sources: [Chromium.Source]) {
         guard let first = sources.first else { return }
         query.stock.bringing = first.name
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var failed: [(Chromium.Source, Error)] = []
             for (index, discovered) in sources.enumerated() {
                 let source = discovered.authorizingImport()
                 if index > 0 {
-                    DispatchQueue.main.async { [weak self] in
+                    DispatchQueue.main.async {
                         guard let self, self.query.place == .autofill, self.query.stock.bringing != nil else { return }
                         self.query.stock.bringing = source.name
                     }
@@ -652,7 +652,7 @@ extension Browser {
                     failed.append((source, error))
                 }
             }
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self, self.query.place == .autofill else { return }
                 self.query.stock.bringing = nil
                 if let (source, error) = failed.first {

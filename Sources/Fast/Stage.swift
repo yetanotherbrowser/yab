@@ -255,6 +255,11 @@ final class StageView: NSView {
     // begun destroying this stage. Those callbacks must not create weak
     // references to self or schedule another page/fullscreen transition.
     private var tearingDown = false
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
     isolated deinit { tearingDown = true }
     /// The tab a switch put on this stage ahead of SwiftUI, until the switch
     /// is written (Browser.select).

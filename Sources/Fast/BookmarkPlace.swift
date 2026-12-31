@@ -376,12 +376,12 @@ extension Browser {
     /// Every browser on this Mac with bookmarks, counted off the main thread.
     func countBookmarkSources() {
         query.stock.sources = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let found: [(Chromium.Source, Int)] = Chromium.installed().compactMap { source in
                 let count = Bookmarks.count(Chromium.bookmarks(in: source))
                 return count > 0 ? (source, count) : nil
             }.sorted { $0.1 > $1.1 }
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self, self.query.place == .bookmarks else { return }
                 self.query.stock.sources = found.map { source, count in
                     PlaceSource(name: source.name, icon: source.icon, detail: "\(count)",
