@@ -518,6 +518,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Bookmarks.take). Hands how many pages came over to `done`, on the
     /// main thread.
     func takeBookmarks(from source: Chromium.Source, then done: @escaping (Int) -> Void = { _ in }) {
+        // The space on screen now, whichever is once they are read.
+        let owner = bookmarkOwner
         DispatchQueue.global(qos: .userInitiated).async {
             let profiles = source.bundle == TabImport.dia ? source.profiles.map {
                 (folder: $0.lastPathComponent, nodes: Chromium.bookmarks(inProfile: $0))
@@ -537,7 +539,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                     }
                     took = (added, 0)
                 } else {
-                    took = self.bookmarks.take(found, from: source.name, brought: brought, space: self.bookmarkOwner)
+                    took = self.bookmarks.take(found, from: source.name, brought: brought, space: owner)
                 }
                 // Under the welcome, its own corner says it once it is all in.
                 if !self.welcoming {
@@ -556,14 +558,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Zen's or Firefox's bookmarks, read from a copy of each profile's
     /// places.sqlite and taken the way a Chromium browser's are. Said in
     /// the corner given, or the window's. Hands how many pages came over to
-    /// `done`, on the main thread.
-    func takeBookmarks(from source: Firefox.Source, quiet: Bool = false, on corner: Toaster? = nil,
+    /// `done`, on the main thread. `space`, from `bookmarkOwner` when the
+    /// import was asked for, as another may be on screen once it is read.
+    func takeBookmarks(from source: Firefox.Source, space: UUID?, quiet: Bool = false, on corner: Toaster? = nil,
                        then done: @escaping (Int) -> Void = { _ in }) {
         DispatchQueue.global(qos: .userInitiated).async {
             let found = Firefox.bookmarks(in: source)
             let brought = Bookmarks.brought(from: source.name)
             DispatchQueue.main.async {
-                let took = self.bookmarks.take(found, from: source.name, brought: brought, space: self.bookmarkOwner)
+                let took = self.bookmarks.take(found, from: source.name, brought: brought, space: space)
                 if !quiet {
                     self.announce(Browser.broughtLine(added: took.added, held: took.held, of: Bookmarks.count(found), from: source.name),
                                   mark: "tray.and.arrow.down", feedback: took.added > 0 ? .success : nil, on: corner)
@@ -1825,7 +1828,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         panel.prompt = "Import"
         panel.message = "A bookmarks file exported from Safari, Firefox or any other browser"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        takeBookmarks(file: url, on: corner)
+        takeBookmarks(file: url, space: bookmarkOwner, on: corner)
     }
 
     /// Yab's bookmarks out to a file any browser takes in, as a Chromium browser
@@ -1855,8 +1858,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// Hands how many pages came in to `done`, nil when the file wasn't a
-    /// bookmarks file, on the main thread.
-    func takeBookmarks(file url: URL, quiet: Bool = false, on corner: Toaster? = nil,
+    /// bookmarks file, on the main thread. `space` as for Firefox's.
+    func takeBookmarks(file url: URL, space: UUID?, quiet: Bool = false, on corner: Toaster? = nil,
                        then done: @escaping (Int?) -> Void = { _ in }) {
         DispatchQueue.global(qos: .userInitiated).async {
             let text = HistoryFile.text(of: url)
@@ -1869,7 +1872,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                     done(nil)
                     return
                 }
-                let took = self.bookmarks.take(found, from: name, brought: brought, space: self.bookmarkOwner)
+                let took = self.bookmarks.take(found, from: name, brought: brought, space: space)
                 if !quiet { self.announce(Browser.broughtLine(added: took.added, held: took.held, of: Bookmarks.count(found), from: name), mark: "tray.and.arrow.down", feedback: took.added > 0 ? .success : nil, on: corner) }
                 done(took.added)
             }

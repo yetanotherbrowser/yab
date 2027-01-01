@@ -122,7 +122,19 @@ enum AgentBookmarks {
         }
     }
 
-    static func add(_ request: [String: Any], to bookmarks: Bookmarks, space: UUID? = nil) -> [String: Any] {
+    /// What counts as kept already for a bookmark going into `parent`, or
+    /// into the bar with none: that bar, or the one the folder is in when
+    /// that is another space's. Nil, with one bar, is anywhere.
+    private static func scope(of parent: UUID?, bar: [Bookmark]?, in roots: [Bookmark]) -> [Bookmark]? {
+        guard let bar, let parent, find(parent, in: bar) == nil,
+              let top = roots.first(where: { find(parent, in: [$0]) != nil }) else { return bar }
+        return top.importKey == nil ? roots.filter { $0.importKey == nil && $0.space == top.space } : [top]
+    }
+
+    /// `space` and `bar`, while each space has a bar of its own: the one a
+    /// bookmark goes to, and what is in it (Browser.bookmarkScope). Folders
+    /// are then found by name in that bar only; an id reaches any of them.
+    static func add(_ request: [String: Any], to bookmarks: Bookmarks, space: UUID? = nil, bar: [Bookmark]? = nil) -> [String: Any] {
         answer {
             let url = try webURL(request["url"])
             let name = (request["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,12 +145,12 @@ enum AgentBookmarks {
                 let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if UUID(uuidString: value) != nil { parent = try folder(value, in: bookmarks.roots) }
                 else if !value.isEmpty {
-                    let matches = Bookmarks.folders(bookmarks.roots).map(\.node).filter { $0.title.caseInsensitiveCompare(value) == .orderedSame }
+                    let matches = Bookmarks.folders(bar ?? bookmarks.roots).map(\.node).filter { $0.title.caseInsensitiveCompare(value) == .orderedSame }
                     guard matches.count <= 1 else { throw Failure(message: "Several folders have that name. Use the exact folder id from bookmarks.") }
                     if let found = matches.first { parent = found.id } else { newFolder = value }
                 }
             }
-            if let id = bookmarks.id(for: url), let existing = find(id, in: bookmarks.roots) {
+            if let id = bookmarks.id(for: url, in: scope(of: parent, bar: bar, in: bookmarks.roots)), let existing = find(id, in: bookmarks.roots) {
                 return record(existing.node, parent: existing.parent, verb: "Already bookmarked")
             }
             if let newFolder { parent = bookmarks.insert(.folder(newFolder, []), into: nil, space: space).id }

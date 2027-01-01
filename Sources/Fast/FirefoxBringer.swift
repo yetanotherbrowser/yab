@@ -83,6 +83,7 @@ struct FirefoxBringer: View {
         var queue = picked
         var marks = 0
         var places = 0
+        let space = browser.bookmarkOwner
         func next() {
             guard !queue.isEmpty else {
                 let names = picked.map(\.name).joined(separator: " and ")
@@ -91,7 +92,7 @@ struct FirefoxBringer: View {
             }
             let source = queue.removeFirst()
             stage = .bringing(source.name)
-            browser.takeBookmarks(from: source, quiet: true) { added in
+            browser.takeBookmarks(from: source, space: space, quiet: true) { added in
                 marks += added
                 browser.takePlaces(from: source) { count in
                     places += count

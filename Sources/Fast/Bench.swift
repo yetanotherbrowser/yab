@@ -9186,7 +9186,7 @@ final class Bench {
             }
         case "bookmarks":
             if source == nil, let firefox {
-                browser.takeBookmarks(from: firefox, quiet: true) { added in done(["added": added, "kept": browser.bookmarks.count]) }
+                browser.takeBookmarks(from: firefox, space: browser.bookmarkOwner, quiet: true) { added in done(["added": added, "kept": browser.bookmarks.count]) }
             } else {
                 browser.takeBookmarks(from: source!) { added in done(["added": added, "kept": browser.bookmarks.count]) }
             }
@@ -9197,7 +9197,7 @@ final class Bench {
                 browser.takePlaces(from: source!) { count in done(["places": count]) }
             }
         case "bookmarks-file":
-            browser.takeBookmarks(file: path!) { added in done(["added": added ?? -1, "kept": browser.bookmarks.count]) }
+            browser.takeBookmarks(file: path!, space: browser.bookmarkOwner) { added in done(["added": added ?? -1, "kept": browser.bookmarks.count]) }
         case "bookmarks-out":
             // Settings' Export bookmarks, into `path` with no panel.
             done(["written": browser.writeBookmarks(to: path!, quiet: true) ?? -1, "kept": browser.bookmarks.count])

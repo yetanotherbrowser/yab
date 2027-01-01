@@ -252,7 +252,7 @@ extension Browser {
         }
         // With a bar for each space, into another one's.
         if bookmarksApart, node.importKey == nil {
-            for space in spaces where parent != nil || node.space != space.id {
+            for space in spaces where parent != nil || (node.space ?? homeSpaceID) != space.id {
                 out.append(FieldAction(id: "space." + space.id.uuidString, title: "Move to \(space.marked()) Bookmarks Bar", symbol: "yab.bookmark.right", group: 3) {
                     self.bookmarks.give(node.id, to: space.id)
                 })

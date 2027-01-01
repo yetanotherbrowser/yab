@@ -21,7 +21,7 @@ struct Bookmark: Codable, Identifiable, Hashable {
     /// The Space whose bookmarks bar shows it. On an imported profile's
     /// collection, always; on anything else at the top level, only while
     /// each space has a bar of its own (Preferences.bookmarksPerSpace).
-    /// Nil is every space's.
+    /// Nil is every space's, or the first one's while each has its own.
     var space: UUID?
     var importKey: String?
 
@@ -95,12 +95,15 @@ final class Bookmarks: ObservableObject {
 
     /// Global bookmarks plus this Space's imported collection, without a
     /// wrapper folder in the bar. The library retains every collection.
-    /// `apart`, with a bar for each space: another space's own bookmarks
-    /// are left out too.
-    func barRoots(in space: UUID, profile: String? = nil, apart: Bool = false) -> [Bookmark] {
+    /// `home`, with a bar for each space: another space's own bookmarks are
+    /// left out too, and the first space, `home`, has those that are no
+    /// space's. A Mac told by sync to have bars apart may hold some. They
+    /// are shown there and not claimed, as a claim made here could undo an
+    /// owner still on its way from the Mac that turned it on.
+    func barRoots(in space: UUID, profile: String? = nil, apart home: UUID? = nil) -> [Bookmark] {
         roots.flatMap { node in
-            guard let owner = node.space else { return [node] }
-            guard let key = node.importKey else { return !apart || owner == space ? [node] : [] }
+            guard let owner = node.space else { return home == nil || home == space ? [node] : [] }
+            guard let key = node.importKey else { return home == nil || owner == space ? [node] : [] }
             let sameProfile = profile == key || profile?.hasPrefix(key + ":") == true
             return owner == space || sameProfile ? (node.children ?? []) : []
         }

@@ -430,14 +430,16 @@ extension Browser {
 
     /// What the bar shows in this space.
     func barBookmarks(apart: Bool) -> [Bookmark] {
-        bookmarks.barRoots(in: apart ? barSpaceID : spaceID, profile: space.signedInAs ?? space.origin, apart: apart)
+        bookmarks.barRoots(in: apart ? barSpaceID : spaceID, profile: space.signedInAs ?? space.origin,
+                           apart: apart ? homeSpaceID : nil)
     }
 
-    /// The bookmark this page is kept as: in this space's bar while each
-    /// has its own, anywhere otherwise.
-    func keptBookmark(_ url: URL) -> Bookmark.ID? {
-        bookmarks.id(for: url, in: bookmarksApart ? barBookmarks(apart: true) : nil)
-    }
+    /// Where a page kept already counts as kept: this space's bar while
+    /// each has its own; nil for anywhere.
+    var bookmarkScope: [Bookmark]? { bookmarksApart ? barBookmarks(apart: true) : nil }
+
+    /// The bookmark this page is kept as, where that counts.
+    func keptBookmark(_ url: URL) -> Bookmark.ID? { bookmarks.id(for: url, in: bookmarkScope) }
 
     /// Settings' switch, and the agent's. Turned on, the bookmarks that
     /// were every space's stay in the space on screen and the others start

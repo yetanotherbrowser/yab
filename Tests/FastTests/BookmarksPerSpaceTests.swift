@@ -133,9 +133,47 @@ struct BookmarksPerSpaceTests {
             browser.setBookmarksPerSpace(true)
             browser.switchSpace(to: second)
             browser.bookmarks.take([page("Two")], from: "Per Space Test", space: browser.bookmarkOwner)
-            _ = AgentBookmarks.add(["url": "https://three.test/", "title": "Three"], to: browser.bookmarks, space: browser.bookmarkOwner)
+            _ = AgentBookmarks.add(["url": "https://three.test/", "title": "Three"], to: browser.bookmarks, space: browser.bookmarkOwner, bar: browser.bookmarkScope)
             #expect(bar(browser, second) == ["Per Space Test", "Three"])
             #expect(bar(browser, first) == ["One"])
+        }
+    }
+
+    @Test func anAgentKeepsAPageAnotherSpaceHas() throws {
+        try world { browser, first, second in
+            let work = Bookmark.folder("Work", [page("Inside")])
+            browser.bookmarks.replaceAll(with: [page("Same"), work])
+            browser.setBookmarksPerSpace(true)
+            browser.switchSpace(to: second)
+            @MainActor func add(_ name: String, _ folder: String = "") -> String {
+                AgentBookmarks.add(["url": "https://\(name).test/", "title": name.capitalized, "folder": folder], to: browser.bookmarks,
+                                   space: browser.bookmarkOwner, bar: browser.bookmarkScope)["text"] as? String ?? ""
+            }
+            #expect(add("same").hasPrefix("Bookmarked"))
+            #expect(add("same").hasPrefix("Already bookmarked"))
+            // A folder by name is this bar's; by id, any bar's, whose pages count.
+            #expect(add("inside", "Work").hasPrefix("Bookmarked"))
+            #expect(bar(browser, second) == ["Same", "Work"])
+            #expect(add("inside", work.id.uuidString).hasPrefix("Already bookmarked"))
+            #expect(add("other", work.id.uuidString).hasPrefix("Bookmarked"))
+            #expect(browser.bookmarks.node(work.id)?.children?.map(\.title) == ["Inside", "Other"])
+            #expect(bar(browser, first) == ["Same", "Work"])
+        }
+    }
+
+    /// The switch come by sync, with bookmarks here that no space owns.
+    @Test func turnedOnFromElsewhereWhatNoSpaceOwnsIsInTheFirst() throws {
+        try world { browser, first, second in
+            browser.bookmarks.replaceAll(with: [page("Mine"), owned(page("Theirs"), second)])
+            browser.switchSpace(to: second)
+            browser.prefs.bookmarksPerSpace = true
+            #expect(browser.homeSpaceID == first)
+            #expect(bar(browser, first) == ["Mine"])
+            #expect(bar(browser, second) == ["Theirs"])
+            // Nothing written that could undo an owner still to come.
+            #expect(browser.bookmarks.roots.map(\.space) == [nil, second])
+            let ids = browser.bookmarkActions(try #require(browser.bookmarks.roots.first)).map(\.id)
+            #expect(ids.contains("space." + second.uuidString) && !ids.contains("space." + first.uuidString))
         }
     }
 
