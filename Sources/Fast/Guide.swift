@@ -102,7 +102,8 @@ enum Guide {
     subject make a mail one) and snippet_delete takes one away.
     Bookmarks: `bookmarks` reads them, bookmark_add keeps a page (Bookmarks > Add This Page by hand, no key
     unless one is chosen; ⌘D is Keep Tab, as Arc's ⌘D pins a tab); the bar is
-    Settings > Appearance > Bookmarks bar (/manual/bookmarks-and-downloads).
+    Settings > Appearance > Bookmarks bar (/manual/bookmarks-and-downloads). With it and spaces on,
+    Separate bookmarks bar in each space there gives each space its own; off by default.
     Floating video: ⇧⌘P lifts a page's video into a small window over every app, and a video tab left
     playing floats by itself (Settings > Tabs, Picture in Picture automatically; /manual/floating-video).
     Small window (Settings > Small Window, /manual/small-window): links from other apps open small over

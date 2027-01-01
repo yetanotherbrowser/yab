@@ -539,7 +539,7 @@ private struct Site: View {
     /// The star, under the pointer only: drawn filled on a page kept
     /// already. Add This Page, and pressed again the bookmark taken out.
     private var star: some View {
-        let kept = tab.address.map(bookmarks.contains) ?? false
+        let kept = tab.address.flatMap(browser.keptBookmark) != nil
         return Button { browser.toggleBookmark(tab) } label: {
             Symbol(kept ? "star.fill" : "star", size: 10, weight: .medium)
                 .foregroundStyle(starHovering ? Palette.ink : Palette.muted(on: tone))

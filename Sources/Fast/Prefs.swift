@@ -662,6 +662,18 @@ final class Preferences: ObservableObject, Relaying {
         willSet { relay.send(\.bookmarkStyle, newValue) }
         didSet { store.set(bookmarkStyle.rawValue, forKey: "bookmarks.style") }
     }
+    /// A bookmarks bar for each space, rather than one in all of them. Off
+    /// unless turned on, through Browser.setBookmarksPerSpace. Every window
+    /// follows the one it was set in.
+    var bookmarksPerSpace: Bool {
+        willSet { relay.send(\.bookmarksPerSpace, newValue) }
+        didSet {
+            store.set(bookmarksPerSpace, forKey: "bookmarks.perSpace")
+            for browser in BrowserWindows.shared.browsers where browser.prefs.bookmarksPerSpace != bookmarksPerSpace {
+                browser.prefs.bookmarksPerSpace = bookmarksPerSpace
+            }
+        }
+    }
     /// Where a local page's errors and requests come out: under the page,
     /// or beside it (DevMode.swift). The last one chosen, for every page.
     var devSide: DevSide {
@@ -1183,6 +1195,7 @@ final class Preferences: ObservableObject, Relaying {
             : min(1, max(0, store.double(forKey: "backdrop.drawings.strength")))
         bookmarkBar = store.string(forKey: "bookmarks.bar").flatMap(BookmarkBarMode.init) ?? .never
         bookmarkStyle = store.string(forKey: "bookmarks.style").flatMap(BookmarkStyle.init) ?? .names
+        bookmarksPerSpace = store.bool(forKey: "bookmarks.perSpace")
         // Beside the page on a wide screen, where the page keeps its height;
         // under it otherwise.
         devSide = store.string(forKey: "dev.side").flatMap(DevSide.init)

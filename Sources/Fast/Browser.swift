@@ -453,11 +453,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
             announce("Nothing to bookmark here", mark: "bookmark.slash")
             return
         }
-        guard !bookmarks.contains(url) else {
+        guard keptBookmark(url) == nil else {
             announce("Already bookmarked", mark: "bookmark.check")
             return
         }
-        guard let kept = bookmarks.add(url, title: tab.title) else { return }
+        guard let kept = bookmarks.add(url, title: tab.title, space: bookmarkOwner) else { return }
         NoticeFeedback.success.play()
         // With folders to put it in, the corner offers them, saved already
         // and nothing to answer: Move To is one click to a menu of them, as
@@ -480,7 +480,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func toggleBookmark(_ tab: Tab) {
         guard let url = tab.address else { return }
         focus(tab)
-        guard let id = bookmarks.id(for: url) else {
+        guard let id = keptBookmark(url) else {
             bookmarkCurrent()
             return
         }
@@ -537,7 +537,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                     }
                     took = (added, 0)
                 } else {
-                    took = self.bookmarks.take(found, from: source.name, brought: brought)
+                    took = self.bookmarks.take(found, from: source.name, brought: brought, space: self.bookmarkOwner)
                 }
                 // Under the welcome, its own corner says it once it is all in.
                 if !self.welcoming {
@@ -563,7 +563,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             let found = Firefox.bookmarks(in: source)
             let brought = Bookmarks.brought(from: source.name)
             DispatchQueue.main.async {
-                let took = self.bookmarks.take(found, from: source.name, brought: brought)
+                let took = self.bookmarks.take(found, from: source.name, brought: brought, space: self.bookmarkOwner)
                 if !quiet {
                     self.announce(Browser.broughtLine(added: took.added, held: took.held, of: Bookmarks.count(found), from: source.name),
                                   mark: "tray.and.arrow.down", feedback: took.added > 0 ? .success : nil, on: corner)
@@ -1869,7 +1869,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                     done(nil)
                     return
                 }
-                let took = self.bookmarks.take(found, from: name, brought: brought)
+                let took = self.bookmarks.take(found, from: name, brought: brought, space: self.bookmarkOwner)
                 if !quiet { self.announce(Browser.broughtLine(added: took.added, held: took.held, of: Bookmarks.count(found), from: name), mark: "tray.and.arrow.down", feedback: took.added > 0 ? .success : nil, on: corner) }
                 done(took.added)
             }
@@ -5077,11 +5077,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return
         }
         guard sites.count > 1 else {
-            if let url = group.first?.address, bookmarks.contains(url) {
+            if let url = group.first?.address, keptBookmark(url) != nil {
                 announce("Already bookmarked", mark: "bookmark.check")
                 return
             }
-            bookmarks.insert(sites[0], into: nil)
+            bookmarks.insert(sites[0], into: nil, space: bookmarkOwner)
             announce("Bookmarked", mark: "bookmark.check", feedback: .success)
             return
         }
@@ -5089,7 +5089,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let name = hosts.count == 1
             ? Address.pretty(URL(string: "https://\(hosts.first!)")!)
             : Date.now.formatted(AppDates.dateTime.day().month(.abbreviated))
-        bookmarks.insert(.folder(name, sites), into: nil)
+        bookmarks.insert(.folder(name, sites), into: nil, space: bookmarkOwner)
         announce("\(sites.count) tabs bookmarked in \(name)", mark: "folder.bookmark", feedback: .success)
     }
 

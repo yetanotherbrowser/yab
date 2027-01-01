@@ -122,7 +122,7 @@ enum AgentBookmarks {
         }
     }
 
-    static func add(_ request: [String: Any], to bookmarks: Bookmarks) -> [String: Any] {
+    static func add(_ request: [String: Any], to bookmarks: Bookmarks, space: UUID? = nil) -> [String: Any] {
         answer {
             let url = try webURL(request["url"])
             let name = (request["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,17 +141,17 @@ enum AgentBookmarks {
             if let id = bookmarks.id(for: url), let existing = find(id, in: bookmarks.roots) {
                 return record(existing.node, parent: existing.parent, verb: "Already bookmarked")
             }
-            if let newFolder { parent = bookmarks.insert(.folder(newFolder, []), into: nil).id }
-            let made = bookmarks.insert(.site(name, url), into: parent)
+            if let newFolder { parent = bookmarks.insert(.folder(newFolder, []), into: nil, space: space).id }
+            let made = bookmarks.insert(.site(name, url), into: parent, space: space)
             return record(made, parent: parent, verb: "Bookmarked")
         }
     }
 
-    static func createFolder(_ request: [String: Any], in bookmarks: Bookmarks) -> [String: Any] {
+    static func createFolder(_ request: [String: Any], in bookmarks: Bookmarks, space: UUID? = nil) -> [String: Any] {
         answer {
             let name = try title(request["title"])
             let parent = try folder(request["folder"], in: bookmarks.roots)
-            let made = bookmarks.insert(.folder(name, []), into: parent)
+            let made = bookmarks.insert(.folder(name, []), into: parent, space: space)
             return record(made, parent: parent, verb: "Created")
         }
     }

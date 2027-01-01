@@ -527,7 +527,7 @@ extension Browser {
         let name = "\(source.name) › \(place.name)"
         let nodes = (place.pinned + place.kept + (withOpen ? place.open : [])).map { Bookmark.site($0.name ?? $0.title, $0.url, added: $0.added) }
         guard !nodes.isEmpty else { return 0 }
-        return bookmarks.take(nodes, from: name, brought: Bookmarks.broughtAll()[name], apart: true).added
+        return bookmarks.take(nodes, from: name, brought: Bookmarks.broughtAll()[name], apart: true, space: bookmarkOwner).added
     }
 }
 

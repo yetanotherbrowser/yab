@@ -288,6 +288,9 @@ struct SettingsItem: Identifiable, Hashable {
         SettingsItem(id: "bookmarks-style", page: .appearance, title: "Bookmarks show",
                      words: "bookmarks bar icons only names folders favicons compact titles labels style",
                      shown: { $0.bookmarkBar == .always }),
+        SettingsItem(id: "bookmarks-per-space", page: .appearance, title: "Separate bookmarks bar in each space",
+                     words: "bookmarks bar spaces per space own isolate isolated separate different favorites",
+                     shown: { $0.bookmarkBar == .always && $0.usesSpaces }),
         SettingsItem(id: "window", page: .appearance, title: "Window",
                      words: "backdrop background edge to edge card color site's match follow bar "
                          + Backdrop.allCases.map(\.title).joined(separator: " ")),

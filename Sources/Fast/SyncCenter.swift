@@ -1807,15 +1807,8 @@ final class SyncCenter: ObservableObject {
             gone += twins.sorted { $0.id < $1.id }.dropFirst().map(\.key)
         }
         let marks = syncs(.bookmarks) ? journal.living(SyncShapes.bookmark) : []
-        let titles = Dictionary(marks.map { ($0.id, $0["title"]?.string ?? "") }, uniquingKeysWith: { a, _ in a })
-        for (_, twins) in Dictionary(grouping: marks, by: { record -> String in
-            // A folder by its name, a page by its address, each under its
-            // folder's name, so two bars of the same folders meet.
-            let parent = record["parent"]?.string ?? ""
-            let under = parent == SyncShapes.root ? parent : titles[parent] ?? parent
-            return "\(under)|\(record["url"]?.string ?? "folder:" + (record["title"]?.string ?? ""))"
-        }) where twins.count > 1 {
-            let keep = twins.min { $0.id < $1.id }!
+        for twins in SyncShapes.bookmarkTwins(marks) {
+            let keep = twins[0]
             for twin in twins where twin.id != keep.id {
                 // A folder's children follow the one that stays.
                 for child in marks where child["parent"]?.string == twin.id {
@@ -2400,6 +2393,7 @@ extension Preferences {
         if darkPages != o.darkPages { darkPages = o.darkPages }
         if darkLook != o.darkLook { darkLook = o.darkLook }
         if bookmarkBar != o.bookmarkBar { bookmarkBar = o.bookmarkBar }
+        if bookmarksPerSpace != o.bookmarksPerSpace { bookmarksPerSpace = o.bookmarksPerSpace }
         if sleepsTabs != o.sleepsTabs { sleepsTabs = o.sleepsTabs }
         if tidyAfter != o.tidyAfter { tidyAfter = o.tidyAfter }
         if shielded != o.shielded { shielded = o.shielded }

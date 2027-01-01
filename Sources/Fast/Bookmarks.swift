@@ -18,7 +18,10 @@ struct Bookmark: Codable, Identifiable, Hashable {
     /// when nobody said, as for those kept before Yab noted it, and for
     /// Safari's, whose files have no dates.
     var added: Date?
-    /// Imported profile collection: shown in this Space by the bookmark bar.
+    /// The Space whose bookmarks bar shows it. On an imported profile's
+    /// collection, always; on anything else at the top level, only while
+    /// each space has a bar of its own (Preferences.bookmarksPerSpace).
+    /// Nil is every space's.
     var space: UUID?
     var importKey: String?
 
@@ -92,14 +95,37 @@ final class Bookmarks: ObservableObject {
 
     /// Global bookmarks plus this Space's imported collection, without a
     /// wrapper folder in the bar. The library retains every collection.
-    func barRoots(in space: UUID, profile: String? = nil) -> [Bookmark] {
+    /// `apart`, with a bar for each space: another space's own bookmarks
+    /// are left out too.
+    func barRoots(in space: UUID, profile: String? = nil, apart: Bool = false) -> [Bookmark] {
         roots.flatMap { node in
             guard let owner = node.space else { return [node] }
-            let sameProfile = node.importKey.map { key in
-                profile == key || profile?.hasPrefix(key + ":") == true
-            } ?? false
+            guard let key = node.importKey else { return !apart || owner == space ? [node] : [] }
+            let sameProfile = profile == key || profile?.hasPrefix(key + ":") == true
             return owner == space || sameProfile ? (node.children ?? []) : []
         }
+    }
+
+    /// Everything at the top level that is no space's yet, made this one's:
+    /// the row as it stood stays where its bar was given a space of its own.
+    func claim(for space: UUID) {
+        guard roots.contains(where: { $0.space == nil }) else { return }
+        roots = roots.map { node in
+            var node = node
+            if node.space == nil { node.space = space }
+            return node
+        }
+        save()
+    }
+
+    /// Into another space's bar, at its end, out of any folder it was in.
+    func give(_ id: Bookmark.ID, to space: UUID) {
+        var working = roots
+        guard var node = Bookmarks.detach(id, from: &working) else { return }
+        node.space = space
+        working.append(node)
+        roots = working
+        save()
     }
 
     @discardableResult
@@ -166,10 +192,13 @@ final class Bookmarks: ObservableObject {
     /// The page, at the end of the list. Nothing is asked: the title is the
     /// page's, and filing it into a folder is the corner's Move To, a drag
     /// or a right-click away. Hands back the new one, nil if it was kept already.
+    /// For a space's own bar, kept in another one's doesn't count: whoever
+    /// gives the space has looked in its bar (Browser.keptBookmark).
     @discardableResult
-    func add(_ url: URL, title: String) -> Bookmark.ID? {
-        guard !contains(url) else { return nil }
-        let site = Bookmark.site(title, url)
+    func add(_ url: URL, title: String, space: UUID? = nil) -> Bookmark.ID? {
+        guard space != nil || !contains(url) else { return nil }
+        var site = Bookmark.site(title, url)
+        site.space = space
         fresh = (site.id, Date())
         roots.append(site)
         save()
@@ -197,8 +226,9 @@ final class Bookmarks: ObservableObject {
         return walk(roots)
     }
 
-    /// The bookmark kept for this address, the first one found.
-    func id(for url: URL) -> Bookmark.ID? {
+    /// The bookmark kept for this address, the first one found, anywhere or
+    /// in the part of the tree given.
+    func id(for url: URL, in part: [Bookmark]? = nil) -> Bookmark.ID? {
         func find(_ nodes: [Bookmark]) -> Bookmark.ID? {
             for node in nodes {
                 if node.url == url.absoluteString { return node.id }
@@ -206,7 +236,7 @@ final class Bookmarks: ObservableObject {
             }
             return nil
         }
-        return find(roots)
+        return find(part ?? roots)
     }
 
     func url(for id: Bookmark.ID) -> URL? {
@@ -279,11 +309,14 @@ final class Bookmarks: ObservableObject {
     func move(_ id: Bookmark.ID, into folderID: Bookmark.ID?, before: Bookmark.ID? = nil) {
         guard id != folderID, id != before else { return }
         var working = roots
-        guard let node = Bookmarks.detach(id, from: &working) else { return }
+        let outer = working.first { Bookmarks.holds(id, $0) }
+        guard var node = Bookmarks.detach(id, from: &working) else { return }
         if let folderID {
             guard !Bookmarks.holds(folderID, node) else { return }
             guard Bookmarks.insert(node, into: folderID, before: before, nodes: &working) else { return }
         } else {
+            // Out of a folder, it stays in the bar that folder was in.
+            if let outer, outer.id != id, node.importKey == nil { node.space = outer.space }
             let at = before.flatMap { b in working.firstIndex { $0.id == b } } ?? working.count
             working.insert(node, at: at)
         }
@@ -335,16 +368,22 @@ final class Bookmarks: ObservableObject {
     /// folder it sits in there, so what was renamed, moved or filed since
     /// stays as it was left. A page brought before and deleted since stays
     /// deleted, while what it was brought into is still here (see `plan`).
+    /// What is new at the top level goes in the bar of `space`, if given.
     /// Returns how many pages are new, and how many were left out as ones
     /// deleted here.
     @discardableResult
-    func take(_ nodes: [Bookmark], from name: String, brought: Brought? = nil, apart: Bool = false) -> (added: Int, held: Int) {
+    func take(_ nodes: [Bookmark], from name: String, brought: Brought? = nil, apart: Bool = false, space: UUID? = nil) -> (added: Int, held: Int) {
         guard !nodes.isEmpty else { return (0, 0) }
         arrived = Date()
         let plan = Bookmarks.plan(nodes, into: roots, from: name, brought: brought, apart: apart)
         Bookmarks.remember(plan.brought, from: name)
         guard plan.added > 0 else { return (0, plan.held) }
-        roots = plan.roots
+        let before = Set(roots.map(\.id))
+        roots = plan.roots.map { node in
+            var node = node
+            if !before.contains(node.id), node.space == nil { node.space = space }
+            return node
+        }
         save()
         return (plan.added, plan.held)
     }
@@ -496,9 +535,10 @@ final class Bookmarks: ObservableObject {
     // MARK: - for extensions
 
     /// A page or a folder filed under `parent`, or at the top level for nil
-    /// or a folder that isn't there. What chrome.bookmarks.create does.
+    /// or a folder that isn't there, in the bar of `space` if given. What
+    /// chrome.bookmarks.create does.
     @discardableResult
-    func insert(_ node: Bookmark, into parent: Bookmark.ID?) -> Bookmark {
+    func insert(_ node: Bookmark, into parent: Bookmark.ID?, space: UUID? = nil) -> Bookmark {
         if let parent {
             var nodes = roots
             if Bookmarks.insert(node, into: parent, nodes: &nodes) {
@@ -507,6 +547,8 @@ final class Bookmarks: ObservableObject {
                 return node
             }
         }
+        var node = node
+        if let space { node.space = space }
         roots.append(node)
         save()
         return node

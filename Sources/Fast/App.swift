@@ -2018,7 +2018,8 @@ struct ContentView: View {
             top: shelfHeight == BookmarkBar.besideLights ? Metrics.strip / 2 - BookmarkBar.row / 2 : (shelfHeight - BookmarkBar.row) / 2,
             lead: laid ? margins.leading : AddressBar.shelfRim,
             trail: laid ? margins.trailing : AddressBar.shelfRim,
-            style: browser.prefs.bookmarkStyle
+            style: browser.prefs.bookmarkStyle,
+            apart: browser.bookmarksApart
         )
     }
 
