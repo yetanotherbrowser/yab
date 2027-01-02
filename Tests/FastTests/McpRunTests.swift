@@ -30,6 +30,41 @@ extension McpToolsTests {
         #expect(Self.words(result).hasPrefix("true 4 1 true"))
     }
 
+    /// GitHub #1349: a picture taken in a script comes with its answer.
+    @Test func picturesComeAfterTheTextFiveAtMost() throws {
+        let shot: (String, [String: Any]) -> [String: Any] = { name, _ in
+            guard name == "screenshot" else { return Self.tool(name, [:]) }
+            return ["content": [["type": "image", "data": "AA==", "mimeType": "image/jpeg"], ["type": "text", "text": "1024×640 pixels"]], "isError": false]
+        }
+        let kinds = { (result: [String: Any]) in (result["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String } }
+        let two = McpRun.run("const t = tab('t1'); t.screenshot(); return t.screenshot({retina: true});", tool: shot)
+        #expect(kinds(two) == ["text", "image", "image"])
+        #expect(Self.words(two).hasPrefix("1024×640 pixels"))
+        let many = McpRun.run("for (let i = 0; i < 6; i++) tab('t1').screenshot();", tool: shot)
+        #expect(many["isError"] as? Bool == true)
+        #expect(kinds(many).filter { $0 == "image" }.count == 5)
+        // From any tool, not only screenshot; the script is told.
+        let files = McpRun.run("let said; for (let i = 0; i < 6; i++) said = __tool('files_read', {id: 'a.png'}); return said;") { _, _ in
+            ["content": [["type": "image", "data": "AA==", "mimeType": "image/png"], ["type": "text", "text": "a.png"]], "isError": false]
+        }
+        #expect(kinds(files).filter { $0 == "image" }.count == 5)
+        #expect(Self.words(files).contains("a.png\n(picture left out: more than 5 in one run)"))
+        // None left over for the next run.
+        #expect(kinds(McpRun.run("return 1", tool: shot)) == ["text"])
+    }
+
+    /// GitHub #1351: a space given to open was dropped without a word.
+    @Test func openTakesASpaceAndSpacesCanBeRead() {
+        var sent: [(String, [String: Any])] = []
+        _ = McpRun.run("open('https://a.example', {space: 'Work'}); spaces('a.example');") { name, input in
+            sent.append((name, input)); return Self.tool(name, input)
+        }
+        #expect(sent.map(\.0) == ["open", "spaces"])
+        #expect(sent.first?.1["space"] as? String == "Work")
+        #expect(sent.first?.1["url"] as? String == "https://a.example")
+        #expect(sent.last?.1["site"] as? String == "a.example")
+    }
+
     @Test func pendingPromiseIsAnError() {
         let result = McpRun.run("await new Promise(() => {})", tool: Self.tool)
         #expect(result["isError"] as? Bool == true)

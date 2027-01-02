@@ -152,7 +152,7 @@ extension Mcp {
             return text("\(stopped ? "Stopped. " : "")Opened \(opened.filter { $0.1 != nil }.count) tabs; read each with snapshot or text.\n" + lines.joined(separator: "\n") + rest + naming + tidy, error: stopped)
         },
         McpTool("spaces", .read("List Spaces"),
-                "List the user's spaces: sets of tabs, some signed in as someone else, with cookies of their own. With site, says for each whether the user is signed in to that site there: ask it before ever telling the user they are signed out of a site. `open` and `fetch` without space already go where the site is signed in.",
+                "List the user's spaces: sets of tabs, some signed in as someone else, with cookies of their own. With site, says for each whether the user is signed in to that site there: ask it before ever telling the user they are signed out of a site. It cannot say as which account: with more than one, open the site with space and read the account on the page. `open` and `fetch` without space already go where the site is signed in.",
                 ["site": ["type": "string", "description": "A site, as github.com or a URL"]]) { name, input, id in
             var request: [String: Any] = ["do": "spaces"]
             if let site = input["site"] as? String, !site.isEmpty { request["site"] = site }

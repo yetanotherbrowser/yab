@@ -21,6 +21,9 @@ enum McpRun {
     private static var printed = ""
     private static var outputLimit = 8000
     private static var truncated = false
+    /// The pictures this run took, sent after its text.
+    private static var pictures: [[String: Any]] = []
+    private static let mostPictures = 5
     private static var calls = 0
     /// A native change this run left waiting for the person, whose session must outlive the run.
     private static var waiting: String?
@@ -33,7 +36,7 @@ enum McpRun {
     same name and goes through the same checks (Send, Pay and the like still wait for the user). \
     Synchronous (await is fine and does nothing; t.scroll alone gives a promise, already done: await it to read its text). Print with console.log; the value you return is \
     printed too. A failed step throws with the tool's message.
-      const t = open(url)            // or tab(id), tabs()
+      const t = open(url)            // or open(url, {space: 'Work'}), tab(id), tabs()
       t.snapshot({interactive})      // text; t.refs(/Invite/) → [{ref, line}], t.find('Save') → ref or null
       t.locate(['Email', 'Save'])    // one look, every name at once: {Email: 'e4', Save: null}
       t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)
@@ -41,6 +44,8 @@ enum McpRun {
       t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)
       t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)
       t.dialog(accept, text) t.text() t.wait(forText) t.navigate(url) t.fetch(url) t.show() t.close()
+      t.screenshot({retina})         // the picture comes with this call's answer, 5 at most
+      spaces(site)                   // where the site is signed in, as text
       sleep(ms), keep (an object that lasts between runs)
       native_context(query|{…}) native_actions(query) native_apply({action, target, arguments, requestId})
       native_operation(id) native_undo(changeId): Yab's own settings, as parsed JSON
@@ -58,11 +63,12 @@ enum McpRun {
         self.outputLimit = outputLimit
         printed = ""
         truncated = false
+        pictures = []
         calls = 0
         waiting = nil
         let js = context ?? make()
         context = js
-        defer { self.tool = nil; js.exceptionHandler = nil }
+        defer { self.tool = nil; js.exceptionHandler = nil; pictures = [] }
         var failed: String?
         var completed = false
         js.exceptionHandler = { _, value in failed = value?.toString() }
@@ -99,9 +105,9 @@ enum McpRun {
         var metadata: [String: Any] = ["steps": calls, "outputCharacters": characters, "truncated": truncated]
         if let waiting { metadata["waitingOperation"] = waiting }
         if failed != nil {
-            return ["content": [["type": "text", "text": out + "\n" + footer]], "isError": true, "structuredContent": metadata]
+            return ["content": [["type": "text", "text": out + "\n" + footer]] + pictures, "isError": true, "structuredContent": metadata]
         }
-        return ["content": [["type": "text", "text": (out.isEmpty ? "Done, nothing printed." : out) + "\n" + footer]], "isError": false, "structuredContent": metadata]
+        return ["content": [["type": "text", "text": (out.isEmpty ? "Done, nothing printed." : out) + "\n" + footer]] + pictures, "isError": false, "structuredContent": metadata]
     }
 
     private static func make() -> JSContext {
@@ -109,9 +115,19 @@ enum McpRun {
         let call: @convention(block) (String, String) -> String = { name, json in
             calls += 1
             if calls > budget { return #"{"error":"more than \#(budget) steps in one run; stop here, and run again for the rest"}"# }
+            if name == "screenshot", pictures.count >= mostPictures {
+                return #"{"error":"more than \#(mostPictures) pictures in one run; run again for the rest"}"#
+            }
             let input = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
             let got = tool(name, input)
-            let text = (got["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            let shown = (got["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "image" }
+            let kept = shown.prefix(max(0, mostPictures - pictures.count))
+            pictures += kept
+            var text = (got["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            // Any tool may answer with one: a file read, say.
+            if kept.count < shown.count {
+                text += (text.isEmpty ? "" : "\n") + "(picture left out: more than \(mostPictures) in one run)"
+            }
             let answer: [String: Any] = got["isError"] as? Bool == true ? ["error": text] : ["text": text]
             return (try? JSONSerialization.data(withJSONObject: answer)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         }
@@ -141,7 +157,7 @@ enum McpRun {
       if (got.error !== undefined) throw new Error(got.error);
       return got.text;
     }
-    const METHODS = ['id', 'snapshot', 'refs', 'find', 'opened', 'locate', 'eval', 'upload', 'download', 'click', 'type', 'choose', 'press', 'hover', 'drag', 'scroll', 'dialog', 'text', 'wait', 'navigate', 'fetch', 'show', 'close'];
+    const METHODS = ['id', 'snapshot', 'refs', 'find', 'opened', 'locate', 'eval', 'upload', 'download', 'click', 'type', 'choose', 'press', 'hover', 'drag', 'scroll', 'dialog', 'text', 'wait', 'navigate', 'fetch', 'screenshot', 'show', 'close'];
     function tab(id = keep.__last) {
       if (!id) throw new Error('no tab yet: const t = open(url)');
       const t = {
@@ -187,6 +203,7 @@ enum McpRun {
         wait(words, seconds) { return __tool('wait', { tab: id, for: words, seconds }); },
         navigate(url) { return __tool('navigate', { tab: id, url }); },
         fetch(url) { return __tool('fetch', { tab: id, url }); },
+        screenshot(o = {}) { return __tool('screenshot', { tab: id, ...o }); },
         show() { return __tool('show', { tab: id }); },
         close() { return __tool('close', { tab: id }); },
       };
@@ -195,8 +212,9 @@ enum McpRun {
         throw new Error('a tab has no ' + String(k) + '; it has: ' + METHODS.join(', '));
       } });
     }
-    function open(url) {
-      const said = __tool('open', { url });
+    function spaces(site) { return __tool('spaces', site ? { site: String(site) } : {}); }
+    function open(url, o = {}) {
+      const said = __tool('open', { ...o, url });
       const m = said.match(/tab: (\w+)/);
       if (!m) throw new Error(said);
       keep.__last = m[1];
