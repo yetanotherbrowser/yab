@@ -104,6 +104,35 @@ enum MathTeX {
         return nil
     }
 
+    /// Where a $…$ still being written opens on the last line, so its TeX
+    /// isn't shown first. An amount ("$5 a month") opens none, unless what
+    /// follows it can only be math; nor does a dollar left far behind.
+    static func unfinished(_ text: String) -> String.Index? {
+        let found = spans(text)
+        var at = text.lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+        while at < text.endIndex {
+            if let span = found.first(where: { $0.range.contains(at) }) { at = span.range.upperBound; continue }
+            let char = text[at]
+            if char == "`" {
+                let ticks = String(text[at...].prefix { $0 == "`" })
+                let after = text.index(at, offsetBy: ticks.count)
+                at = text.range(of: ticks, range: after..<text.endIndex)?.upperBound ?? text.endIndex
+                continue
+            }
+            if char == "\\" {
+                at = text.index(at, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+                continue
+            }
+            if char == "$", at == text.startIndex || !(text[text.index(before: at)].isLetter || text[text.index(before: at)].isNumber) {
+                let rest = text[text.index(after: at)...]
+                guard let first = rest.first else { return at }
+                if !first.isWhitespace, rest.count < 200, !first.isNumber || rest.contains(where: { "\\^_=".contains($0) }) { return at }
+            }
+            at = text.index(after: at)
+        }
+        return nil
+    }
+
     /// The words with each piece of math as a mark that Markdown passes
     /// over untouched (`placeholder`), and the math back by it.
     @MainActor static func marked(_ text: String) -> String {
@@ -145,6 +174,9 @@ enum MathTeX {
         return (String(key.dropFirst()), key.hasPrefix("D"))
     }
 
+    /// Math as it is copied: its TeX, in the marks an answer has it in.
+    static func written(_ tex: String, display: Bool) -> String { display ? "$$\(tex)$$" : "$\(tex)$" }
+
     /// Words and math marks in turn, as they stand in `text`.
     @MainActor static func pieces(_ text: String) -> [(words: String, math: (tex: String, display: Bool)?)] {
         guard text.contains(open) else { return [(text, nil)] }
@@ -166,45 +198,85 @@ enum MathTeX {
     /// smaller than the system font's at one size.
     static let scale: CGFloat = 1.1
 
-    struct Picture {
+    struct Picture: Hashable {
         let image: NSImage
         /// How far under the words' baseline it goes.
         let descent: CGFloat
         var width: CGFloat { image.size.width }
     }
 
-    @MainActor private static var pictures: [String: Picture] = [:]
+    @MainActor private static var pictures: [String: [Picture]] = [:]
 
     /// The math drawn black on clear, a template the words' color fills.
     @MainActor static func picture(_ tex: String, size: CGFloat, display: Bool) -> Picture {
-        let key = "\(size)|\(display)|\(tex)"
+        pictures(tex, size: size, display: display, whole: true)[0]
+    }
+
+    /// The math as one picture, or for a line of words as several side by
+    /// side, so a long formula goes on to the next line where TeX breaks
+    /// one: after a relation or an operator (Layout.pieces).
+    @MainActor static func pictures(_ tex: String, size: CGFloat, display: Bool, whole: Bool) -> [Picture] {
+        let key = "\(size)|\(display)|\(whole)|\(tex)"
         if let known = pictures[key] { return known }
         var parser = Parser(tex)
         let node = parser.parse()
-        let box = Layout.box(node, Style(size: size * scale, display: display))
+        let style = Style(size: size * scale, display: display)
+        let boxes = whole ? [Layout.box(node, style)] : Layout.pieces(node, style)
         let pad: CGFloat = 1
-        let width = ceil(box.width + 2 * pad)
-        let height = ceil(box.ascent + box.descent + 2 * pad)
-        let descent = box.descent + pad
-        let image = NSImage(size: NSSize(width: max(1, width), height: max(1, height)), flipped: false) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            context.setFillColor(NSColor.black.cgColor)
-            context.setStrokeColor(NSColor.black.cgColor)
-            box.draw(context, CGPoint(x: pad, y: descent))
-            return true
+        let made = boxes.indices.map { index in
+            let box = boxes[index]
+            // The room after a piece is in its own width: the next one's
+            // pad comes out of it, so pieces stand as the whole would.
+            let last = index == boxes.count - 1
+            let width = last ? ceil(box.width + 2 * pad) : box.width
+            let height = ceil(box.ascent + box.descent + 2 * pad)
+            let descent = box.descent + pad
+            let image = NSImage(size: NSSize(width: max(1, width), height: max(1, height)), flipped: false) { _ in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                context.setFillColor(NSColor.black.cgColor)
+                context.setStrokeColor(NSColor.black.cgColor)
+                box.draw(context, CGPoint(x: pad, y: descent))
+                return true
+            }
+            image.isTemplate = true
+            // Read once, as a whole.
+            image.accessibilityDescription = index == 0 ? tex : ""
+            return Picture(image: image, descent: descent)
         }
-        image.isTemplate = true
-        image.accessibilityDescription = tex
-        let made = Picture(image: image, descent: descent)
         if pictures.count > 300 { pictures.removeAll() }
         pictures[key] = made
         return made
     }
 
-    /// Math set in a line of words: its picture on the words' baseline.
+    /// Math set in a line of words: its pictures on the words' baseline.
     @MainActor static func text(_ tex: String, size: CGFloat, display: Bool) -> Text {
-        let made = picture(tex, size: size, display: display)
-        return Text(Image(nsImage: made.image).renderingMode(.template)).baselineOffset(-made.descent)
+        pictures(tex, size: size, display: display, whole: false).reduce(Text("")) { text, made in
+            text + Text(Image(nsImage: made.image).renderingMode(.template)).baselineOffset(-made.descent)
+        }
+    }
+
+    /// As `text`, but the pictures are only room kept in the line, for
+    /// MathWords to draw them in: a line counts what hangs under its
+    /// baseline twice, once in the picture's height and once in its offset,
+    /// and every line with math in it stood half a line further down.
+    @MainActor static func room(_ tex: String, size: CGFloat, display: Bool, ink: Color) -> Text {
+        pictures(tex, size: size, display: display, whole: false).reduce(Text("")) { text, made in
+            // What hangs goes into the gap under the line, as a comma does;
+            // only what is deeper than that asks for more.
+            let deep = max(0, made.descent - hang)
+            let clear = NSImage(size: NSSize(width: made.width, height: max(1, made.image.size.height - made.descent)), flipped: false) { _ in true }
+            clear.accessibilityDescription = made.image.accessibilityDescription
+            return text + Text(Image(nsImage: clear)).baselineOffset(-deep)
+                .customAttribute(MathSpot(picture: made, ink: ink))
+        }
+    }
+
+    /// How far math goes under its line before the line makes room.
+    private static let hang: CGFloat = 8
+
+    /// Whether words have math in them, for MathWords: none, no renderer.
+    static func has(_ words: String) -> Bool {
+        (words.contains("$") || words.contains("\\(") || words.contains("\\[")) && !spans(words).isEmpty
     }
 
     // MARK: the tree
@@ -303,7 +375,9 @@ enum MathTeX {
                     var primes = "\u{2032}"
                     while !done, chars[at] == "'" { primes += "\u{2032}"; at += 1 }
                     let base = items.popLast() ?? .row([])
-                    items.append(attach(base, script: .glyph(primes, .ord, .upright), up: true))
+                    // The font's prime is up there already: raised as a
+                    // script it floats over its letter.
+                    items.append(.row([base, .glyph(primes, .ord, .upright)]))
                     continue
                 }
                 if let atom = self.atom() {
@@ -796,6 +870,11 @@ enum MathTeX {
 
         /// Boxes side by side, spaced as TeX spaces its atoms.
         static func row(_ boxes: [Box], _ style: Style) -> Box {
+            joined(place(boxes, style), kind: boxes.count == 1 ? boxes[0].kind : .ord)
+        }
+
+        /// Where each box of a row stands, and what it counts as there.
+        private static func place(_ boxes: [Box], _ style: Style) -> [(Box, CGFloat)] {
             var placed: [(Box, CGFloat)] = []
             var x: CGFloat = 0
             var previous: Kind?
@@ -809,16 +888,42 @@ enum MathTeX {
             }
             // A trailing operator is no operator either: "a +" at a line's end.
             if let last = placed.last, last.0.kind == .bin, placed.count > 1 {
-                let gap = space(placed[placed.count - 2].0.kind, .bin, style)
-                x -= gap
-                placed[placed.count - 1].1 -= gap
+                placed[placed.count - 1].1 -= space(placed[placed.count - 2].0.kind, .bin, style)
             }
+            return placed
+        }
+
+        private static func joined(_ placed: [(Box, CGFloat)], kind: Kind) -> Box {
             let ascent = placed.map(\.0.ascent).max() ?? 0
             let descent = placed.map(\.0.descent).max() ?? 0
-            let kind = boxes.count == 1 ? boxes[0].kind : .ord
-            return Box(width: x, ascent: ascent, descent: descent, kind: kind) { context, at in
+            let width = placed.last.map { $0.1 + $0.0.width } ?? 0
+            return Box(width: width, ascent: ascent, descent: descent, kind: kind) { context, at in
                 for (box, offset) in placed { box.draw(context, CGPoint(x: at.x + offset, y: at.y)) }
             }
+        }
+
+        /// A formula in the pieces a line may break it into: each ends in a
+        /// relation or an operator and has the room after it in its width.
+        /// What is in brackets stays together unless that alone is long.
+        static func pieces(_ node: Node, _ style: Style) -> [Box] {
+            guard case .row(let items) = node, items.count > 2 else { return [box(node, style)] }
+            let placed = place(items.map { box($0, style) }, style)
+            var out: [Box] = []
+            var first = 0
+            var depth = 0
+            for index in placed.indices.dropLast() {
+                let kind = placed[index].0.kind
+                if kind == .open { depth += 1 } else if kind == .close { depth = max(0, depth - 1) }
+                let from = placed[first].1, next = placed[index + 1].1
+                guard kind == .rel || kind == .bin, depth == 0 || next - from > style.size * 9 else { continue }
+                var piece = joined(placed[first...index].map { ($0.0, $0.1 - from) }, kind: .ord)
+                piece.width = next - from
+                out.append(piece)
+                first = index + 1
+            }
+            let from = placed[first].1
+            out.append(joined(placed[first...].map { ($0.0, $0.1 - from) }, kind: .ord))
+            return out
         }
 
         static func space(_ left: Kind, _ right: Kind, _ style: Style) -> CGFloat {
@@ -1186,5 +1291,52 @@ enum MathTeX {
                 }
             }
         }
+    }
+}
+
+/// Room kept in a line for a piece of math, and what goes there.
+struct MathSpot: TextAttribute {
+    let picture: MathTeX.Picture
+    /// The ink of the words it stands among.
+    let ink: Color
+}
+
+/// Draws words, and math where they left room for it, from one layout: a
+/// formula can't stand on another line than its words.
+private struct MathInk: TextRenderer {
+    /// Math goes a little past its lines, up and down. Never sideways:
+    /// SwiftUI wraps what it draws as if it had that room too, on other
+    /// lines than it measured.
+    var displayPadding: EdgeInsets { EdgeInsets(top: 8, leading: 0, bottom: 12, trailing: 0) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                guard let spot = run[MathSpot.self] else {
+                    context.draw(run)
+                    continue
+                }
+                let size = spot.picture.image.size
+                let frame = CGRect(x: run.typographicBounds.rect.minX, y: line.typographicBounds.origin.y + spot.picture.descent - size.height,
+                                   width: size.width, height: size.height)
+                // Filled through its shape: a template drawn here takes
+                // white or black, never the ink it is given.
+                context.drawLayer { layer in
+                    layer.clipToLayer { $0.draw(Image(nsImage: spot.picture.image), in: frame) }
+                    layer.fill(Path(frame), with: .color(spot.ink))
+                }
+            }
+        }
+    }
+}
+
+/// Words with room in them for math (`MathTeX.room`), and the math in it.
+/// Without math they are drawn with no renderer.
+struct MathWords: View {
+    let text: Text
+    let on: Bool
+
+    var body: some View {
+        if on { text.textRenderer(MathInk()) } else { text }
     }
 }

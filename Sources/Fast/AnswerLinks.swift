@@ -15,7 +15,7 @@ final class AnswerLinks: ObservableObject {
     @Published private(set) var arrivals = 0
     private var asked: Set<String> = []
     private var drawn: [String: NSImage] = [:]
-    /// The words with links on screen, in a test run (bench answer-links).
+    /// The answers on screen, in a test run (bench answer-links).
     let live = NSHashTable<LinkSpots>.weakObjects()
 
     /// A site's icon arrived (AppStartup's Favicons.arrived).
@@ -98,23 +98,28 @@ struct LinkSpot: TextAttribute {
     let url: URL
 }
 
-/// Where each link's words were drawn, read as they are drawn: hover
-/// looks here, no layout of its own. Its own tip's owner too.
+/// Where each link's words were drawn, read when a pointer comes
+/// (AnswerSelectionView). Its own tip's owner too.
 @MainActor
 final class LinkSpots {
-    var spots: [(rect: CGRect, url: URL)] = []
+    var read: () -> [(rect: CGRect, url: URL)] = { [] }
+    var spots: [(rect: CGRect, url: URL)] { read() }
     /// The link the pointer is on.
     private(set) var on: URL?
     /// Where the words are on screen: a test run's only (bench answer-links).
     weak var view: NSView?
 
+    /// The link whose words are at `point`.
+    func at(_ point: CGPoint) -> URL? { spots.first { $0.rect.insetBy(dx: -1, dy: -2).contains(point) }?.url }
+
     /// The pointer at `point` in the words, or gone from them.
     func hover(_ point: CGPoint?) {
-        let now = point.flatMap { point in spots.first { $0.rect.insetBy(dx: -1, dy: -2).contains(point) }?.url }
+        let now = point.flatMap(at)
         guard now != on else { return }
         if on != nil { KeyTip.shared.leave(self) }
         on = now
-        if let now { KeyTip.shared.hover(self, title: AnswerLinks.tip(now), shortcut: nil, side: .pointer) }
+        // Yab's own pages and mail have no address worth reading.
+        if let now, AnswerLinks.host(now) != nil { KeyTip.shared.hover(self, title: AnswerLinks.tip(now), shortcut: nil, side: .pointer) }
     }
 
     /// The links' rects on screen, from the top left of the first one.
@@ -127,73 +132,5 @@ final class LinkSpots {
             let screen = window.convertToScreen(view.convert(rect, to: nil))
             return ["url": spot.url.absoluteString, "rect": [screen.minX, top - screen.maxY, screen.width, screen.height]]
         }
-    }
-}
-
-/// Notes where the links fell, drawing nothing: it lays out a copy of
-/// the words over them. Selectable words (`textSelection`) are drawn
-/// with no renderer at all, so the words seen can't be the ones measured.
-private struct LinkSpotter: TextRenderer {
-    let found: LinkSpots
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        var spots: [(rect: CGRect, url: URL)] = []
-        for line in layout {
-            for run in line {
-                if let spot = run[LinkSpot.self] { spots.append((rect: run.typographicBounds.rect, url: spot.url)) }
-            }
-        }
-        let drawn = spots
-        MainActor.assumeIsolated { found.spots = drawn }
-    }
-}
-
-/// Rich words (`RichMemo.text`) with a tip over each link: its title
-/// and site. An unseen copy of the words, laid out the same, says where
-/// the links are; it takes no clicks and no selection.
-struct LinkedText: View {
-    let text: Text
-    @State private var found = LinkSpots()
-    private static let testing = Store.testing
-
-    var body: some View {
-        text
-            .overlay(alignment: .topLeading) {
-                // Its own height: held to the words' frame, a rounding short,
-                // it would drop its last line, and that line's links.
-                text.textRenderer(LinkSpotter(found: found))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.disabled)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .onContinuousHover { phase in
-                if case .active(let at) = phase { found.hover(at) } else { found.hover(nil) }
-            }
-            .background { if LinkedText.testing { SpotAnchor(found: found) } }
-            .onAppear { if LinkedText.testing { AnswerLinks.shared.live.add(found) } }
-            .onDisappear { found.hover(nil) }
-    }
-}
-
-/// The words' place on screen for a test run's bench, taking no clicks.
-private struct SpotAnchor: NSViewRepresentable {
-    let found: LinkSpots
-    func makeNSView(context: Context) -> NSView {
-        let view = Transparent()
-        found.view = view
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) { found.view = view }
-
-    private final class Transparent: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-}
-
-extension AnswerLinks {
-    /// Whether words have a link in them, for the tips: none, no renderer.
-    nonisolated static func linked(_ words: String) -> Bool {
-        words.contains("](") || words.contains("<http")
     }
 }

@@ -694,7 +694,7 @@ enum WelcomeParts {
                   drawing: .view(AnyView(DiscDrawing())), enter: enter, delay: delay, version: "disc")
     }
 
-    /// The current chat: floating face and name, Messages bubbles and the
+    /// The current chat: floating face and name, your bubble, its answer and the
     /// composer's glass. Answers keep their own parts for the staged arrival.
     static func chat(_ key: String, _ frame: CGRect, task: String, body: WelcomeChatBody,
                      enter: StagePart.Enter? = nil, delay: Double? = nil, exit: StagePart.Exit = .shrink) -> StagePart {
@@ -2295,19 +2295,14 @@ enum WelcomeChatMetrics {
 private struct WelcomeChatAnswer: View {
     let rows: [WelcomeAnswer]
     @Environment(\.accessibilityReduceMotion) private var still
-    @State private var grown = false
-    @State private var dotsOut = false
+    @State private var shown = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             CSSLine(text: Text("Two need you. #482 has two changes asked, and #476 failed CI. #479 is approved and ready.")
                 .font(.system(size: 13.5)), size: 13.5, line: 19)
-                .opacity(grown || still ? 1 : 0)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background { ChatGrowth(grown: grown || still, dotsOut: dotsOut || still, tail: true) }
-                .padding(.bottom, MessageBubble.tailDrop)
-                .padding(.trailing, 40)
+                .opacity(shown || still ? 1 : 0)
+                .padding(.horizontal, MessageBubble.words)
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, answer in
                     ResultRow(lit: index == 0, open: { _ in }) {
@@ -2327,8 +2322,7 @@ private struct WelcomeChatAnswer: View {
         }
         .task {
             guard !still else { return }
-            withAnimation(Motion.reshape) { grown = true }
-            withAnimation(.easeOut(duration: 0.1)) { dotsOut = true }
+            withAnimation(.easeOut(duration: 0.2)) { shown = true }
         }
     }
 }

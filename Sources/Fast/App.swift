@@ -2663,6 +2663,9 @@ struct ContentView: View {
            Agents.shared.cornerKeyed(event, in: browser) {
             return true
         }
+        // Words picked in an answer: Escape lets them go first.
+        if event.keyCode == 53, flags.intersection([.command, .option, .control, .shift]).isEmpty,
+           AnswerSelectionView.escape(in: event.window) { return true }
         // Escape with the keys in the chat's column, on nothing typed into:
         // the column away (register 1130). The empty field's own Escape
         // does the same (ChatComposer); a page's Escape stays the page's.

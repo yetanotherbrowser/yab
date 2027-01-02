@@ -64,22 +64,33 @@ doing is said in one place, the line under the chat's name in the head
   it has run 0.4 s. A question for you is said at once. It is worked out
   from the steps' times alone, so the head, the dock and the menu bar say
   the same.
-- The answer grows out of the typing capsule: one surface, its frame going
-  from the capsule's 64 by 36 to the answer's first bubble on
-  `Motion.reshape` (0.3 s), its corner min(18, h/2) all the way, its fill
-  the capsule's, the tail at the foot's corner (`ChatGrowth`, `ChatWords.grow`).
-  The dots and the capsule's round marks go in the first 0.1 s; the words
-  come in over the last two thirds. The bubble is laid out at once at the
-  size its first message will be once written out, and only its drawing
-  moves, so nothing is laid out again for each frame. With Reduce Motion
-  the capsule is the answer at once.
+- The answer has no bubble: it is one text on the chat's ground, its
+  headings, lists, tables and code kept (`ChatWords`, `column`). `#` and
+  `##` are 17 semibold over words of 13.5, `###` and `####` 15
+  (`headingSize`); a heading has 24 over it and 8 under, a list's items are
+  6 apart, every other block 12 (`gap`). Your words keep their bubble.
+- Math is typeset (`MathTeX`): agents are told to write it as TeX
+  (`Agents.mathLine`), except for a task from the iPhone, which shows TeX as
+  written. In a line of words it is drawn in room kept for it, with the
+  words, from one layout (`MathWords`), so lines stay even; a long formula goes on to the next line
+  after a relation or an operator, and one still being written waits.
+- One selection goes over the whole answer (`AnswerSelection`). SwiftUI
+  selects inside one `Text` only, so the words take no clicks and one view
+  behind them has the mouse: every `Text` says what it is copied as with
+  `answerSpan`, and a new one in `ChatBlock` or `ChatTable` must too. Copied,
+  a list keeps its marks, a grid's cells have tabs between them and math is
+  its TeX. Nothing is copied until you ask. Escape lets the words go.
+- It comes up where the typing capsule stood (`ChatArrival.message`), and
+  each block after the first fades in and rises 6 as it starts
+  (`BlockArrival`, `Motion.chatIn`). Only ink and place move, so what
+  stands under the answer never does. With Reduce Motion it is there at once.
 - The answer is written out. With its thinking hidden, Claude hands over
   the whole answer in one lump the moment it ends (all of it within ten
   milliseconds, the turn over twenty after), so it stood there at once.
   A lump of more than 40 characters is written out a few words at a
   time, twelve times a second, in a second or so (`WriteOut`), the
   newest words soaking in as streamed words do (`FreshText`). Words
-  that do stream show as they come, the bubble growing line by line. An
+  that do stream show as they come, the answer growing line by line. An
   answer opened later stands at once; the ⌘J field writes out its answers
   the same way.
 - Nothing stands under an answer, as in Messages: Copy, Ask Again, Repeat
@@ -158,13 +169,13 @@ keeps two lines on the agent's side and one on yours (2026-10-05; the
 margins and the tail as Messages on iOS 26 since 2026-10-12, measured on
 an iPhone: bubbles near the edge, the field deeper):
 
-- **0, the bubbles' body.** The tail hangs under a bubble's foot corner,
+- **0, the cards' edge, and your bubble's body.** The tail hangs under a bubble's foot corner,
   5 under it and inside its width (`MessageBubble.tailDrop`), so it takes
   no room beside the bubble. Cards and plates of the agent's stand here and
   end at W: a table as cards or as a grid, code, the mail draft, the
   notebook card, a boost's pictures. The chips over your words end at W.
-- **12, the words** (`MessageBubble.words`, the bubble's 12). Words inside
-  any box stand 12 in, so on this line: a bubble's, a card's, a grid's
+- **12, the words** (`MessageBubble.words`, the bubble's 12). The agent's
+  answer stands here. Words inside any box stand 12 in, so on this line too: a card's, a grid's
   cells, code. The turn's own lines stand on it too: the line on who
   carried on, a stopped turn's, a failure, the offer to save steps as a tool.
 
@@ -172,7 +183,7 @@ The field and what stands over it (a pick's choices, a page's ideas, the
 queued words) stand deeper, 20 in (`ChatLook.fieldInset`), as Messages'
 field stands in from its bubbles.
 
-Down the turn: the agent's messages in a run 4 apart, a card 8 from what
+Down the turn: the agent's messages in a run 12 apart, as an answer's paragraphs are, a card 8 from what
 is round it, what follows the answer 8 under it whatever its last block,
 turns 24 apart. Before this, the buttons' glyph stood at 0 (a −6 from
 when the answer was bare words at 0), "Worked for" at 6, tables at 0 with

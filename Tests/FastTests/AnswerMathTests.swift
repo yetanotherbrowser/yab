@@ -50,6 +50,42 @@ struct AnswerMathTests {
         #expect(ChatWords.blocks("$$\nx") == [.words("$$\nx")])
     }
 
+    @Test func mathBeingWrittenWaits() {
+        #expect(ChatWords.settled("so $\\frac{a}") == "so ")
+        #expect(ChatWords.settled("so $x$ and $y^") == "so $x$ and ")
+        #expect(ChatWords.settled("so $") == "so ")
+        #expect(ChatWords.settled("then $2\\pi") == "then ")
+        #expect(ChatWords.settled("so $x^2$ grows") == "so $x^2$ grows")
+        #expect(ChatWords.settled("for $x \\in [0, 1)$ it holds") == "for $x \\in [0, 1)$ it holds")
+        // Money and code are shown as they come.
+        #expect(ChatWords.settled("It costs $5 and") == "It costs $5 and")
+        #expect(ChatWords.settled("run `echo $HOME` now") == "run `echo $HOME` now")
+        #expect(ChatWords.settled("US$ and") == "US$ and")
+    }
+
+    @Test func aLongFormulaBreaksAfterItsOperators() {
+        func pieces(_ tex: String) -> [MathTeX.Picture] { MathTeX.pictures(tex, size: 13.5, display: false, whole: false) }
+        #expect(pieces("x^2").count == 1)
+        #expect(pieces("a = b + c").count == 3)
+        #expect(pieces("-x").count == 1)
+        // Not inside brackets, while they are short.
+        #expect(pieces("H = (a + b)").count == 2)
+        #expect(pieces("f(a + b + c + d + e + g + h + i + j + k + l + m)").count > 1)
+        // Side by side they are as wide as the whole.
+        for tex in ["a = b + c", "\\langle Q^2 \\rangle = \\frac{\\hbar}{2m\\omega} \\coth \\frac{\\hbar\\omega}{2k_B T}", "[a, a^\\dagger] = 1"] {
+            let whole = MathTeX.picture(tex, size: 13.5, display: false).width
+            #expect(abs(pieces(tex).map(\.width).reduce(0, +) - whole) < 1.5, "\(tex)")
+        }
+    }
+
+    @Test func agentsAreToldTheirMathIsSet() {
+        #expect(Agents.instructions(textOnly: true, full: false, remembering: false).contains("TeX as typeset math"))
+        #expect(Agents.instructions(textOnly: false, full: false, remembering: false).contains("TeX as typeset math"))
+        // The iPhone shows TeX as written, and a rewrite is pasted elsewhere.
+        #expect(!Agents.remoteBrief.contains("TeX"))
+        #expect(!Agents.selectionInstructions.contains("TeX"))
+    }
+
     @Test func everyPieceOfTeXIsSet() {
         let samples = [
             "x", "x^2", "x_i^2", "\\frac{a}{b}", "\\sqrt{x^2+y^2}", "\\sqrt[3]{8}", "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
@@ -74,7 +110,5 @@ struct AnswerMathTests {
     @Test func linksOnTheWebWearTheirSitesIcon() {
         #expect(AnswerLinks.host(URL(string: "https://www.apple.com/mac")!) == "www.apple.com")
         #expect(AnswerLinks.host(URL(string: "mailto:a@b.c")!) == nil)
-        #expect(AnswerLinks.linked("see [Apple](https://apple.com)"))
-        #expect(!AnswerLinks.linked("no links [here]"))
     }
 }

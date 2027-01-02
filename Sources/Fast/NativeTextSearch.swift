@@ -92,6 +92,9 @@ final class NativeTextSearch: NSObject, NSMenuItemValidation {
         }
     }
 
+    /// The engine a search from `window` goes to, when it is a browser's.
+    static func engine(for window: NSWindow?) -> String? { owner(for: window)?.browser.searchEngine.name }
+
     private static func owner(for window: NSWindow?) -> (browser: Browser, source: Tab?, ownWindow: Bool)? {
         guard let window else { return nil }
         if let browser = BrowserWindows.shared.browser(for: window) {

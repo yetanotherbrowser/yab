@@ -220,7 +220,7 @@ extension Bench {
     /// the way the column draws them, off screen.
     private static func chatShot(_ chat: String, answer: String, to path: String) -> [String: Any] {
         let view = VStack(alignment: .leading, spacing: 6) {
-            ChatWords(text: answer, streaming: false, bubbles: true)
+            ChatWords(text: answer, streaming: false, column: true)
             ChatBoostPictures(chat: chat)
         }
         .padding(16)

@@ -22,11 +22,11 @@ struct ChatStreamStabilityTests {
 
     @Test(.enabled("needs a farm test screen") { await TestScreen.available })
     func cardsStayAtTheirFinalPositionWhileKnownTextIsWrittenOut() async throws {
-        for (name, text, grow) in [("paragraphs", Self.paragraphs, true), ("table-code", Self.table, true), ("plain", Self.paragraphs, false)] {
+        for (name, text) in [("paragraphs", Self.paragraphs), ("table-code", Self.table)] {
             for dark in [false, true] {
                 let measured = Measurements()
                 let content = VStack(alignment: .leading, spacing: 6) {
-                    ChatWords(text: text, streaming: false, fresh: true, bubbles: true, grow: grow)
+                    ChatWords(text: text, streaming: false, fresh: true, column: true)
                     Text("RESULT CARD")
                         .font(.system(size: 13))
                         .padding(12)

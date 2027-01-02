@@ -3,9 +3,9 @@ import SwiftUI
 import SyncKit
 
 // A chat's turns as Messages shows a conversation: your words on the
-// accent at the right, the agent's in grey at the left, its answer a
-// message a paragraph, a table between them on a card of its own. The
-// agent says briefly what it will do, works behind the typing bubble,
+// accent at the right. The agent's stand at the left with no bubble round
+// them: an answer reads as one text, its headings, lists and tables kept.
+// The agent says briefly what it will do, works behind the typing bubble,
 // then answers. Completed tools fold into a row below the answer;
 // their activity stays hidden while it works. Questions and permissions
 // still use their own cards.
@@ -222,6 +222,8 @@ struct ChatTranscript: View {
             // tabs' column has its rows (ColumnFade, ColumnBlur): the
             // column's own glass shows, not a veil of white or black.
             .modifier(OwnScrollEdges())
+            // Words picked by a drag go on past the head and the field.
+            .environment(\.answerEdges, EdgeInsets(top: ChatHead.height, leading: 0, bottom: foot, trailing: 0))
             .modifier(ColumnScrolled(ends: ends))
             .mask { ColumnFade(ends: ends, top: Self.under, foot: false) }
             .overlay { ColumnBlur(ends: ends, top: Self.under, foot: false, grain: 0) }
@@ -577,12 +579,9 @@ private struct ChatTurn: View, Equatable {
                     } else if item.kind == .message, item.name == ChatItem.compacted {
                         ChatCompacted()
                     } else if item.kind == .message {
-                        // The tail only on the last of its run: the next
-                        // message, or the answer after it, carries it on.
-                        let next = index + 1 < along.count ? Self.said(along[index + 1]) : (writing ?? answer) != nil
-                        ChatWords(text: item.text, streaming: false, bubbles: true, tail: !next)
+                        ChatWords(text: item.text, streaming: false, column: true)
                             .contextMenu { Button("Copy") { ChatCopy.put(item.text) } }
-                            .padding(.bottom, next ? -2 : 0) // design: its messages in a run 4 apart, as within one answer
+                            .padding(.bottom, 6) // its messages in a run 12 apart, as the paragraphs of one answer
                     } else if item.kind == .widget {
                         // Drawn where it was made, between its words.
                         ChatWidget(browser: browser, item: item)
@@ -607,25 +606,23 @@ private struct ChatTurn: View, Equatable {
                 if let shown = writing ?? answer {
                     // Come just now, often in one lump as the turn ends: written out.
                     let arriving = last && Date().timeIntervalSince(shown.began ?? .distantPast) < 3
-                    // The typing capsule itself grows into its first message.
-                    let grow = arriving && !still && ChatWords.opensSaid(shown.text)
                     let words = ChatWords(text: writing == nil && notebook ? KnowPage.linked(shown.text) : shown.text, streaming: writing != nil,
                                           partial: writing != nil && shown.state == .running,
-                                          fresh: arriving, bubbles: true, grow: grow)
+                                          fresh: arriving, column: true)
                         // What you can do with it once it is all written out, in its menu.
                         .modifier(ChatAnswerMenu(browser: browser, chat: chat, asked: notebook || report != nil ? nil : asked?.text, answer: shown,
                                                  on: writing == nil && !writingOut && !failed))
                         // Where a finished answer is read from (ChatTranscript.answerStart).
                         .background(alignment: .top) { Color.clear.frame(height: 1).id(ChatTranscript.mark(shown.id)) }
-                        .padding(.bottom, 2) // design: what follows the answer stands 8 under it, a bubble or a card last
+                        .padding(.bottom, 2) // design: what follows the answer stands 8 under it, words or a card last
                     // The handler and view identity stay the same when a
                     // streamed answer first acquires an internal mail link.
                     words
                         .environment(\.openURL, openAnswerURL)
                         .onPreferenceChange(ChatWords.Rendered.self) { renderedWords = $0 }
-                        .transition(still || !arriving || grow ? .identity : ChatArrival.message)
+                        .transition(still || !arriving ? .identity : ChatArrival.message)
                 } else if writing == nil, !working, !failed, messages.isEmpty, !fallen.isEmpty {
-                    ChatWords(text: fallen, streaming: false, bubbles: true)
+                    ChatWords(text: fallen, streaming: false, column: true)
                         .environment(\.openURL, openAnswerURL)
                         .padding(.bottom, 2) // design: what follows the answer stands 8 under it
                         .onPreferenceChange(ChatWords.Rendered.self) { renderedWords = $0 }
@@ -789,8 +786,7 @@ private struct ChatAside: View {
 /// A new message grows from the corner beside the typing bubble. Its
 /// removal is immediate: opening words can move into the kept transcript
 /// as a tool starts, without a second copy lingering over them. The
-/// typing bubble goes at once too: the answer's own bubble grows out of
-/// its place (ChatWords.grow), and anything else just stands there.
+/// typing bubble goes at once too, and the answer comes up in its place.
 private enum ChatArrival {
     static let message = AnyTransition.asymmetric(
         insertion: .opacity.combined(with: .offset(y: 8)).combined(with: .scale(scale: 0.96, anchor: .bottomLeading))
@@ -824,67 +820,6 @@ struct ChatTyping: View {
             .padding(.bottom, 6)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Agent is thinking")
-    }
-}
-
-/// The typing capsule growing into the answer's first bubble, drawn in
-/// that bubble's place: the bubble is laid out at its own size at once,
-/// and only this drawing moves, from the capsule's 64 by 36 at its top
-/// corner to the whole frame (Motion.reshape), the corner min(18, h/2) all
-/// the way, the fill the capsule's. The tail stays at the foot's corner:
-/// the capsule's round marks go as the bubble's hook comes, with the dots,
-/// in the first 0.1 s.
-struct ChatGrowth: View {
-    let grown: Bool
-    let dotsOut: Bool
-    let tail: Bool
-
-    static let capsule = CGSize(width: 64, height: 36) // design: ChatTyping's capsule
-
-    var body: some View {
-        let progress: CGFloat = grown ? 1 : 0
-        ZStack(alignment: .topLeading) {
-            ZStack {
-                Grown(progress: progress, part: .body).fill(Palette.ink)
-                if tail { Grown(progress: progress, part: .hook).fill(Palette.ink).opacity(dotsOut ? 1 : 0) }
-                Grown(progress: progress, part: .marks).fill(Palette.ink).opacity(dotsOut ? 0 : 1)
-            }
-            .compositingGroup()
-            .opacity(0.07)
-            ChatTypingDots()
-                .frame(width: 32, height: 8)
-                .frame(width: Self.capsule.width, height: Self.capsule.height)
-                .opacity(dotsOut ? 0 : 1)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
-    }
-
-    private struct Grown: Shape {
-        var progress: CGFloat
-        enum Part { case body, hook, marks }
-        let part: Part
-
-        var animatableData: CGFloat {
-            get { progress }
-            set { progress = newValue }
-        }
-
-        func path(in rect: CGRect) -> Path {
-            let from = ChatGrowth.capsule
-            let frame = CGRect(x: rect.minX, y: rect.minY, width: from.width + (rect.width - from.width) * progress,
-                               height: from.height + (rect.height - from.height) * progress)
-            switch part {
-            case .body: return MessageBubble(mine: false, tail: false).path(in: frame)
-            case .hook: return MessageBubble(mine: false, tail: true).path(in: frame)
-            case .marks:
-                // ChatTyping's two round marks, at the foot's corner.
-                var marks = Path()
-                marks.addEllipse(in: CGRect(x: frame.minX + 2, y: frame.maxY - 8, width: 10, height: 10))
-                marks.addEllipse(in: CGRect(x: frame.minX - 2, y: frame.maxY + 2, width: 4, height: 4))
-                return marks
-            }
-        }
     }
 }
 
@@ -1220,35 +1155,21 @@ struct ChatWords: View {
     /// Words that came just now: a lump of them is written out (WriteOut).
     /// Words read again later stand at once.
     var fresh = false
-    /// Said in the column: each paragraph a message of its own, as
-    /// Messages shows them; a table, code or a line of counts between.
-    var bubbles = false
-    /// Its last message has the tail: none when another follows it.
-    var tail = true
-    /// Come where the typing capsule stood: its first message is that
-    /// capsule growing to its frame (Motion.reshape), already the size its
-    /// words will be when written out.
-    var grow = false
+    /// Said in the column: its words on the turns' line, tables and code
+    /// out on the cards' edge, a line of counts never shown.
+    var column = false
     @State private var out: WriteOut?
-    /// Grow's three beats: the dots and the capsule's round marks gone in
-    /// the first 0.1 s, the frame grown, the words in over the last two
-    /// thirds; settled, its bubble drawn as any other.
-    @State private var settled = false
-    @State private var grown = false
-    @State private var dotsOut = false
-    @State private var inked = false
+    /// Drawn once already: a block that comes from now on is a new one.
+    @State private var standing = false
     @State private var renderedText: String?
 
-    init(text: String, streaming: Bool, partial: Bool = false, size: CGFloat = 13.5, fresh: Bool = false,
-         bubbles: Bool = false, tail: Bool = true, grow: Bool = false) {
+    init(text: String, streaming: Bool, partial: Bool = false, size: CGFloat = 13.5, fresh: Bool = false, column: Bool = false) {
         self.text = text
         self.streaming = streaming
         self.partial = partial
         self.size = size
         self.fresh = fresh
-        self.bubbles = bubbles
-        self.tail = tail
-        self.grow = grow
+        self.column = column
         let count = fresh && !partial ? CodexVisualize.stripped(text).count : 0
         // Start before the first frame, rather than briefly drawing the
         // whole answer and erasing it again in onAppear.
@@ -1278,20 +1199,18 @@ struct ChatWords: View {
                     // Reserve the whole known answer, including every later
                     // paragraph and table. Cards below it never ride down as
                     // WriteOut reveals more of text we already received.
-                    layout(blocksForDisplay(text, writing: streaming), writing: false, reserving: true)
+                    layout(blocksForDisplay(text, writing: streaming), writing: false)
                         .hidden()
                         .accessibilityHidden(true)
-                        .allowsHitTesting(false)
+                        .transformPreference(AnswerSpans.self) { $0 = [] }
                 }
                 layout(blocks, writing: writing)
             }
         }
         .font(.system(size: size))
-        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear {
-            if grow { growFromCapsule() }
-        }
+        .answerSelection()
+        .onAppear { standing = true }
         .onChange(of: words) { old, new in
             guard !partial else { if out != nil { out = nil }; return }
             let now = Date()
@@ -1314,8 +1233,8 @@ struct ChatWords: View {
             if !Task.isCancelled { out = nil }
         }
         .preference(key: WritingOut.self, value: reveal != nil)
-        .task(id: RenderState(text: text, ready: !streaming && reveal == nil && (!grow || settled))) {
-            guard !streaming, reveal == nil, !grow || settled else { return }
+        .task(id: RenderState(text: text, ready: !streaming && reveal == nil)) {
+            guard !streaming, reveal == nil else { return }
             // FreshText's last letters fade for 150 ms. Report readiness
             // after that frame has settled, not merely when WriteOut ends.
             if fresh {
@@ -1325,112 +1244,39 @@ struct ChatWords: View {
             guard !Task.isCancelled else { return }
             renderedText = text
         }
-        .preference(key: Rendered.self, value: renderedText == text && !streaming && reveal == nil && (!grow || settled) ? [text] : [])
+        .preference(key: Rendered.self, value: renderedText == text && !streaming && reveal == nil ? [text] : [])
     }
 
     private func blocksForDisplay(_ text: String, writing: Bool) -> [Block] {
         Self.blocks(text, streaming: writing).filter { block in
-            guard bubbles, case .words(let words) = block else { return true }
+            guard column, case .words(let words) = block else { return true }
             return !Self.counts(words)
         }
     }
 
-    @ViewBuilder
-    private func layout(_ blocks: [Block], writing: Bool, reserving: Bool = false) -> some View {
-        if bubbles {
-            let parts = ChatWords.parts(blocks)
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(parts.indices, id: \.self) { part in
-                    let indices = parts[part]
-                    let content = VStack(alignment: .leading, spacing: 8) {
-                        ForEach(indices, id: \.self) { index in
-                            // Only the words still being written fade in as they come.
-                            ChatBlock(block: blocks[index], fresh: writing && index == blocks.count - 1, size: size).equatable()
-                        }
+    private func layout(_ blocks: [Block], writing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(blocks.indices, id: \.self) { index in
+                // Only the words still being written fade in as they come.
+                ChatBlock(block: blocks[index], fresh: writing && index == blocks.count - 1, size: size).equatable()
+                    .transformPreference(AnswerSpans.self) { spans in
+                        if index > 0, !spans.isEmpty { spans[0].before = ChatWords.parted(blocks[index - 1], blocks[index]) }
                     }
-                    if ChatWords.said(blocks[indices[0]]) {
-                        // Its tail on the last of a run, as Messages does.
-                        let tail = part == parts.count - 1 ? self.tail : !ChatWords.said(blocks[parts[part + 1][0]])
-                        let morph = !reserving && grow && !settled && part == 0
-                        HStack(spacing: 0) {
-                            ZStack(alignment: .topLeading) {
-                                if !reserving, grow, part == 0, reveal != nil, let whole = Self.first(words) {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        ForEach(whole.indices, id: \.self) { ChatBlock(block: whole[$0], size: size).equatable() }
-                                    }
-                                    .hidden()
-                                }
-                                content
-                            }
-                                .fixedSize(horizontal: false, vertical: true)
-                                .opacity(morph && !inked ? 0 : 1)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .padding(.leading, MessageBubble.tailRoom) // design: the tail's room, on its side only
-                                .background {
-                                    if morph {
-                                        ChatGrowth(grown: grown, dotsOut: dotsOut, tail: tail)
-                                    } else {
-                                        MessageBubble(mine: false, tail: tail).fill(Palette.ink.opacity(0.07))
-                                    }
-                                }
-                                .padding(.bottom, tail ? MessageBubble.tailDrop : 0) // design: its tail hangs under the foot
-                            Spacer(minLength: 40)
-                        }
-                    } else {
+                    // Its own height, never stretched: a table's head fills what it is given.
+                    .fixedSize(horizontal: false, vertical: column)
+                    .padding(.horizontal, column && (ChatWords.said(blocks[index]) || ChatWords.wide(blocks[index])) ? MessageBubble.words : 0)
+                    .overlay {
                         // A table read as rows of cards gets a card of its
-                        // own, as the grid has, between the messages.
-                        // On the bubbles' body, 6 in from each side; 8
-                        // from the messages round it, and from what
-                        // follows the answer (the turn adds the rest).
-                        let last = part == parts.count - 1
-                        if case .table(let rows) = blocks[indices[0]], (rows.first?.count ?? 0) > 3 {
-                            content
-                                .padding(.horizontal, 12)
-                                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Palette.ink.opacity(0.08), lineWidth: 1))
-                                .padding(.top, 4)
-                                .padding(.bottom, last ? 0 : 4)
-                                .padding(.horizontal, MessageBubble.tailRoom)
-                        } else {
-                            content
-                                .padding(.top, 4)
-                                .padding(.bottom, last ? 0 : 4)
-                                .padding(.horizontal, MessageBubble.tailRoom)
+                        // own, as the grid has, between the words.
+                        if column, ChatWords.wide(blocks[index]) {
+                            RoundedRectangle(cornerRadius: Radius.control, style: .continuous).stroke(Palette.ink.opacity(0.08), lineWidth: 1)
                         }
                     }
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(blocks.indices, id: \.self) { index in
-                    // Only the words still being written fade in as they come.
-                    ChatBlock(block: blocks[index], fresh: writing && index == blocks.count - 1, size: size).equatable()
-                }
+                    // The first comes up with the whole answer (ChatArrival).
+                    .modifier(BlockArrival(on: writing && index > 0 && (fresh || standing)))
+                    .padding(.top, index > 0 ? ChatWords.gap(blocks[index - 1], blocks[index]) : 0)
             }
         }
-    }
-
-    /// The capsule's growth, each beat on its own curve; its own bubble
-    /// drawn plainly again once grown.
-    private func growFromCapsule() {
-        withAnimation(.linear(duration: 0.1)) { dotsOut = true }
-        withAnimation(Motion.reshape, completionCriteria: .logicallyComplete) { grown = true } completion: { settled = true }
-        withAnimation(.easeOut(duration: 0.2).delay(0.1)) { inked = true }
-    }
-
-    /// The blocks of an answer's first message, as written out whole.
-    static func first(_ text: String) -> [Block]? {
-        let blocks = ChatWords.blocks(CodexVisualize.stripped(text)).filter { block in
-            guard case .words(let words) = block else { return true }
-            return !counts(words)
-        }
-        return parts(blocks).first.map { $0.map { blocks[$0] } }
-    }
-
-    /// An answer that opens with words said in a bubble, not a table or
-    /// code: the typing capsule can grow into it.
-    static func opensSaid(_ text: String) -> Bool {
-        first(text)?.first.map(said) ?? false
     }
 
     /// Words being written out under here (WriteOut): what follows an
@@ -1450,40 +1296,45 @@ struct ChatWords: View {
         static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) { value.formUnion(nextValue()) }
     }
 
-    /// The blocks as messages: a heading or a paragraph each its own,
-    /// a list together with the short line that leads into it; a table,
-    /// code or a line of counts each on its own, out of any bubble.
-    static func parts(_ blocks: [Block]) -> [[Int]] {
-        var out: [[Int]] = []
-        for (index, block) in blocks.enumerated() {
-            // Math set apart is part of what leads into it.
-            if case .math = block, let last = out.last?.last, said(blocks[last]) {
-                out[out.count - 1].append(index)
-                continue
-            }
-            if case .item = block, let last = out.last?.last, said(blocks[last]) {
-                switch blocks[last] {
-                case .item:
-                    out[out.count - 1].append(index)
-                    continue
-                case .words(let words) where words.count < 60 && out[out.count - 1].count == 1:
-                    out[out.count - 1].append(index)
-                    continue
-                default: break
-                }
-            }
-            out.append([index])
-        }
-        return out
-    }
-
-    /// A block said as a message, not one standing between them.
+    /// A block of words, on the turns' line; a table and code are cards,
+    /// out on the cards' edge.
     static func said(_ block: Block) -> Bool {
         switch block {
         case .table, .code: return false
-        case .words(let words): return !counts(words)
         default: return true
         }
+    }
+
+    /// A table of more than three columns: ChatTable draws its rows as cards.
+    static func wide(_ block: Block) -> Bool {
+        if case .table(let rows) = block { return (rows.first?.count ?? 0) > 3 }
+        return false
+    }
+
+    /// The room between a block and the one before it: a section stands
+    /// well apart from the last, a heading near its own words, a list's
+    /// items near each other.
+    static func gap(_ before: Block, _ block: Block) -> CGFloat {
+        switch (before, block) {
+        case (.heading, _): return 8
+        case (_, .heading): return 24
+        case (.item, .item): return 6
+        default: return 12
+        }
+    }
+
+    /// What stands between a block and the one before it when both are
+    /// copied: a list's items on lines of their own, the rest a line apart.
+    static func parted(_ before: Block, _ block: Block) -> String {
+        if case .item = before, case .item = block { return "\n" }
+        return "\n\n"
+    }
+
+    /// A heading's size over words of `size`: # and ## lead the answer,
+    /// ### and #### a part of it.
+    static func headingSize(_ level: Int, over size: CGFloat) -> CGFloat {
+        let (large, small): (CGFloat, CGFloat) = size >= 15 ? (20, 17) : size > 13 ? (17, 15) : (15, 13.5)
+        return level <= 2 ? large : small
     }
 
     /// A closing line of counts: "3 checked · 1 skipped", in whatever
@@ -1503,7 +1354,8 @@ struct ChatWords: View {
     }
 
     enum Block: Equatable {
-        case heading(String)
+        /// Its words, and how many # it was written with.
+        case heading(String, level: Int)
         case words(String)
         case item(String, mark: String)
         case table([[String]])
@@ -1587,7 +1439,7 @@ struct ChatWords: View {
             endTable()
             if line.isEmpty { flush(); continue }
             if let heading = line.range(of: #"^#{1,4} "#, options: .regularExpression) {
-                flush(); out.append(.heading(String(line[heading.upperBound...])))
+                flush(); out.append(.heading(String(line[heading.upperBound...]), level: line.prefix { $0 == "#" }.count))
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("\u{2022} ") {
                 flush(); out.append(.item(String(line.dropFirst(2)), mark: "\u{2022}"))
             } else if let number = line.range(of: #"^\d{1,2}[.)] "#, options: .regularExpression) {
@@ -1608,7 +1460,7 @@ struct ChatWords: View {
             switch last {
             case .words(let words): out.append(.words(settled(words)))
             case .item(let words, let mark): out.append(.item(settled(words), mark: mark))
-            case .heading(let words): out.append(.heading(settled(words)))
+            case .heading(let words, let level): out.append(.heading(settled(words), level: level))
             default: out.append(last)
             }
         }
@@ -1631,7 +1483,9 @@ struct ChatWords: View {
                 text = String(text[..<start.lowerBound])
             }
         }
-        if let open = text.range(of: "[", options: .backwards) {
+        if let open = MathTeX.unfinished(text) { text = String(text[..<open]) }
+        // A bracket in math ("[0, 1)") opens no link.
+        if let open = text.range(of: "[", options: .backwards), !MathTeX.spans(text).contains(where: { $0.range.contains(open.lowerBound) }) {
             let rest = text[open.upperBound...]
             let closed = rest.range(of: "](").map { rest[$0.upperBound...].contains(")") } ?? false
             if !closed, !(rest.contains("]") && !rest.contains("](")) { text = String(text[..<open.lowerBound]) }
@@ -1695,12 +1549,13 @@ enum RichMemo {
         }
     }
 
-    static func text(_ words: String, size: CGFloat = 13.5) -> Text { text(rich(words), size: size) }
+    static func text(_ words: String, size: CGFloat = 13.5, room: Bool = false) -> Text { text(rich(words), size: size, room: room) }
 
     /// Markdown emphasis keeps the surrounding size, with a lighter weight.
     /// A link wears its site's icon before it (AnswerLinks), math is set
-    /// in its place (MathTeX); `size` is the words' own, for both.
-    static func text(_ rich: AttributedString, size: CGFloat = 13.5) -> Text {
+    /// in its place (MathTeX); `size` is the words' own, for both. With
+    /// `room` its place is only kept, for MathWords to draw it there.
+    static func text(_ rich: AttributedString, size: CGFloat = 13.5, room: Bool = false) -> Text {
         var text = Text("")
         var last: URL?
         for run in rich.runs {
@@ -1711,11 +1566,11 @@ enum RichMemo {
                 words.inlinePresentationIntent = intent
                 bold = true
             }
-            var made = pieces(words, size: size)
+            var made = pieces(words, size: size, room: room)
             if bold { made = made.fontWeight(.semibold) }
-            if let url = run.link, let host = AnswerLinks.host(url) {
+            if let url = run.link {
                 // One icon for a link, however many runs its words are.
-                if url != last { text = text + AnswerLinks.shared.icon(host, size: size).customAttribute(LinkSpot(url: url)) }
+                if url != last, let host = AnswerLinks.host(url) { text = text + AnswerLinks.shared.icon(host, size: size).customAttribute(LinkSpot(url: url)) }
                 made = made.customAttribute(LinkSpot(url: url))
             }
             last = run.link
@@ -1724,17 +1579,62 @@ enum RichMemo {
         return text
     }
 
+    static func copy(_ words: String, size: CGFloat = 13.5) -> AnswerCopy { copy(rich(words), size: size) }
+
+    /// What `text` lays out for the same words, letter for letter, and what
+    /// is copied for each: a link's icon nothing, math its TeX.
+    static func copy(_ rich: AttributedString, size: CGFloat = 13.5) -> AnswerCopy {
+        var copy = AnswerCopy()
+        var last: URL?
+        for run in rich.runs {
+            if let url = run.link, AnswerLinks.host(url) != nil, url != last { copy.add(AnswerCopy.picture + "\u{202F}", copiedAs: "") }
+            last = run.link
+            for piece in MathTeX.pieces(String(rich[run.range].characters)) {
+                guard let math = piece.math else { copy.add(piece.words); continue }
+                let count = MathTeX.pictures(math.tex, size: size, display: math.display, whole: false).count
+                copy.add(String(repeating: AnswerCopy.picture, count: count), copiedAs: MathTeX.written(math.tex, display: math.display))
+            }
+        }
+        return copy
+    }
+
     /// A run's words, with any math in them set as pictures in the line.
-    private static func pieces(_ words: AttributedString, size: CGFloat) -> Text {
+    private static func pieces(_ words: AttributedString, size: CGFloat, room: Bool) -> Text {
         let plain = String(words.characters)
         guard plain.contains(MathTeX.open) else { return Text(words) }
         let attributes = words.runs.first?.attributes ?? AttributeContainer()
         let ink = attributes[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
         return MathTeX.pieces(plain).reduce(Text("")) { text, piece in
             guard let math = piece.math else { return text + Text(AttributedString(piece.words, attributes: attributes)) }
+            if room { return text + MathTeX.room(math.tex, size: size, display: math.display, ink: ink ?? Palette.ink) }
             let made = MathTeX.text(math.tex, size: size, display: math.display)
             return text + (ink.map { made.foregroundStyle($0) } ?? made)
         }
+    }
+}
+
+/// A block of an answer still being written, come up softly as it starts:
+/// only its ink and its place move, so nothing round it is laid out again.
+private struct BlockArrival: ViewModifier {
+    @State private var shown: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    /// `on` as the block first stands: one already there never comes again.
+    init(on: Bool) {
+        _shown = State(initialValue: !on)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // It rises as one: its words refuse animations of their own
+            // (ChatBlock.words), and would stand there ahead of their mark.
+            .geometryGroup()
+            .opacity(shown || still ? 1 : 0)
+            .offset(y: shown || still ? 0 : 6)
+            .onAppear {
+                guard !shown else { return }
+                withAnimation(still ? nil : Motion.chatIn) { shown = true }
+            }
     }
 }
 
@@ -1748,35 +1648,48 @@ private struct ChatBlock: View, Equatable {
 
     var body: some View {
         switch block {
-        case .heading(let words):
-            // The words' own size and weight: an answer reads in one voice.
-            self.words(words)
+        case .heading(let words, let level):
+            let size = ChatWords.headingSize(level, over: size)
+            self.words(words, size: size)
+                .font(.system(size: size, weight: .semibold))
+                .lineSpacing(2)
+                .accessibilityAddTraits(.isHeader)
+                .answerSpan { RichMemo.copy(words, size: size) }
         case .words(let words) where ChatWords.counts(words):
             // A closing line of counts: "3 checked · 1 skipped".
             RichMemo.text(ChatWords.counted(words))
                 .font(.system(size: 12.5))
                 .foregroundStyle(Palette.muted)
+                .answerSpan { RichMemo.copy(ChatWords.counted(words)) }
         case .words(let words):
-            self.words(words).lineSpacing(4)
+            self.words(words, size: size).lineSpacing(6)
+                .answerSpan { RichMemo.copy(words, size: size) }
         case .item(let words, let mark):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(mark).foregroundStyle(Palette.muted)
-                self.words(words).lineSpacing(3)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // One column for a list's marks, two digits wide, so its words line up.
+                Text(mark).monospacedDigit().foregroundStyle(Palette.muted)
+                    .frame(minWidth: mark == "\u{2022}" ? 10 : size * 1.65, alignment: .leading)
+                    .notAnswerSpan()
+                self.words(words, size: size).lineSpacing(5)
             }
+            .answerSpan(mark: mark + " ") { RichMemo.copy(words, size: size) }
         case .code(let body):
             Text(body)
                 .font(.system(size: 12, design: .monospaced))
+                .lineSpacing(3)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                .answerSpan { AnswerCopy(body) }
         case .table(let rows):
             ChatTable(rows: rows)
         case .math(let tex):
             MathBlock(tex: tex, size: size)
+                .answerSpan { .whole(MathTeX.written(tex, display: true)) }
         }
     }
 
-    private func words(_ words: String) -> some View {
+    private func words(_ words: String, size: CGFloat) -> some View {
         AnswerWords(words: words, fresh: fresh, size: size)
         // Written out, the same words drawn plain: at once, never a
         // crossfade of the two (the turn's end animates around them).
@@ -1801,8 +1714,7 @@ private struct MathBlock: View {
     }
 }
 
-/// An answer's rich words: drawn again when a link's icon arrives, and
-/// with tips over their links once written.
+/// An answer's rich words: drawn again when a link's icon arrives.
 private struct AnswerWords: View {
     let words: String
     let fresh: Bool
@@ -1812,12 +1724,13 @@ private struct AnswerWords: View {
     var body: some View {
         if fresh {
             // No renderer while the words come: a renderer over streaming
-            // words cost a third of a core (chat-motion). Tips once written.
+            // words cost a third of a core (chat-motion). Only math among
+            // them needs one.
             FreshText(rich: RichMemo.rich(words), size: size)
-        } else if AnswerLinks.linked(words) {
-            LinkedText(text: RichMemo.text(words, size: size))
         } else {
-            RichMemo.text(words, size: size)
+            let math = MathTeX.has(words)
+            let text = RichMemo.text(words, size: size, room: math)
+            MathWords(text: text, on: math)
         }
     }
 }
@@ -1855,6 +1768,7 @@ private struct ChatTable: View {
                         // Every cell of the head as tall as the tallest, its tint one band.
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: numbers[column] ? .trailing : .leading)
                         .background(Palette.ink.opacity(0.035))
+                        .answerSpan(before: column == 0 ? "\n" : "\t") { RichMemo.copy(head[column]) }
                         .gridColumnAlignment(numbers[column] ? .trailing : .leading)
                 }
             }
@@ -1871,6 +1785,7 @@ private struct ChatTable: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, alignment: numbers[column] ? .trailing : .leading)
+                            .answerSpan(before: column == 0 ? "\n" : "\t") { RichMemo.copy(cell) }
                     }
                 }
             }
@@ -1896,16 +1811,19 @@ private struct ChatTable: View {
                             .monospacedDigit()
                             .foregroundStyle(Palette.muted)
                             .padding(.bottom, 2)
+                            .answerSpan(before: "\n\n") { RichMemo.copy(kicker) }
                     }
                     RichMemo.text(card.cell(row, card.title))
                         .font(.system(size: 13.5, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
+                        .answerSpan(before: kicker.isEmpty ? "\n\n" : "\n") { RichMemo.copy(card.cell(row, card.title)) }
                     ForEach(card.words.filter { !card.cell(row, $0).isEmpty }, id: \.self) { column in
                         RichMemo.text(card.cell(row, column))
                             .font(.system(size: 12.5))
                             .foregroundStyle(Palette.ink.opacity(0.8))
                             .lineSpacing(1)
                             .fixedSize(horizontal: false, vertical: true)
+                            .answerSpan { RichMemo.copy(card.cell(row, column)) }
                             .padding(.top, 4)
                     }
                     if !foot.isEmpty || !source.isEmpty {
@@ -1914,16 +1832,18 @@ private struct ChatTable: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(Palette.muted)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .answerSpan { RichMemo.copy(foot) }
                             Spacer(minLength: 8)
                             if !source.isEmpty {
                                 // The place it goes, by its own mark and name.
                                 HStack(spacing: 4) {
-                                    if let host = TableCards.host(source) { SiteMark(host: host, size: 12) }
+                                    if let host = TableCards.host(source) { SiteMark(host: host, size: 12).notAnswerSpan() }
                                     RichMemo.text(TableCards.named(source))
                                         .font(.system(size: 12.5))
                                         .lineLimit(1)
                                 }
                                 .fixedSize()
+                                .answerSpan(before: foot.isEmpty ? "\n" : "\t") { RichMemo.copy(TableCards.named(source)) }
                             }
                         }
                         .padding(.top, 6)

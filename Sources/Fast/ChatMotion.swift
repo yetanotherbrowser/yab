@@ -623,13 +623,19 @@ struct FreshText: View {
             seen.rest = rest
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: rest)
         }
-        guard !still, seen.newer < count else { return RichMemo.text(rich, size: size) }
+        let math = rich.characters.contains(MathTeX.open)
+        let text = RichMemo.text(!still && seen.newer < count ? soaking(count) : rich, size: size, room: math)
+        return MathWords(text: text, on: math)
+    }
+
+    /// The words with the two newest stretches still part of their ink.
+    private func soaking(_ count: Int) -> AttributedString {
         var inked = rich
         let newer = inked.characters.index(inked.startIndex, offsetBy: seen.newer)
         let newest = inked.characters.index(inked.startIndex, offsetBy: max(seen.newer, seen.newest))
         FreshText.ink(&inked, newer..<newest, 0.66)
         FreshText.ink(&inked, newest..<inked.endIndex, 0.33)
-        return RichMemo.text(inked, size: size)
+        return inked
     }
 
     /// Words at part of their ink; a link keeps its own.
