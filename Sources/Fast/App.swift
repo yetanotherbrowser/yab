@@ -2472,6 +2472,16 @@ struct ContentView: View {
             if !event.isARepeat { browser.hideChat() }
             return true
         }
+        // ⌘J over a Peek asks about the Peek's page, as the menu item does
+        // (PageActionCommand), never the tab under it.
+        if Keymap.shared.matches(event, .agentAsk), !browser.fieldShowing, AIUse.offers,
+           let peek = browser.peekFront.page, !peek.isBlank {
+            if !event.isARepeat {
+                TaskLine.shared.close()
+                browser.askInChat(about: peek)
+            }
+            return true
+        }
         if !browser.fieldShowing, let tab = browser.active, tab.builtPage != nil,
            browser.selectionCommands.take(event, on: tab) { return true }
         // A snippet's own key, into the box the caret is in (PageSnippets).
