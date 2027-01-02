@@ -23,12 +23,20 @@ struct Keep: Codable, Identifiable, Equatable {
     var renamed: Date?
     /// Transient: a visual reveal only when an old-name snapshot was made.
     var revealing: Date? = nil
+    /// The profile whose list the row belongs to. Nil for rows written
+    /// before downloads were kept per profile: those are the shared
+    /// profile's.
+    var profile: UUID? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case name, from, path, date, page, pageTitle, source, was, renamed
+        case name, from, path, date, page, pageTitle, source, was, renamed, profile
     }
 
     var id: String { path }
+
+    func belongs(to profile: UUID) -> Bool {
+        (self.profile ?? Space.firstID) == profile
+    }
 
     var url: URL { URL(fileURLWithPath: path) }
     var stillThere: Bool { FileManager.default.fileExists(atPath: path) }
@@ -53,49 +61,66 @@ final class Loot: ObservableObject {
         if persist { load() }
     }
 
-    func add(_ keep: Keep) {
+    /// The rows in one profile's list. Rows without a profile belong to
+    /// the shared profile.
+    func kept(for profile: UUID) -> [Keep] {
+        kept.filter { $0.belongs(to: profile) }
+    }
+
+    @discardableResult
+    func add(_ keep: Keep, for profile: UUID = Space.firstID) -> Keep {
+        var keep = keep
+        keep.profile = profile
         // Start as soon as the completed file is known, before its badge rises.
         HoardPictures.shared.load(keep.url) { _ in }
         kept.removeAll { $0.path == keep.path }
         kept.insert(keep, at: 0)
-        // Fifty is more than anybody scrolls back through.
-        if kept.count > 50 { kept.removeLast(kept.count - 50) }
+        // Fifty is more than anybody scrolls back through, in each profile's list.
+        let mine = kept.indices.filter { kept[$0].belongs(to: profile) }
+        if mine.count > 50 {
+            for index in mine.dropFirst(50).reversed() { kept.remove(at: index) }
+        }
         save()
+        return keep
     }
 
     /// The file renamed on disk to `name` (a free one, beside it), its
     /// entry with it. Nil when it couldn't be moved.
     @discardableResult
     func rename(_ keep: Keep, to name: String, animate: Bool = false) -> Keep? {
-        guard kept.contains(keep), name != keep.name, Self.validName(name) else { return nil }
-        let folder = keep.url.deletingLastPathComponent()
+        guard let at = kept.firstIndex(where: { $0.path == keep.path }) else { return nil }
+        let current = kept[at]
+        guard name != current.name, Self.validName(name) else { return nil }
+        let folder = current.url.deletingLastPathComponent()
         let to = Browser.free(name, in: folder)
-        guard (try? FileManager.default.moveItem(at: keep.url, to: to)) != nil else { return nil }
-        var moved = keep
+        guard (try? FileManager.default.moveItem(at: current.url, to: to)) != nil else { return nil }
+        var moved = current
         moved.name = to.lastPathComponent
         moved.path = to.path
-        moved.was = keep.was ?? keep.name
+        moved.was = current.was ?? current.name
         moved.renamed = Date()
         moved.revealing = animate ? moved.renamed : nil
-        if let at = kept.firstIndex(where: { $0.path == keep.path }) { kept[at] = moved }
-        ExtensionDownloads.moved(from: keep.path, to: moved.path)
+        kept[at] = moved
+        ExtensionDownloads.moved(from: current.path, to: moved.path)
         save()
         return moved
     }
 
     /// Tidy Downloads' name taken back: the site's name again.
     func undoRename(_ keep: Keep) {
-        guard kept.contains(keep), let was = keep.was, Self.validName(was) else { return }
-        let to = Browser.free(was, in: keep.url.deletingLastPathComponent())
-        guard (try? FileManager.default.moveItem(at: keep.url, to: to)) != nil else { return }
-        var back = keep
+        guard let at = kept.firstIndex(where: { $0.path == keep.path }) else { return }
+        let current = kept[at]
+        guard let was = current.was, Self.validName(was) else { return }
+        let to = Browser.free(was, in: current.url.deletingLastPathComponent())
+        guard (try? FileManager.default.moveItem(at: current.url, to: to)) != nil else { return }
+        var back = current
         back.name = to.lastPathComponent
         back.path = to.path
         back.was = nil
         back.renamed = nil
         back.revealing = nil
-        if let at = kept.firstIndex(where: { $0.path == keep.path }) { kept[at] = back }
-        ExtensionDownloads.moved(from: keep.path, to: back.path)
+        kept[at] = back
+        ExtensionDownloads.moved(from: current.path, to: back.path)
         save()
     }
 
@@ -130,8 +155,8 @@ final class Loot: ObservableObject {
 
     /// Only the list is emptied. Files you asked for are yours, and deleting
     /// them is the Finder's business, not a browser's.
-    func forgetAll() {
-        kept = []
+    func forgetAll(for profile: UUID = Space.firstID) {
+        kept.removeAll { $0.belongs(to: profile) }
         save()
     }
 
