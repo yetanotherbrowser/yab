@@ -5,14 +5,57 @@ import XCTest
 /// it sends has gone or failed, and a question's choices picked by keys.
 @MainActor
 final class ChatFieldSurfacesTests: XCTestCase {
+    private func press(_ label: String) -> String {
+        let permit = AgentPermit(kind: .press(label: label, ref: "e1"), session: "s", detail: "")
+        return permit.going(permit.answers[0])
+    }
+
     func testYesRewordsAroundTheSameWord() {
-        XCTAssertEqual(AgentPermit.going("Send"), "Sending")
-        XCTAssertEqual(AgentPermit.going("Upload"), "Uploading")
-        XCTAssertEqual(AgentPermit.going("Post"), "Posting")
-        XCTAssertEqual(AgentPermit.going("Delete"), "Deleting")
-        XCTAssertEqual(AgentPermit.going("Submit"), "Submitting")
-        XCTAssertEqual(AgentPermit.going("Send Reply"), "Sending Reply")
+        for (label, going) in [
+            ("Send", "Sending"), ("Post", "Posting"), ("Delete", "Deleting"), ("Submit payment", "Submitting payment"),
+            ("Send Reply", "Sending Reply"), ("SEND", "SENDING"), ("Transfer", "Transferring"),
+        ] { XCTAssertEqual(press(label), going) }
+        let upload = AgentPermit(kind: .upload(files: [], ref: "e1"), session: "s", detail: "")
+        XCTAssertEqual(upload.going(upload.answers[0]), "Uploading")
+        let move = AgentPermit(kind: .mailChange(label: "Move to Trash", act: "trash"), session: "s", detail: "")
+        XCTAssertEqual(move.going(move.answers[0]), "Moving to Trash")
         XCTAssertEqual(MorphWords.shared("Send", "Sending"), "Send")
+    }
+
+    /// A page's button in another language never takes an English -ing.
+    func testYesRewordsInThePagesLanguage() {
+        for (label, going) in [
+            // Spanish and Portuguese.
+            ("Enviar a Ana", "Enviando a Ana"), ("ENVIAR", "ENVIANDO"), ("enviar", "enviando"), ("Publicar", "Publicando"),
+            ("Pagar", "Pagando"), ("Comprar", "Comprando"), ("Realizar pedido", "Realizando pedido"),
+            ("Finalizar compra", "Finalizando compra"), ("Confirmar pagamento", "Confirmando pagamento"),
+            ("Donar", "Donando"), ("Doar", "Doando"), ("Eliminar", "Eliminando"), ("Excluir", "Excluindo"), ("Borrar", "Borrando"),
+            // German.
+            ("Senden", "Wird gesendet"), ("Absenden", "Wird gesendet"), ("Veröffentlichen", "Wird veröffentlicht"),
+            ("Bezahlen", "Wird bezahlt"), ("Jetzt bezahlen", "Wird bezahlt"), ("Kaufen", "Wird gekauft"),
+            ("Jetzt kaufen", "Wird gekauft"), ("Bestellen", "Wird bestellt"), ("Zahlungspflichtig bestellen", "Wird bestellt"),
+            ("Überweisen", "Wird überwiesen"), ("Spenden", "Wird gespendet"), ("Löschen", "Wird gelöscht"),
+            ("Endgültig löschen", "Wird gelöscht"),
+            // French.
+            ("Envoyer le message", "Envoi en cours"), ("Publier", "Publication en cours"), ("Payer", "Paiement en cours"),
+            ("Acheter", "Achat en cours"), ("Commander", "Commande en cours"), ("Valider ma commande", "Validation en cours"),
+            ("Confirmer le paiement", "Confirmation en cours"), ("Faire un don", "Don en cours"), ("Supprimer", "Suppression en cours"),
+            // Italian.
+            ("Invia", "Invio in corso"), ("Pubblica", "Pubblicazione in corso"), ("Paga", "Pagamento in corso"),
+            ("Acquista", "Acquisto in corso"), ("Ordina", "Ordine in corso"), ("Conferma ordine", "Conferma in corso"),
+            ("Dona", "Donazione in corso"), ("Elimina", "Eliminazione in corso"),
+        ] { XCTAssertEqual(press(label), going) }
+    }
+
+    /// Words it can't put in motion stay as they are.
+    func testYesKeepsWordsItDoesNotKnow() {
+        for label in ["Weiter", "Отправить", "送信", "Next", "Don't renew", "Yes, cancel plan", "Enviaremos"] {
+            XCTAssertEqual(press(label), label)
+        }
+        let names = AgentPermit(kind: .signIn(host: "x.com", users: ["anna", "ben"]), session: "s", detail: "")
+        XCTAssertEqual(names.answers.map(names.going), ["anna", "ben"])
+        let one = AgentPermit(kind: .signIn(host: "x.com", users: ["anna"]), session: "s", detail: "")
+        XCTAssertEqual(one.going(one.answers[0]), "Signing in")
     }
 
     func testOnlyWhatSendsSaysSending() {
