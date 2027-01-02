@@ -3,15 +3,25 @@ import SwiftUI
 import Testing
 @testable import Fast
 
-/// #401: with the column put away its door comes over to the address band,
-/// at the band's end on the column's side. For a column on the right it
-/// stood at the band's start, the window's other side from where the column
-/// comes out.
+/// With the column put away, the left door stays at the window edge when
+/// the address bar is above the page. A right column keeps its door at the
+/// address band's far edge, opposite where the column comes out.
 @MainActor
 @Suite(.serialized)
 struct AddressBarColumnDoorTests {
     @Test(arguments: [false, true])
     func theHiddenColumnsDoorStandsOnTheColumnsSide(right: Bool) async throws {
+        try await checkChrome(right: right, barOrigin: .zero)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func navigationFollowsBookmarksAndLeftDockedTools(toolsOnLeft: Bool, menuShown: Bool) async throws {
+        let origin = CGPoint(x: toolsOnLeft ? 320 : 0, y: BookmarkBar.besideLights)
+        try await checkChrome(right: false, barOrigin: origin,
+                              menuDown: menuShown ? 24 : 0)
+    }
+
+    private func checkChrome(right: Bool, barOrigin: CGPoint, menuDown: CGFloat = 0) async throws {
         _ = NSApplication.shared
         let screen = try #require(TestScreen.screen)
         let browser = Browser(windowID: UUID())
@@ -27,12 +37,34 @@ struct AddressBarColumnDoorTests {
         browser.prepare(tab)
         browser.lay([tab])
         browser.activeID = tab.id
+        browser.menuDown = menuDown
         let width: CGFloat = 800
-        let host = NSHostingView(rootView: AddressBar(browser: browser, tab: tab, peek: browser.peek,
-                                                     strip: false, height: 36, corner: 0)
-            .frame(width: width, height: 36))
+        let barHeight = AddressBar.height(sidebar: true, carded: true)
+        let height: CGFloat = 300
+        // Use the real hosting boundary. A preference on AddressBar itself
+        // would stay inside PeekSurface and the window would have no Helm.
+        let bar = PeekSurface(browser: browser, front: true, corner: 0, padding: EdgeInsets()) {
+            VStack(spacing: 0) {
+                AddressBar(browser: browser, tab: tab, peek: browser.peek,
+                           strip: false, height: barHeight, corner: 0)
+                Color.clear
+            }
+        }
+        .trackingAddressBar(for: tab.id, height: barHeight, motion: EmptyModifier())
+        .padding(.leading, barOrigin.x)
+        .padding(.top, barOrigin.y)
+        .frame(width: width, height: height, alignment: .topLeading)
+        let root: AnyView = right
+            ? AnyView(bar)
+            : AnyView(bar.overlayPreferenceValue(WindowAddressBarFrame.self) { anchor in
+                GeometryReader { space in
+                    SidebarWindowChrome(browser: browser, prefs: prefs, peek: browser.peek,
+                                        addressBarFrame: anchor.map { space[$0] }, backdrop: nil)
+                }
+            })
+        let host = NSHostingView(rootView: root)
         let window = NSWindow(contentRect: CGRect(x: screen.frame.minX + 100, y: screen.frame.minY + 100,
-                                                  width: width, height: 36),
+                                                  width: width, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -51,6 +83,7 @@ struct AddressBarColumnDoorTests {
             }
         }
         Bench.spots["column door"] = nil
+        Bench.spots["sidebar helm"] = nil
         window.makeKeyAndOrderFront(nil)
         try await Task.sleep(for: .milliseconds(100))
         host.layoutSubtreeIfNeeded()
@@ -59,7 +92,14 @@ struct AddressBarColumnDoorTests {
         if right {
             #expect(door.minX > width * 0.9)
         } else {
-            #expect(door.maxX < width * 0.1)
+            // The left door now belongs to fixed window chrome, not the
+            // address band. Its position matches the sidebar header.
+            #expect(door.minX < width * 0.1)
+            let helm = try #require(Bench.spots["sidebar helm"])
+            let start = max(door.maxX + Door.Size.band.gap, barOrigin.x + AddressBar.rim(barHeight))
+            #expect(abs(helm.minX - start) < 0.5)
+            #expect(abs(helm.midY - (barOrigin.y + barHeight / 2)) < 0.5)
+            #expect(helm.minY >= menuDown)
         }
     }
 }

@@ -568,6 +568,37 @@ private struct ShelfCarry: ViewModifier, Animatable {
     }
 }
 
+struct WindowAddressBarFrame: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension PeekSurface {
+    /// Preferences inside the page's NSHostingView cannot reach the window.
+    /// Mark the same band on the outer surface, which already has the page's
+    /// position after the sidebar, bookmarks, chat and Developer Tools.
+    func trackingAddressBar(for id: Tab.ID, height: CGFloat, motion: some ViewModifier) -> some View {
+        background(alignment: .top) {
+            if browser.prefs.sidebar, browser.prefs.addressBar, browser.flank == .left,
+               height > 0, id == (browser.splitShown ? browser.stagePair?.first : browser.activeID) {
+                Sided(preview: browser.splitPreview, laid: browser.side(of: id),
+                      alone: front && browser.stagePair == nil) { side, _ in
+                    if side != .right {
+                        Color.clear
+                            .frame(height: height)
+                            .anchorPreference(key: WindowAddressBarFrame.self, value: .bounds) { $0 }
+                            .modifier(motion)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The address bar's clip: nothing up or down while it is shown, so the bar
 /// carried where it was (`ShelfCarry`), a whole row up as ⌘S brings the
 /// strip back, and the seam of its color under it are drawn whole; cut
@@ -1288,6 +1319,14 @@ struct ContentView: View {
         .animation(browser.spaceWash.turning ? nil : Motion.glide, value: browser.prefs.swatch)
     }
 
+    /// Keep the window's marker and the hosted bar on the same curves.
+    private var bandMotion: some ViewModifier {
+        ShelfCarry(up: browser.shelving ? browser.shelfUp : shelfShown,
+                   shown: shelfShown, shift: shelfShift)
+            .concat(ShelfCarry(up: browser.stripMoving ? browser.stripDown : stripRoom,
+                               shown: stripRoom, shift: stripShift))
+    }
+
     /// A page on its stage, with the address bar over it when there is
     /// one: the whole room, or one of two halves side by side, each with a
     /// bar of its own.
@@ -1340,15 +1379,7 @@ struct ContentView: View {
                 }
                 // Drawn where it was while the bookmarks come or go, and
                 // brought home with the page.
-                .modifier(ShelfCarry(
-                    up: browser.shelving ? browser.shelfUp : shelfShown,
-                    shown: shelfShown, shift: shelfShift
-                ))
-                // The same while ⌘S puts the strip away or brings it back.
-                .modifier(ShelfCarry(
-                    up: browser.stripMoving ? browser.stripDown : stripRoom,
-                    shown: stripRoom, shift: stripShift
-                ))
+                .modifier(bandMotion)
                 .frame(height: showBar ? nil : 0, alignment: .top)
                 .clipShape(BandClip(open: showBar))
                 .opacity(showBar ? 1 : 0)
@@ -1390,6 +1421,7 @@ struct ContentView: View {
         }
         .background { pagePaper(tab).transaction { if browser.splitRooming { $0.animation = nil } } }
         }
+        .trackingAddressBar(for: tab.id, height: barHeight, motion: bandMotion)
         // Where each half is, for a click to say which one it fell in.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [book = browser.splitBook, id = tab.id] in
             book.frames[id] = $0
@@ -1705,25 +1737,43 @@ struct ContentView: View {
             // field and the panels, which are what the window is about
             // while they are open.
             .overlay { UpdateInkOver(browser: browser, prefs: browser.prefs) }
-            .overlay { leaf {
-                ZStack(alignment: .topLeading) {
-                    // Any omnibox can overlap the sidebar. Its tabs, address
-                    // buttons and resize handle must stay below the field,
-                    // both when drawing and when receiving clicks.
-                    card
-                        .zIndex(browser.fieldShowing ? 0 : 2)
-                    // The field comes and goes with no motion: raised by ⌘T
-                    // or ⌘L it is there whole in the next frame, put away it
-                    // is gone in that one, full and compact alike, as Arc's
-                    // bar (57 ms after the key, no fade, no scale) and
-                    // Raycast's window. A 0.22 s fade in read as slowness
-                    // (row 1091). Held at nil, so a change made inside
-                    // another animation is not faded either.
-                    GeometryReader { space in field(in: space.size) }
-                        .animation(nil, value: browser.fieldShowing)
-                        .zIndex(1)
+            .overlayPreferenceValue(WindowAddressBarFrame.self) { addressBarAnchor in
+                leaf {
+                    GeometryReader { space in
+                        ZStack(alignment: .topLeading) {
+                            // Any omnibox can overlap the sidebar. Its tabs, address
+                            // buttons and resize handle must stay below the field,
+                            // both when drawing and when receiving clicks.
+                            card
+                                .zIndex(browser.fieldShowing ? 0 : 2)
+                            // The left sidebar's chrome is window-owned when the
+                            // address bar is above the page. It follows that bar's
+                            // measured frame and stays below the command field.
+                            if browser.prefs.sidebar && browser.prefs.addressBar && browser.flank == .left {
+                                SidebarWindowChrome(
+                                    browser: browser,
+                                    prefs: browser.prefs,
+                                    peek: browser.peek,
+                                    addressBarFrame: addressBarAnchor.map { space[$0] },
+                                    backdrop: backdrop
+                                )
+                                .ignoresSafeArea()
+                                .zIndex(browser.fieldShowing ? 1 : 3)
+                            }
+                            // The field comes and goes with no motion: raised by ⌘T
+                            // or ⌘L it is there whole in the next frame, put away it
+                            // is gone in that one, full and compact alike, as Arc's
+                            // bar (57 ms after the key, no fade, no scale) and
+                            // Raycast's window. A 0.22 s fade in read as slowness
+                            // (row 1091). Held at nil, so a change made inside
+                            // another animation is not faded either.
+                            field(in: space.size)
+                                .animation(nil, value: browser.fieldShowing)
+                                .zIndex(browser.fieldShowing ? 2 : 1)
+                        }
+                    }
                 }
-            } }
+            }
             .overlay(alignment: .topLeading) { stillLights }
             // The downloads button out of its edge while its place is out
             // of sight, and the files flying into it, over the page and the
@@ -1977,7 +2027,14 @@ struct ContentView: View {
     /// How tall that room is when there is one: level with the lights
     /// beside the column where they stand, a plain row anywhere else.
     private var shelfHeight: CGFloat {
-        sidebar && !shut && browser.flank == .left ? BookmarkBar.besideLights : BookmarkBar.height
+        sidebar && browser.flank == .left && (!shut || browser.prefs.addressBar)
+            ? BookmarkBar.besideLights : BookmarkBar.height
+    }
+
+    private var shelfLead: CGFloat {
+        let lead = laid ? margins.leading : AddressBar.shelfRim
+        guard shut, browser.flank == .left, browser.prefs.addressBar else { return lead }
+        return max(lead, ColumnHead.helmStart(showSidebarButton: browser.prefs.sidebarButton) - browser.sideShown)
     }
 
     /// The row is up, as a number for `ShelfCarry`.
@@ -2016,7 +2073,7 @@ struct ContentView: View {
             browser: browser, bookmarks: browser.bookmarks,
             height: shelfHeight,
             top: shelfHeight == BookmarkBar.besideLights ? Metrics.strip / 2 - BookmarkBar.row / 2 : (shelfHeight - BookmarkBar.row) / 2,
-            lead: laid ? margins.leading : AddressBar.shelfRim,
+            lead: shelfLead,
             trail: laid ? margins.trailing : AddressBar.shelfRim,
             style: browser.prefs.bookmarkStyle
         )

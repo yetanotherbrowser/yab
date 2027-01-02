@@ -36,6 +36,12 @@ enum ColumnHead {
         green + fromGreen - size.side / 2
     }
 
+    /// First free position after the fixed window controls, in window coordinates.
+    static func helmStart(showSidebarButton: Bool) -> CGFloat {
+        let end = showSidebarButton ? doorX() + Door.Size.header.side : SideBar.margin + Metrics.sideLights
+        return end + Door.Size.band.gap
+    }
+
     /// The narrowest column with everything in the row: the lights, the
     /// door, a gap, back, forward and reload, and the margin. With the
     /// column on the right the lights are over the page (HeadBand) and the
@@ -89,6 +95,142 @@ struct ColumnDoor: View {
         .accessibilityLabel(title)
         .accessibilityAddTraits(shut ? .isSelected : [])
         .benchSpot("column door")
+    }
+}
+
+/// The left sidebar's lights and its open/close door live at the window's
+/// leading edge when the address bar is above the page. Keeping them in the
+/// window layer lets the column slide away without taking its controls with
+/// it. The sidebar's own copy is hidden in this mode.
+struct SidebarWindowChrome: View {
+    @ObservedObject var browser: Browser
+    @ObservedObject var prefs: Preferences
+    @ObservedObject var peek: SidePeek
+    let addressBarFrame: CGRect?
+    let backdrop: NSColor?
+    @Environment(\.colorScheme) private var scheme
+
+    private var splitLeadTab: Tab? {
+        guard browser.splitShown, let id = browser.stagePair?.first else { return nil }
+        return browser.tabs.first { $0.id == id }
+    }
+
+    private var toneTab: Tab? { splitLeadTab ?? browser.active }
+    private var columnTone: Tone? {
+        ColumnRoot.chromeTone(browser: browser, prefs: prefs, scheme: scheme, floating: prefs.sideShut && peek.card)
+    }
+
+    /// Match the address bar's site, developer page, and private page tones.
+    private func barTone(_ tab: Tab, _ tone: Tone?) -> Tone? {
+        (tab.isDev ? backdrop.map { Tone($0) } : nil)
+            ?? tone ?? (tab.shy ? Tone(NSColor(white: 0.085, alpha: 1)) : nil)
+    }
+
+    @ViewBuilder
+    private var sidebarDoor: some View {
+        if prefs.sidebarButton {
+            if !prefs.sideShut || peek.out {
+                ColumnDoor(browser: browser, prefs: prefs)
+                    .environment(\.doorSize, .header)
+                    .toned(columnTone)
+                    .padding(.leading, ColumnHead.doorX() - SideBar.margin - Metrics.sideLights)
+            } else if browser.barShown, let tab = toneTab {
+                Toned(tab: tab) { tone in
+                    ColumnDoor(browser: browser, prefs: prefs)
+                        .environment(\.doorSize, .header)
+                        .toned(barTone(tab, tone))
+                }
+                .padding(.leading, ColumnHead.doorX() - SideBar.margin - Metrics.sideLights)
+            } else {
+                ColumnDoor(browser: browser, prefs: prefs)
+                    .environment(\.doorSize, .header)
+                    .padding(.leading, ColumnHead.doorX() - SideBar.margin - Metrics.sideLights)
+            }
+        }
+    }
+
+    private func trackedHelm(tab: Tab?, tone: Tone?, frame: CGRect) -> some View {
+        // The anchor is in window coordinates. The header already clears the menu.
+        let top = max(0, frame.minY - browser.menuDown)
+        return Helm(browser: browser, tab: browser.splitShown ? tab : nil, reads: false, still: true)
+            .environment(\.doorSize, .band)
+            .toned(tone)
+            .frame(height: frame.height, alignment: .center)
+            .benchSpot("sidebar helm")
+            .modifier(SidebarHelmTrack(
+                originX: frame.minX,
+                originY: top,
+                stop: ColumnHead.helmStart(showSidebarButton: prefs.sidebarButton),
+                rim: AddressBar.rim(frame.height)
+            ))
+            .animation(Reshape.Pace.arrive.animation, value: browser.prefs.sideShut)
+    }
+
+    @ViewBuilder
+    private var pageHelm: some View {
+        if browser.barShown, prefs.sideShut, peek.out {
+            // The floating card owns this row while it covers the page. Do
+            // not wrap it in the page's Toned context: nil sidebar tones
+            // must fall back to the sidebar's own appearance.
+            trackedHelm(tab: toneTab, tone: columnTone,
+                        frame: CGRect(x: 0, y: 0, width: prefs.sideWidth, height: Metrics.strip))
+        } else if browser.barShown, let tab = toneTab, let frame = addressBarFrame {
+            // Once the card leaves, the page regains the row's color.
+            Toned(tab: tab) { tone in
+                trackedHelm(tab: tab, tone: barTone(tab, tone), frame: frame)
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 0) {
+                Lights(handle: true)
+                    .frame(width: Lights.run)
+                    .padding(.leading, Lights.first - Lights.lead - SideBar.margin)
+                    .background(alignment: .leading) {
+                        DragStrip()
+                            .frame(width: Lights.first - Lights.lead)
+                            .offset(x: -SideBar.margin)
+                    }
+                    .frame(width: Metrics.sideLights, alignment: .leading)
+                    .opacity(browser.stillLights || browser.titleLights ? 0 : 1)
+                    .allowsHitTesting(!browser.titleLights)
+
+                sidebarDoor
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: Metrics.strip, alignment: .topLeading)
+            .padding(.leading, SideBar.margin)
+
+            pageHelm
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: Metrics.strip, alignment: .topLeading)
+        .padding(.top, browser.menuDown)
+    }
+}
+
+/// The page's Helm stays in the window layer and follows the address bar's
+/// leading edge as the sidebar changes width. Once that edge reaches the
+/// fixed sidebar controls, the Helm stops there instead of crossing them.
+private struct SidebarHelmTrack: GeometryEffect {
+    var originX: CGFloat
+    var originY: CGFloat
+    let stop: CGFloat
+    let rim: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(originX, originY) }
+        set {
+            originX = newValue.first
+            originY = newValue.second
+        }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let x = max(stop, originX + rim)
+        return ProjectionTransform(CGAffineTransform(translationX: x, y: originY))
     }
 }
 

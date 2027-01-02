@@ -953,6 +953,42 @@ struct ColumnRoot: View {
     }
 
     private var glassActive: Bool { !privateWindow && prefs.wearsGlass }
+
+    /// The tone the sidebar itself wears, shared with window chrome that
+    /// stays pinned over its docked or floating header.
+    @MainActor
+    static func chromeTone(browser: Browser, prefs: Preferences, scheme: ColorScheme, floating: Bool) -> Tone? {
+        let privateWindow = browser.windowPurpose == .privateOnly
+        let glassActive = !privateWindow && prefs.wearsGlass
+        let swatch: Tone? = if privateWindow {
+            Tone(ContentView.privateBackdrop, lifted: true)
+        } else if prefs.backdrop != .none || prefs.edgeBackdrop {
+            Tone(prefs.swatch.color(dark: scheme == .dark, custom: prefs.backdropColor), lifted: true, glass: glassActive)
+        } else {
+            nil
+        }
+
+        let site = browser.worn.color.map { Tone($0, lifted: true) }
+        let mode: Backdrop = privateWindow ? .color : prefs.backdrop
+        let worn = !glassActive && Worn<EmptyView>.worn(site, mode: mode, dark: scheme == .dark)
+        let tone = glassActive ? swatch : worn ? site : swatch
+
+        let ink: Tone? = {
+            guard !privateWindow, !glassActive, let color = browser.worn.color else { return nil }
+            let site = Tone(color, lifted: true)
+            guard Worn<EmptyView>.worn(site, mode: prefs.backdrop, dark: scheme == .dark) else { return nil }
+            return Tone.columnInk(site)
+        }()
+
+        let card: Tone? = {
+            guard !privateWindow, prefs.backdrop == .none, !prefs.edgeBackdrop else { return nil }
+            return Tone(prefs.swatch.color(dark: scheme == .dark, custom: prefs.backdropColor), lifted: true,
+                        glass: prefs.lookGlass && WindowGlassPolicy.supported)
+        }()
+        let ground = tone == nil ? card : Column.ground(floating: floating, tone: tone)
+        let paint = ground.map { Column.paint($0, prefs: prefs, privateWindow: privateWindow) }
+        return ground.map { $0.card(paint) } ?? ink ?? tone
+    }
 }
 
 /// Worn with one shape whether or not a tab is in front: Worn's two

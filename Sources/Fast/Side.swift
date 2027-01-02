@@ -210,6 +210,11 @@ struct SideBar: View {
     /// Full screen too, docked or out as a card, as Arc keeps it there
     /// (feedback #274): the column is the same column there, ⌘S and all.
     private var columnDoored: Bool { prefs.sidebarButton && !(helmRow && headFit == .fold) }
+    /// With the address bar above the page, the window owns the left
+    /// sidebar's chrome so it stays put while this column moves away.
+    private var externalHeaderChrome: Bool {
+        browser.prefs.sidebar && prefs.addressBar && browser.flank == .left
+    }
     /// The column's own doors, none with two side by side: each half has
     /// its own in its band, and a third set here would act on whichever
     /// half was last clicked. None in mail: its one page has nowhere to go
@@ -303,21 +308,24 @@ struct SideBar: View {
                 // at the outer end, and the doors at the inner one.
                 HStack(spacing: 0) {
                     if browser.flank == .left {
-                        Lights(handle: true)
-                            .frame(width: Lights.run)
-                            // Lights.first in from the window's edge to the
-                            // first one's center, where the strip keeps them and the lights
-                            // stay while the tabs change sides (stillLights).
-                            .padding(.leading, Lights.first - Lights.lead - SideBar.margin)
-                            // The window's edge up to the row, which the band
-                            // leaves to the lights (lightsEnd).
-                            .background(alignment: .leading) {
-                                DragStrip().frame(width: Lights.first - Lights.lead).offset(x: -SideBar.margin)
-                            }
-                            .frame(width: Metrics.sideLights, alignment: .leading)
-                            .opacity(browser.stillLights || browser.titleLights ? 0 : 1)
-                            .allowsHitTesting(!browser.titleLights)
-                        if columnDoored {
+                        if !externalHeaderChrome {
+                            Lights(handle: true)
+                                .frame(width: Lights.run)
+                                // Lights.first in from the window's edge to
+                                // the first one's center, where the strip
+                                // keeps them and the lights stay while tabs
+                                // change sides (stillLights).
+                                .padding(.leading, Lights.first - Lights.lead - SideBar.margin)
+                                // The window's edge up to the row, which the
+                                // band leaves to the lights (lightsEnd).
+                                .background(alignment: .leading) {
+                                    DragStrip().frame(width: Lights.first - Lights.lead).offset(x: -SideBar.margin)
+                                }
+                                .frame(width: Metrics.sideLights, alignment: .leading)
+                                .opacity(browser.stillLights || browser.titleLights ? 0 : 1)
+                                .allowsHitTesting(!browser.titleLights)
+                        }
+                        if columnDoored && !externalHeaderChrome {
                             ColumnDoor(browser: browser, prefs: prefs)
                                 .environment(\.doorSize, .header)
                                 .padding(.leading, ColumnHead.doorX() - SideBar.margin - Metrics.sideLights)
