@@ -370,6 +370,46 @@ struct IconsTests {
         let nestedImage = try #require(await Favicons.square(Data(nested.utf8)))
         #expect(closeColor(rgb(nestedImage, at: (10, 10)), dark))
         #expect(closeColor(rgb(nestedImage, at: (32, 32)), yellow))
+
+        // Selector matching reads the original DOM before any inlined style writes land,
+        // so styling a parent <g> does not make its children match [style] path.
+        let unstyledParent = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>g{stroke:none;} [style] path{fill:#ff0000;} #bg{fill:#323437;} path{fill:#e2b714;}</style>
+        <g><path id="bg" d="M0 0h64v64H0z"/><path d="M24 24h16v16H24z"/></g>
+        </svg>
+        """
+        let parentImage = try #require(await Favicons.square(Data(unstyledParent.utf8)))
+        #expect(closeColor(rgb(parentImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(parentImage, at: (32, 32)), yellow))
+
+        // Inline CSS comments are stripped so stylesheet !important rules still win.
+        let inlineComment = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>#bg{fill:#323437;} path.glyph{fill:#e2b714 !important;}</style>
+        <path id="bg" d="M0 0h64v64H0z"/>
+        <path class="glyph" style="/* tint */ fill:#ff0000" d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let commentImage = try #require(await Favicons.square(Data(inlineComment.utf8)))
+        #expect(closeColor(rgb(commentImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(commentImage, at: (32, 32)), yellow))
+
+        // Ordered fallback declarations on an element are preserved instead of dropped.
+        let fallbackSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>path{stroke:none;}</style>
+        <path style="fill:#323437;fill:not-a-color" d="M0 0h64v64H0z"/>
+        </svg>
+        """.utf8)
+        let inlinedFallback = String(decoding: Favicons.inlineSVGStyles(fallbackSVG), as: UTF8.self)
+        #expect(inlinedFallback.contains("fill:#323437;fill:not-a-color"))
+
+        // Exceeding the selector comparison budget returns the original SVG unchanged.
+        let manyRules = (0..<300).map { ".r\($0){fill:#123456;}" }.joined()
+        let manyPaths = String(repeating: "<path d=\"M0 0h1v1H0z\"/>", count: 400)
+        let oversized = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>\(manyRules)</style>\(manyPaths)</svg>".utf8)
+        #expect(Favicons.inlineSVGStyles(oversized) == oversized)
     }
 
     // Notion's page icons: an emoji written into the page as an SVG, an

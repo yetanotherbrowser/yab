@@ -1352,14 +1352,33 @@ final class Favicons {
         guard !rules.isEmpty else { return data }
 
         let skipElements: Set<String> = ["style", "script", "title", "desc", "metadata"]
+        var targets: [XMLElement] = []
         SVGStyleInliner.walkElements(root) { element in
             let tag = (element.localName ?? element.name ?? "").lowercased()
-            guard !skipElements.contains(tag) else { return }
-            let matching = rules.filter { $0.selector.matches(element) }
-            guard !matching.isEmpty else { return }
+            if !skipElements.contains(tag) {
+                targets.append(element)
+            }
+        }
+
+        var budget = SVGStyleInliner.matchBudget
+        var elementUpdates: [(XMLElement, String)] = []
+
+        for element in targets {
+            var matching: [SVGStyleInliner.Rule] = []
+            for rule in rules {
+                if rule.selector.matches(element, budget: &budget) {
+                    matching.append(rule)
+                }
+                if budget < 0 { return data }
+            }
+            guard !matching.isEmpty else { continue }
             let existing = SVGStyleInliner.parseDeclarations(element.attribute(forName: "style")?.stringValue ?? "")
             let merged = SVGStyleInliner.mergeDeclarations(rules: matching, inline: existing)
-            guard !merged.isEmpty else { return }
+            guard !merged.isEmpty else { continue }
+            elementUpdates.append((element, merged))
+        }
+
+        for (element, merged) in elementUpdates {
             element.removeAttribute(forName: "style")
             if let attr = XMLNode.attribute(withName: "style", stringValue: merged) as? XMLNode {
                 element.addAttribute(attr)
@@ -1576,6 +1595,8 @@ extension URLSession {
 }
 
 private enum SVGStyleInliner {
+    static let matchBudget = 100_000
+
     struct Specificity: Comparable {
         let ids: Int
         let classes: Int
@@ -1690,12 +1711,14 @@ private enum SVGStyleInliner {
             let element: ObjectIdentifier
         }
 
-        func matches(_ element: XMLElement) -> Bool {
+        func matches(_ element: XMLElement, budget: inout Int) -> Bool {
             var failed: Set<VisitKey> = []
-            return match(compoundIndex: compounds.count - 1, element: element, failed: &failed)
+            return match(compoundIndex: compounds.count - 1, element: element, failed: &failed, budget: &budget)
         }
 
-        private func match(compoundIndex: Int, element: XMLElement, failed: inout Set<VisitKey>) -> Bool {
+        private func match(compoundIndex: Int, element: XMLElement, failed: inout Set<VisitKey>, budget: inout Int) -> Bool {
+            budget -= 1
+            if budget < 0 { return false }
             let key = VisitKey(compoundIndex: compoundIndex, element: ObjectIdentifier(element))
             if failed.contains(key) { return false }
             guard compounds[compoundIndex].matches(element) else {
@@ -1709,15 +1732,15 @@ private enum SVGStyleInliner {
             switch combinator {
             case .child:
                 if let parent = element.parent as? XMLElement {
-                    matched = match(compoundIndex: prev, element: parent, failed: &failed)
+                    matched = match(compoundIndex: prev, element: parent, failed: &failed, budget: &budget)
                 } else {
                     matched = false
                 }
             case .descendant:
                 var found = false
                 var cursor = element.parent as? XMLElement
-                while let ancestor = cursor {
-                    if match(compoundIndex: prev, element: ancestor, failed: &failed) {
+                while let ancestor = cursor, budget >= 0 {
+                    if match(compoundIndex: prev, element: ancestor, failed: &failed, budget: &budget) {
                         found = true
                         break
                     }
@@ -1725,20 +1748,20 @@ private enum SVGStyleInliner {
                 }
                 matched = found
             case .adjacentSibling:
-                if let sibling = previousElementSibling(of: element) {
-                    matched = match(compoundIndex: prev, element: sibling, failed: &failed)
+                if let sibling = previousElementSibling(of: element, budget: &budget) {
+                    matched = match(compoundIndex: prev, element: sibling, failed: &failed, budget: &budget)
                 } else {
                     matched = false
                 }
             case .generalSibling:
                 var found = false
-                var cursor = previousElementSibling(of: element)
-                while let sibling = cursor {
-                    if match(compoundIndex: prev, element: sibling, failed: &failed) {
+                var cursor = previousElementSibling(of: element, budget: &budget)
+                while let sibling = cursor, budget >= 0 {
+                    if match(compoundIndex: prev, element: sibling, failed: &failed, budget: &budget) {
                         found = true
                         break
                     }
-                    cursor = previousElementSibling(of: sibling)
+                    cursor = previousElementSibling(of: sibling, budget: &budget)
                 }
                 matched = found
             }
@@ -1746,9 +1769,11 @@ private enum SVGStyleInliner {
             return matched
         }
 
-        private func previousElementSibling(of element: XMLElement) -> XMLElement? {
+        private func previousElementSibling(of element: XMLElement, budget: inout Int) -> XMLElement? {
             var cursor = element.previousSibling
             while let node = cursor {
+                budget -= 1
+                if budget < 0 { return nil }
                 if let sibling = node as? XMLElement { return sibling }
                 cursor = node.previousSibling
             }
@@ -1847,8 +1872,9 @@ private enum SVGStyleInliner {
     }
 
     static func parseDeclarations(_ text: String) -> [Declaration] {
+        let cleaned = stripComments(text)
         var result: [Declaration] = []
-        for entry in splitTopLevel(text, by: ";") {
+        for entry in splitTopLevel(cleaned, by: ";") {
             let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, let colon = trimmed.firstIndex(of: ":") else { continue }
             let name = trimmed[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1879,20 +1905,18 @@ private enum SVGStyleInliner {
             }
         }
 
-        var winning: [String: (priority: Priority, value: String)] = [:]
-        var order: [String] = []
-
-        func consider(_ decl: Declaration, priority: Priority) {
-            if let existing = winning[decl.name] {
-                if priority >= existing.priority {
-                    winning[decl.name] = (priority, decl.value)
-                }
-            } else {
-                order.append(decl.name)
-                winning[decl.name] = (priority, decl.value)
-            }
+        struct Candidate {
+            let priority: Priority
+            let name: String
+            let value: String
         }
 
+        struct DeclarationPair: Hashable {
+            let name: String
+            let value: String
+        }
+
+        var candidates: [Candidate] = []
         for rule in rules {
             for (declIndex, decl) in rule.declarations.enumerated() {
                 let priority = Priority(
@@ -1902,7 +1926,7 @@ private enum SVGStyleInliner {
                     ruleOrder: rule.order,
                     declOrder: declIndex
                 )
-                consider(decl, priority: priority)
+                candidates.append(Candidate(priority: priority, name: decl.name, value: decl.value))
             }
         }
         let zeroSpecificity = Specificity(ids: 0, classes: 0, types: 0)
@@ -1914,12 +1938,24 @@ private enum SVGStyleInliner {
                 ruleOrder: 0,
                 declOrder: declIndex
             )
-            consider(decl, priority: priority)
+            candidates.append(Candidate(priority: priority, name: decl.name, value: decl.value))
         }
 
-        return order.compactMap { name in
-            winning[name].map { "\(name):\($0.value)" }
-        }.joined(separator: ";")
+        candidates.sort { $0.priority < $1.priority }
+
+        // Keep declarations in ascending cascade order so later higher-priority
+        // values override earlier ones while preserving fallback alternatives
+        // when a later value is unrecognized by the renderer.
+        var seen: Set<DeclarationPair> = []
+        var kept: [Candidate] = []
+        kept.reserveCapacity(candidates.count)
+        for candidate in candidates.reversed() {
+            if seen.insert(DeclarationPair(name: candidate.name, value: candidate.value)).inserted {
+                kept.append(candidate)
+            }
+        }
+
+        return kept.reversed().map { "\($0.name):\($0.value)" }.joined(separator: ";")
     }
 
     private static func stripComments(_ css: String) -> String {
