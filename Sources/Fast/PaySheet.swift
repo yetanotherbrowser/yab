@@ -386,7 +386,7 @@ private struct PayButton: View {
 /// Touch ID's mark on the armed button, breathing while it listens (still
 /// under Reduce Motion): the system's own glyph (LAAuthenticationView),
 /// whose context is the one listening, or the symbol where there is none.
-private struct PayTouchMark: View {
+struct PayTouchMark: View {
     @ObservedObject var touch: PayTouch
     let live: Bool
     @Environment(\.accessibilityReduceMotion) private var still
@@ -395,7 +395,7 @@ private struct PayTouchMark: View {
     var body: some View {
         Group {
             if live, !touch.stubbed, let glyph = touch.glyph {
-                PayTouchGlyph(view: glyph)
+                PayTouchGlyph(view: glyph) { touch.shown(glyph) }
             } else {
                 Symbol("touchid", size: 13)
                     .foregroundStyle(PayInk.touch)
@@ -446,20 +446,39 @@ private struct PayShake: GeometryEffect {
     }
 }
 
-/// The system's Touch ID glyph, put in the button.
+/// The system's Touch ID glyph, put in the button. `shown` is said at each
+/// layout that finds it there (PayTouch.shown).
 private struct PayTouchGlyph: NSViewRepresentable {
     let view: LAAuthenticationView
+    let shown: () -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let holder = NSView()
+    final class Holder: NSView {
+        var shown: () -> Void = {}
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            shown()
+        }
+    }
+
+    func makeNSView(context: Context) -> Holder {
+        let holder = Holder()
+        holder.shown = shown
         place(view, in: holder)
         return holder
     }
 
-    func updateNSView(_ holder: NSView, context: Context) {
+    func updateNSView(_ holder: Holder, context: Context) {
+        holder.shown = shown
         guard holder.subviews.first !== view else { return }
         holder.subviews.forEach { $0.removeFromSuperview() }
         place(view, in: holder)
+        holder.needsLayout = true
     }
 
     private func place(_ glyph: NSView, in holder: NSView) {
