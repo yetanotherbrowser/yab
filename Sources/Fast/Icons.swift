@@ -1478,6 +1478,7 @@ struct Mark: View {
                     .renderingMode(icon.isTemplate ? .template : .original)
                     .resizable()
                     .interpolation(.high)
+                    .scaledToFit()
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: corner ?? size * 0.22, style: .continuous))
             } else {
