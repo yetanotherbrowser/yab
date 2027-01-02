@@ -50,13 +50,18 @@ final class ExtensionGroups {
     }
     private var watch: AnyCancellable?
     private var nestWatches: [AnyCancellable] = []
-    private var last: [Int: [String: Any]] = [:]
-    private var lastMembers: [Int] = []
-    /// Each tab's group when last told, by the tab, so a tab whose place in
-    /// the row moved isn't taken for one whose group changed.
-    private var lastByTab: [UUID: Int] = [:]
-    /// The groups in the order they stand in the row, when last told.
-    private var lastOrder: [Int] = []
+    /// What an extension was last told: each its own, since one kept to
+    /// some Spaces knows of no tab or group in the others.
+    private struct Told {
+        var groups: [Int: [String: Any]]
+        var members: [Int]
+        /// Each tab's group, by the tab, so a tab whose place in the row
+        /// moved isn't taken for one whose group changed.
+        var byTab: [UUID: Int]
+        /// The groups in the order they stand in the row.
+        var order: [Int]
+    }
+    private var last: [String: Told] = [:]
     /// The group tabGroups.move moved: the one onMoved names, where two
     /// groups swapping places can't say which of them moved.
     private var movedByCall: Int?
@@ -67,17 +72,18 @@ final class ExtensionGroups {
     }
 
     private var browser: Browser? { logicalBrowser ?? Extensions.shared.browser }
-    private var row: [Tab] {
+    /// The row as the extension knows it; all of it with none named.
+    private func row(_ id: String?) -> [Tab] {
         if let browser = logicalBrowser, let profile = logicalProfile {
             return browser.tabs.filter { $0.chromiumProfile == profile && !$0.shy }
         }
-        return Extensions.shared.visibleTabs
+        return id.map(Extensions.shared.visibleTabs(for:)) ?? Extensions.shared.visibleTabs
     }
 
     /// The folders of the row, by group id.
-    private func groups() -> [Int: Nest] {
+    private func groups(_ id: String?) -> [Int: Nest] {
         var out: [Int: Nest] = [:]
-        for tab in row { if let nest = tab.nest { out[Self.id(of: nest.id)] = nest } }
+        for tab in row(id) { if let nest = tab.nest { out[Self.id(of: nest.id)] = nest } }
         return out
     }
 
@@ -87,14 +93,14 @@ final class ExtensionGroups {
                 "collapsed": !nest.open, "shared": false]
     }
 
-    private func group(_ value: Any?) throws -> Nest {
+    private func group(_ value: Any?, for owner: String?) throws -> Nest {
         let id = (value as? NSNumber)?.intValue ?? -1
-        guard let nest = groups()[id] else { throw ExtensionShims.Unsupported(what: "No group with id: \(id).") }
+        guard let nest = groups(owner)[id] else { throw ExtensionShims.Unsupported(what: "No group with id: \(id).") }
         return nest
     }
 
-    private func tabs(_ value: Any?) -> [Tab] {
-        let row = self.row
+    private func tabs(_ value: Any?, for id: String?) -> [Tab] {
+        let row = self.row(id)
         return ((value as? [Any]) ?? []).compactMap { ($0 as? NSNumber)?.intValue }.compactMap { row.indices.contains($0) ? row[$0] : nil }
     }
 
@@ -112,21 +118,22 @@ final class ExtensionGroups {
                 throw ExtensionShims.Unsupported(what: "The extension never asked for \u{201C}tabGroups\u{201D}")
             }
         }
-        return try runLogical(api, args)
+        return try runLogical(api, args, for: context.uniqueIdentifier)
     }
 
-    /// CEF has already checked the extension API permission and profile.
-    func runLogical(_ api: String, _ args: [Any]) throws -> Any? {
+    /// CEF has already checked the extension API permission and profile, and
+    /// names no extension: its Spaces are WebKit's only.
+    func runLogical(_ api: String, _ args: [Any], for id: String? = nil) throws -> Any? {
         colors = Store.settings.dictionary(forKey: Self.colorsKey) as? [String: String] ?? [:]
         let first = args.first
         switch api {
         case "tabGroups.membership":
-            return snapshot()
+            return snapshot(id)
         case "tabGroups.get":
-            return describe(try group(first))
+            return describe(try group(first, for: id))
         case "tabGroups.query":
             let query = first as? [String: Any] ?? [:]
-            return groups().values.map(describe).filter { group in
+            return groups(id).values.map(describe).filter { group in
                 for key in ["title", "color", "collapsed"] where query[key] != nil {
                     guard let want = query[key] else { continue }
                     if let text = want as? String, text != group[key] as? String { return false }
@@ -135,7 +142,7 @@ final class ExtensionGroups {
                 return true
             }.sorted { ($0["id"] as? Int ?? 0) < ($1["id"] as? Int ?? 0) }
         case "tabGroups.update":
-            let nest = try group(first)
+            let nest = try group(first, for: id)
             let change = args.dropFirst().first as? [String: Any] ?? [:]
             if let color = change["color"] as? String {
                 guard Self.colors.contains(color) else {
@@ -154,12 +161,12 @@ final class ExtensionGroups {
             changed()
             return describe(nest)
         case "tabGroups.move":
-            let nest = try group(first)
+            let nest = try group(first, for: id)
             let index = ((args.dropFirst().first as? [String: Any])?["index"] as? NSNumber)?.intValue ?? -1
             if let browser {
                 // Chrome's index is the row's, pins counted, where the
                 // group's first tab is to stand; -1 the end of its kind.
-                let pins = browser.tabs.filter { $0.pin != nil }.count
+                let pins = browser.tabs.filter { tab in tab.pin != nil && (id.map { Extensions.shared.told($0, of: tab) } ?? true) }.count
                 if nest.today {
                     try browser.moveToday(nest, to: index < 0 ? -1 : index - pins)
                 } else {
@@ -174,15 +181,15 @@ final class ExtensionGroups {
             return describe(nest)
         case "tabGroups.group":
             let spec = first as? [String: Any] ?? [:]
-            let going = tabs(spec["indices"])
+            let going = tabs(spec["indices"], for: id)
             guard let browser, !going.isEmpty else { throw ExtensionShims.Unsupported(what: "No tab with id.") }
             let nest: Nest
             if let named = spec["groupId"] {
-                nest = try group(named)
+                nest = try group(named, for: id)
             } else {
                 nest = Nest(name: "New Folder")
                 untitled.insert(nest.id)
-                colors[nest.id.uuidString] = Self.colors.first { color in !groups().values.contains { colors[$0.id.uuidString] == color } } ?? "grey"
+                colors[nest.id.uuidString] = Self.colors.first { color in !groups(id).values.contains { colors[$0.id.uuidString] == color } } ?? "grey"
                 Store.settings.set(colors, forKey: Self.colorsKey)
                 // Among today's, unless the first of them is kept.
                 if going.first?.kept != true { nest.fleeting = true }
@@ -192,7 +199,7 @@ final class ExtensionGroups {
             changed()
             return Self.id(of: nest.id)
         case "tabGroups.ungroup":
-            let going = tabs((first as? [String: Any])?["indices"])
+            let going = tabs((first as? [String: Any])?["indices"], for: id)
             guard let browser else { return nil }
             for tab in going where tab.nest != nil { browser.unfile(tab) }
             changed()
@@ -203,15 +210,21 @@ final class ExtensionGroups {
     }
 
     /// Which group each tab of the row is in, by its place, and the groups.
-    private func snapshot() -> [String: Any] {
-        ["members": row.map { tab in tab.nest.map { Self.id(of: $0.id) } ?? -1 },
-         "groups": groups().values.map(describe)]
+    private func snapshot(_ id: String?) -> [String: Any] {
+        ["members": row(id).map { tab in tab.nest.map { Self.id(of: $0.id) } ?? -1 },
+         "groups": groups(id).values.map(describe)]
     }
 
     // MARK: - events
 
-    private func byTab() -> [UUID: Int] {
-        Dictionary(row.map { ($0.id, $0.nest.map { Self.id(of: $0.id) } ?? -1) }, uniquingKeysWith: { first, _ in first })
+    private func now(_ id: String) -> Told {
+        let row = row(id), members = row.map { $0.nest.map { Self.id(of: $0.id) } ?? -1 }
+        // The space on screen only: the others' rows come after it, and a
+        // switch of spaces reorders them, which moves no group.
+        let shown = Set((browser?.tabs ?? []).map(\.id))
+        return Told(groups: groups(id).mapValues(describe), members: members,
+                    byTab: Dictionary(zip(row.map(\.id), members), uniquingKeysWith: { first, _ in first }),
+                    order: Self.order(zip(row, members).filter { shown.contains($0.0.id) }.map(\.1)))
     }
 
     /// The groups in the order they first stand in the row.
@@ -273,7 +286,7 @@ final class ExtensionGroups {
                 if (body["__yabNative"] as? String) == "here?" { port.sendMessage(["__yabNative": "here"]) { _ in } }
                 if body["ready"] != nil {
                     port.sendMessage(["heard": true]) { _ in }
-                    port.sendMessage(["s": ExtensionGroups.shared.snapshot()]) { _ in }
+                    port.sendMessage(["s": ExtensionGroups.shared.snapshot(id)]) { _ in }
                 }
             }
         }
@@ -281,20 +294,17 @@ final class ExtensionGroups {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.ports[id] = (self.ports[id] ?? []).filter { $0 !== port && !$0.isDisconnected }
-                if self.ports[id]?.isEmpty == true { self.ports[id] = nil }
+                if self.ports[id]?.isEmpty == true { self.ports[id] = nil; self.last[id] = nil }
                 if self.ports.isEmpty { self.stopWatching() }
             }
         }
+        if last[id] == nil { last[id] = now(id) }
         startWatching()
     }
 
     /// The folders watched only while an extension listens.
     private func startWatching() {
         guard watch == nil else { return }
-        last = groups().mapValues(describe)
-        lastMembers = snapshot()["members"] as? [Int] ?? []
-        lastByTab = byTab()
-        lastOrder = Self.order(Array(lastMembers.prefix(browser?.tabs.count ?? 0)))
         watch = Folders.shared.$folders.sink { [weak self] _ in
             DispatchQueue.main.async { self?.changed() }
         }
@@ -309,41 +319,41 @@ final class ExtensionGroups {
     /// and removed, and the row's groups afresh.
     func changed() {
         guard !ports.isEmpty else { return }
-        let now = groups()
-        let described = now.mapValues(describe)
-        var events: [[Any]] = []
-        for (id, group) in described {
-            if let before = last[id] {
-                if !NSDictionary(dictionary: before).isEqual(to: group) { events.append(["onUpdated", group]) }
-            } else {
-                events.append(["onCreated", group])
-                events.append(["onUpdated", group])
-            }
-        }
-        for (id, group) in last where described[id] == nil { events.append(["onRemoved", group]) }
-        let members = snapshot()["members"] as? [Int] ?? []
-        // The space on screen only: the others' rows come after it, and a
-        // switch of spaces reorders them, which moves no group.
-        let order = Self.order(Array(members.prefix(browser?.tabs.count ?? 0)))
-        var moved = Self.moved(from: lastOrder, to: order)
-        if let called = movedByCall, !moved.isEmpty, lastOrder.contains(called) { moved = [called] }
-        for id in moved {
-            if let group = described[id] { events.append(["onMoved", group]) }
-        }
-        let tabs = byTab()
-        let regrouped = Self.regrouped(from: lastByTab, to: row.map { ($0.id, tabs[$0.id] ?? -1) })
-        guard !events.isEmpty || !regrouped.isEmpty || members != lastMembers else { return }
-        last = described
-        lastMembers = members
-        lastByTab = tabs
-        lastOrder = order
+        var told = false
+        for id in ports.keys where tell(id) { told = true }
+        guard told else { return }
         // A folder renamed or shut by hand changes no tab: heard from it.
-        nestWatches = now.values.flatMap { nest in
+        nestWatches = groups(nil).values.flatMap { nest in
             [nest.$name.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.changed() } },
              nest.$open.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.changed() } }]
         }
-        let message: [String: Any] = ["e": events, "t": regrouped, "s":["members": members, "groups": Array(described.values)]]
-        for port in ports.values.joined() where !port.isDisconnected { port.sendMessage(message) { _ in } }
+    }
+
+    /// Whether there was anything to tell it.
+    private func tell(_ id: String) -> Bool {
+        let now = now(id)
+        guard let before = last[id] else { last[id] = now; return false }
+        var events: [[Any]] = []
+        for (group, described) in now.groups {
+            if let was = before.groups[group] {
+                if !NSDictionary(dictionary: was).isEqual(to: described) { events.append(["onUpdated", described]) }
+            } else {
+                events.append(["onCreated", described])
+                events.append(["onUpdated", described])
+            }
+        }
+        for (group, described) in before.groups where now.groups[group] == nil { events.append(["onRemoved", described]) }
+        var moved = Self.moved(from: before.order, to: now.order)
+        if let called = movedByCall, !moved.isEmpty, before.order.contains(called) { moved = [called] }
+        for group in moved {
+            if let described = now.groups[group] { events.append(["onMoved", described]) }
+        }
+        let regrouped = Self.regrouped(from: before.byTab, to: row(id).map { ($0.id, now.byTab[$0.id] ?? -1) })
+        guard !events.isEmpty || !regrouped.isEmpty || now.members != before.members else { return false }
+        last[id] = now
+        let message: [String: Any] = ["e": events, "t": regrouped, "s": ["members": now.members, "groups": Array(now.groups.values)]]
+        for port in ports[id] ?? [] where !port.isDisconnected { port.sendMessage(message) { _ in } }
+        return true
     }
 }
 

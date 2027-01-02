@@ -168,7 +168,7 @@ final class ExtensionDebugger: ObservableObject {
         guard parts.count == 2, parts[0] == 1, (0...3).contains(parts[1]) else {
             throw Failure("Requested protocol version is not supported: \(version).")
         }
-        guard let tab = find(spec, owner: owner) else { throw Failure("No tab with given id \(tabID).") }
+        guard let tab = find(spec, owner: owner, for: extensionID) else { throw Failure("No tab with given id \(tabID).") }
         if sessions.values.contains(where: { $0.tab === tab }) {
             throw Failure("Another debugger is already attached to the tab with id: \(tabID).")
         }
@@ -187,21 +187,32 @@ final class ExtensionDebugger: ObservableObject {
     /// The tab the extension means: where it says the tab stands in the
     /// row, checked against the address it read, as everything the shim
     /// does by tab is (tabs.move, tabs.discard).
-    private func find(_ spec: [String: Any], owner: Extensions) -> Tab? {
+    func find(_ spec: [String: Any], owner: Extensions, for key: String) -> Tab? {
+        // Its Spaces are kept by its own id, not the sign-in's key.
+        let id = ExtensionExternal.parts(key).id
         let index = (spec["index"] as? NSNumber)?.intValue ?? -1
         let url = spec["url"] as? String ?? ""
-        let visible = owner.visibleTabs
+        let visible = owner.visibleTabs(for: id)
         // Past the row is the peek: no Stop dock shows there, and putting it away detaches nothing.
-        if index == visible.count, let browser = owner.browser, owner.peekInFront(of: browser) != nil { return nil }
+        if index == visible.count, let browser = owner.browser, let peek = owner.peekInFront(of: browser), owner.told(id, of: peek) { return nil }
         func same(_ tab: Tab) -> Bool {
             let address = tab.address?.absoluteString ?? ""
             return url.isEmpty || address == url || address.isEmpty || url == "about:blank"
         }
         if visible.indices.contains(index), same(visible[index]) { return visible[index] }
         guard !url.isEmpty else { return nil }
-        // Only its own sign-in's pages.
-        let all = BrowserWindows.shared.browsers.flatMap(\.tabs).filter(owner.seen)
+        // Only its own sign-in's pages, of the Spaces it is on in.
+        let all = BrowserWindows.shared.browsers.flatMap(\.tabs).filter { owner.seen($0) && owner.told(id, of: $0) }
         return all.first { $0.address?.absoluteString == url }
+    }
+
+    /// Let go of tabs now in a Space their extension is off in: moved there,
+    /// or it was turned off.
+    func settleSpaces() {
+        for session in sessions.values {
+            guard let tab = session.tab, !Extensions.of(tab: tab).runs(ExtensionExternal.parts(session.extensionID).id, on: tab) else { continue }
+            end(session, reason: "target_closed")
+        }
     }
 
     /// Stop on the dock: every extension on the tab let go, each told.

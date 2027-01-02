@@ -51,6 +51,11 @@ struct ExtensionExternalTests {
 
     @Test func pageTalksToItsExtension() async throws {
         _ = NSApplication.shared
+        // Made before any page, as in the app: a message asks it whose page
+        // this is. Once made it reads its list, on a later turn, and that
+        // would empty the table set below.
+        _ = Extensions.shared
+        await withCheckedContinuation { read in DispatchQueue.main.async { read.resume() } }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("yab-external-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -87,7 +92,7 @@ struct ExtensionExternalTests {
         let hub = ExtensionExternal.shared
         hub.context = { $0 == Self.id ? context : nil }
         hub.wake = { _, then in then() }
-        hub.place = { _ in (0, "https://external.test/page") }
+        hub.place = { _, _ in (0, "https://external.test/page") }
         hub.set([Self.id: Self.matches])
         defer { hub.set([:]) }
         // The worker's first start, the shim opening its port: seconds on a

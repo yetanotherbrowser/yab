@@ -1473,7 +1473,7 @@ enum ExtensionShims {
         // MARK: pageCapture, a tab as MHTML (ExtensionPageCapture)
         case "pageCapture.save":
             guard let index = first as? Int else { throw Unsupported(what: "No tab to save") }
-            return try await ExtensionPageCapture.save(tabIndex: index, owner: owner)
+            return try await ExtensionPageCapture.save(tabIndex: index, for: id, owner: owner)
 
         // MARK: proxy, the password its onAuthRequired gives (ExtensionProxy)
         case "proxy.credentials":
@@ -1881,7 +1881,7 @@ enum ExtensionShims {
         case "action.popup":
             let path = first as? String ?? ""
             let index = args.dropFirst().first as? Int ?? -1
-            let placed = owner.placedTabs
+            let placed = owner.placedTabs(for: id)
             if index >= 0, placed.indices.contains(index) {
                 owner.popupPaths[id, default: [:]][placed[index].id.uuidString] = path
             } else {
@@ -2010,14 +2010,14 @@ enum ExtensionShims {
 
         // MARK: tabs, by where they are in the window
         case "tabs.describe":
-            let placed = owner.placedTabs
+            let placed = owner.placedTabs(for: id)
             return ((first as? [Int]) ?? []).map { index -> Any in
                 guard placed.indices.contains(index) else { return NSNull() }
                 return ["url": placed[index].address?.absoluteString ?? "", "title": placed[index].title]
             }
         case "tabs.move", "tabs.discard", "tabs.activate":
             // A peek has no place in the row and can't sleep: only activate finds it.
-            let visible = api == "tabs.activate" ? owner.placedTabs : owner.visibleTabs
+            let visible = api == "tabs.activate" ? owner.placedTabs(for: id) : owner.visibleTabs(for: id)
             guard let from = first as? Int, visible.indices.contains(from) else { throw Unsupported(what: "No tab there") }
             let tab = visible[from]
             switch api {

@@ -71,7 +71,7 @@ enum ExtensionCapture {
         if sources.contains("tab") { kinds.insert(.tabs) }
         if sources.contains("window") { kinds.insert(.windows) }
         if sources.contains("screen") { kinds.insert(.screens) }
-        let visible = owner.visibleTabs
+        let visible = owner.visibleTabs(for: context.uniqueIdentifier)
         let anchor = tabIndex.flatMap { visible.indices.contains($0) ? visible[$0] : nil } ?? browser.active
         guard !kinds.isEmpty, let anchor else { return ["id": ""] }
         let name = context.webExtension.displayName ?? "An extension"
@@ -98,7 +98,7 @@ enum ExtensionCapture {
     /// tabCapture.getMediaStreamId: a tab the extension was invoked on, its
     /// button or menu pressed there (activeTab), as Chrome asks.
     static func tabStream(tabIndex: Int, context: WKWebExtensionContext, owner: Extensions) throws -> String {
-        let visible = owner.visibleTabs
+        let visible = owner.visibleTabs(for: context.uniqueIdentifier)
         guard visible.indices.contains(tabIndex) else { throw ExtensionShims.Unsupported(what: "No tab with that id") }
         let tab = visible[tabIndex]
         guard context.hasActiveUserGesture(in: owner.adapter(for: tab)) else {
