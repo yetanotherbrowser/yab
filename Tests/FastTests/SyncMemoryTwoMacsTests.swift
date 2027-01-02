@@ -156,6 +156,27 @@ struct SyncMemoryTwoMacsTests {
         #expect(alive(jb, "companies/acme (other copy).md") == "# Acme\nfrom A\n")
     }
 
+    /// The copy's name is one no record has, a removed one's neither: a
+    /// change over that one would bring its page back as another.
+    @Test func aCopyTakesNoRemovedPagesName() throws {
+        let b = try folder("b")
+        defer { try? FileManager.default.removeItem(at: b) }
+        let ja = try Journal(path: nil, device: "mac-a"), jb = try Journal(path: nil, device: "mac-b")
+        let page = Record.Key(collection: SyncShapes.memory, id: "companies/acme.md")
+        let copy = Record.Key(collection: SyncShapes.memory, id: "companies/acme (other copy).md")
+        try write("# Acme\nv0\n", page.id, in: b)
+        try SyncShapes.reconcileMemory(jb, in: b)
+        try send(jb, to: ja)
+        try ja.change(copy, ["text": "# Acme\nan old copy\n"])
+        try ja.remove(copy)
+        try ja.change(page, ["text": "# Acme\nfrom A\n"])
+        try send(ja, to: jb)
+        try write("# Acme\nfrom B\n", page.id, in: b)
+        #expect(try SyncShapes.reconcileMemory(jb, in: b).map(\.id) == ["companies/acme (other copy 2).md"])
+        #expect(alive(jb, copy.id) == nil)
+        #expect(alive(jb, page.id) == "# Acme\nfrom B\n")
+    }
+
     /// A page this Mac held and deleted still goes from every Mac.
     @Test func aPageDeletedHereIsRemoved() throws {
         let b = try folder("b")

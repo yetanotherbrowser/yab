@@ -171,6 +171,25 @@ struct HistorySyncTests {
         #expect(history.cuts.isEmpty)
     }
 
+    /// An older Yab's record of a server's page has no port in its id, so
+    /// this Mac's files never hold it: it stays while they hold the page,
+    /// and goes with it.
+    @Test func anOlderYabsRecordGoesWhenItsPlaceDoes() throws {
+        SyncShapes.register()
+        let journal = try Journal(path: nil, device: "mac-a"), older = try Journal(path: nil, device: "older")
+        let fields: [String: Value] = ["url": "http://localhost:3000/blog", "title": "Blog", "last": 1_700_000_000]
+        let old = Record.Key(collection: SyncShapes.visit, id: "localhost/blog")
+        let other: [String: Value] = ["url": "https://one.test/", "title": "One", "last": 1_700_000_000]
+        try older.change(old, fields)
+        _ = try journal.receive(older.pending().map { ($0.record, 1) })
+        for _ in 0..<2 {
+            try SyncShapes.reconcileVisits(journal, ["localhost:3000/blog": fields, "one.test": other], cuts: [:])
+            #expect(journal.record(old)?.alive() == true)
+        }
+        try SyncShapes.reconcileVisits(journal, ["one.test": other], cuts: [:])
+        #expect(journal.living(SyncShapes.visit).map(\.id) == ["one.test"])
+    }
+
     @Test func aPlaceThatOnlyLeftTheTwoWeeksOrStoppedSyncingStaysOnTheOtherMac() throws {
         let (_, macA, b, macB) = try Self.twoMacs()
         // Mac A's flush without the places, nothing deleted by hand: as when
