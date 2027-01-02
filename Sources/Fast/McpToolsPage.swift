@@ -64,10 +64,14 @@ extension Mcp {
         McpTool("tabs", .read("List Tabs"),
                 "List the tabs open in Yab, the user's and the agents'. Use this when the user explicitly refers to an existing tab or asks about their open tabs. Otherwise open an agent tab with open; do not pick a user tab by matching its URL or domain. Shows the first 50, long titles and addresses cut.",
                 ["match": ["type": "string", "description": "Only tabs with these words in the title or address"],
+                 "space": ["type": "string", "description": "Exact Space name, ignoring case. Only narrows the tabs already visible to this tool."],
+                 "owner": ["type": "string", "enum": ["user", "agent", "yours"], "description": "user for the person, agent for any agent, yours for this session alone"],
                  "limit": ["type": "integer", "minimum": 1, "description": "How many to list, 50 by default"],
                  "full": ["type": "boolean", "description": "Every tab, with whole titles and addresses"]],
                 phone: true) { name, input, id in
-            let got = ask(["do": "agent-tabs"])
+            var request: [String: Any] = ["do": "agent-tabs"]
+            if input["space"] != nil { request["includeSpace"] = true }
+            let got = ask(request)
             return done(got) { text(tabList(got["tabs"] as? [[String: Any]] ?? [], input)) }
         },
         McpTool("open", .change("Open Page", outside: true),
@@ -505,11 +509,28 @@ extension Mcp {
         let words = (input["match"] as? String ?? "").lowercased().split(separator: " ")
         func said(_ tab: [String: Any], _ key: String) -> String { tab[key] as? String ?? "" }
         func whose(_ tab: [String: Any]) -> String { tab["whose"] as? String ?? (tab["bench"] as? Bool == true ? "agent" : "user") }
+        let space = (input["space"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = input["owner"] as? String
+        func spaceName(_ tab: [String: Any]) -> String {
+            // A pin can also be on screen in a space with separate sign-ins
+            // while an agent works in it.
+            let current = said(tab, "space")
+            guard !space.isEmpty, let spaces = tab["spaces"] as? [String] else { return current }
+            return spaces.first { $0.caseInsensitiveCompare(space) == .orderedSame } ?? current
+        }
         let found = tabs.filter { tab in
+            if !space.isEmpty, spaceName(tab).caseInsensitiveCompare(space) != .orderedSame { return false }
+            if let owner {
+                switch owner {
+                case "user", "yours": if whose(tab) != owner { return false }
+                case "agent": if whose(tab) == "user" { return false }
+                default: return false
+                }
+            }
             let place = (said(tab, "title") + " " + said(tab, "url")).lowercased()
             return words.allSatisfy { place.contains($0) }
         }
-        guard !found.isEmpty else { return words.isEmpty ? "No tabs." : "No tab matches; \(tabs.count) open." }
+        guard !found.isEmpty else { return words.isEmpty && space.isEmpty && owner == nil ? "No tabs." : "No tab matches; \(tabs.count) open." }
         let first = { (tab: [String: Any]) in tab["active"] as? Bool == true || whose(tab) == "yours" }
         let shown = (found.filter(first) + found.filter { !first($0) }).prefix(limit)
         func cut(_ words: String, at most: Int) -> String {
@@ -519,7 +540,8 @@ extension Mcp {
             let front = tab["active"] as? Bool == true ? " (in front)" : ""
             let shared = tab["inEverySpace"] as? Bool == true ? " (in every shared-sign-in space)" : ""
             let parked = tab["visible"] as? Bool == false ? " (parked)" : ""
-            let space = said(tab, "space").isEmpty ? "" : " (space: \(said(tab, "space")))"
+            let name = spaceName(tab)
+            let space = name.isEmpty ? "" : " (space: \(name))"
             return "\(tab["id"] ?? "") [\(whose(tab))]\(front)\(shared)\(parked)\(space) \(cut(said(tab, "title"), at: 60)), \(cut(said(tab, "url"), at: 80))"
         }
         if shown.count < found.count {

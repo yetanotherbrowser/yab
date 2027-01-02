@@ -3051,7 +3051,7 @@
           "readOnlyHint" : false,
           "title" : "Run Steps"
         },
-        "description" : "Run JavaScript that drives tabs with the same tools, several steps in one call: loops over pages, forms filled in a go, a list scrolled until a row shows. Each method is the tool of the same name and goes through the same checks (Send, Pay and the like still wait for the user). Synchronous (await is fine and does nothing; t.scroll alone gives a promise, already done: await it to read its text). Print with console.log; the value you return is printed too. A failed step throws with the tool's message.\n  const t = open(url)            \/\/ or tab(id), tabs()\n  t.snapshot({interactive})      \/\/ text; t.refs(\/Invite\/) → [{ref, line}], t.find('Save') → ref or null\n  t.locate(['Email', 'Save'])    \/\/ one look, every name at once: {Email: 'e4', Save: null}\n  t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)\n  open(url).opened is the page's first snapshot; tab() with no id is the tab last opened\n  t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)\n  t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)\n  t.dialog(accept, text) t.text() t.wait(forText) t.navigate(url) t.fetch(url) t.show() t.close()\n  sleep(ms), keep (an object that lasts between runs)\n  native_context(query|{…}) native_actions(query) native_apply({action, target, arguments, requestId})\n  native_operation(id) native_undo(changeId): Yab's own settings, as parsed JSON\n  native_apply waits up to 30 seconds for the user's yes, then throws \"status: needs_user\" with its operationId\nEach action returns what changed on the page, as the tool does. At most 200 steps a run.\noutputLimit bounds printed text (8000 characters by default, 256–32000); print only the result you need.\nA promise that remains pending is an error; there are no background JavaScript tasks here.",
+        "description" : "Run JavaScript that drives tabs with the same tools, several steps in one call: loops over pages, forms filled in a go, a list scrolled until a row shows. Each method is the tool of the same name and goes through the same checks (Send, Pay and the like still wait for the user). Synchronous (await is fine and does nothing; t.scroll alone gives a promise, already done: await it to read its text). Print with console.log; the value you return is printed too. A failed step throws with the tool's message.\n  const t = open(url)            \/\/ or tab(id), tabs(), tabs({space: 'Work', owner: 'user'})\n  t.snapshot({interactive})      \/\/ text; t.refs(\/Invite\/) → [{ref, line}], t.find('Save') → ref or null\n  t.locate(['Email', 'Save'])    \/\/ one look, every name at once: {Email: 'e4', Save: null}\n  t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)\n  open(url).opened is the page's first snapshot; tab() with no id is the tab last opened\n  t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)\n  t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)\n  t.dialog(accept, text) t.text() t.wait(forText) t.navigate(url) t.fetch(url) t.show() t.close()\n  sleep(ms), keep (an object that lasts between runs)\n  native_context(query|{…}) native_actions(query) native_apply({action, target, arguments, requestId})\n  native_operation(id) native_undo(changeId): Yab's own settings, as parsed JSON\n  native_apply waits up to 30 seconds for the user's yes, then throws \"status: needs_user\" with its operationId\nEach action returns what changed on the page, as the tool does. At most 200 steps a run.\noutputLimit bounds printed text (8000 characters by default, 256–32000); print only the result you need.\nA promise that remains pending is an error; there are no background JavaScript tasks here.",
         "inputSchema" : {
           "properties" : {
             "code" : {
@@ -3784,6 +3784,19 @@
             },
             "match" : {
               "description" : "Only tabs with these words in the title or address",
+              "type" : "string"
+            },
+            "owner" : {
+              "description" : "user for the person, agent for any agent, yours for this session alone",
+              "enum" : [
+                "user",
+                "agent",
+                "yours"
+              ],
+              "type" : "string"
+            },
+            "space" : {
+              "description" : "Exact Space name, ignoring case. Only narrows the tabs already visible to this tool.",
               "type" : "string"
             }
           },
