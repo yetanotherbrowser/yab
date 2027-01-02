@@ -243,6 +243,9 @@ struct Tab {
   // A tab.discard that came while such a hide was held: run after it (DiscardTab).
   NSString* discardAfterCapture = nil;
   NSDictionary* textState = nil;
+  uint64_t stockTextRevision = 0, stockTextFocusToken = 0, stockTextDocument = 0;
+  bool stockTextEditable = false;
+  NSDictionary* stockTextLastState = nil;
   NSString* closeOwner = nil;
   NSString* closeWireRequest = nil;
   NSDictionary* closePreflight = nil;
@@ -1567,6 +1570,7 @@ static void PollLayers() {
   previous = current;
   openWidgets = current.count;
   PublishPopupTextStates();
+  PublishStockTextInputs();
 }
 // What only a look can find: a window still being made, a health ping due, a
 // page that fits its window, a native widget that may be opening. Nothing of
@@ -2098,7 +2102,13 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
         @"button": moved ? @"none" : right ? @"right" : middle ? @"middle" : @"left",
         @"buttons": @(pressed || dragged ? (right ? 2 : middle ? 4 : 1) : 0),
         @"clickCount": @(clicks), @"modifiers": @(modifiers)},
-        [request](NSDictionary* value, NSString* error) { Reply(request, value, error); });
+        [request, tabID, moved, dragged](NSDictionary* value, NSString* error) {
+          if (!moved && !dragged) {
+            auto current = tabs.find(tabID);
+            if (current != tabs.end()) PublishStockTextInput(current->second, true);
+          }
+          Reply(request, value, error);
+        });
     };
     WithPageZoom(tab, request, send);
     return;
@@ -2112,7 +2122,11 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
       (view != content && ![view isDescendantOf:content])) {
     Reply(request, nil, @"Page input target is no longer live"); return;
   }
-  if (!tabID.empty()) HealthInput(live->second);
+  if (!tabID.empty()) {
+    HealthInput(live->second);
+    if ([@[@"text", @"compose", @"unmark", @"keyDown"] containsObject:kind])
+      PublishStockTextInput(live->second, true);
+  }
   Reply(request);
 }
 #include "page_snapshot.inc"
@@ -2560,6 +2574,7 @@ static void Request(NSDictionary* request) {
 #endif
     if (!fitWindow) t.window->SetSize(CefSize((int)ceil(width), (int)ceil(height)));
     t.lastLayer = nil;
+    PublishStockTextInput(t);
     Reply(id, @{@"requestedScale": @(scale), @"actualScale": @(t.native.backingScaleFactor),
                 @"resizeAck": @(YABCORE_OWNCEF_SURFACES && serial.length > 0 && !t.documentPiP)});
 #if YABCORE_OWNCEF_SURFACES
@@ -2609,6 +2624,7 @@ static void Request(NSDictionary* request) {
     }
     }
     t.lastLayer = nil;
+    PublishStockTextInput(t);
 #if YABCORE_OWNCEF_SURFACES
     PublishOwnCEFSurface(t);
 #endif
