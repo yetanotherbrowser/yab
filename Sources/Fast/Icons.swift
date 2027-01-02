@@ -1361,6 +1361,8 @@ final class Favicons {
         }
 
         var budget = SVGStyleInliner.matchBudget
+        var declarationBudget = SVGStyleInliner.declarationBudget
+        var outputByteBudget = SVGStyleInliner.outputByteBudget
         var elementUpdates: [(XMLElement, String)] = []
 
         for element in targets {
@@ -1373,7 +1375,14 @@ final class Favicons {
             }
             guard !matching.isEmpty else { continue }
             let existing = SVGStyleInliner.parseDeclarations(element.attribute(forName: "style")?.stringValue ?? "")
-            let merged = SVGStyleInliner.mergeDeclarations(rules: matching, inline: existing)
+            guard let merged = SVGStyleInliner.mergeDeclarations(
+                rules: matching,
+                inline: existing,
+                declarationBudget: &declarationBudget,
+                outputByteBudget: &outputByteBudget
+            ) else {
+                return data
+            }
             guard !merged.isEmpty else { continue }
             elementUpdates.append((element, merged))
         }
@@ -1596,6 +1605,8 @@ extension URLSession {
 
 private enum SVGStyleInliner {
     static let matchBudget = 100_000
+    static let declarationBudget = 50_000
+    static let outputByteBudget = 2_000_000
 
     struct Specificity: Comparable {
         let ids: Int
@@ -1891,7 +1902,12 @@ private enum SVGStyleInliner {
         return result
     }
 
-    static func mergeDeclarations(rules: [Rule], inline: [Declaration]) -> String {
+    static func mergeDeclarations(
+        rules: [Rule],
+        inline: [Declaration],
+        declarationBudget: inout Int,
+        outputByteBudget: inout Int
+    ) -> String? {
         struct Priority: Comparable {
             let important: Int
             let inline: Int
@@ -1916,7 +1932,13 @@ private enum SVGStyleInliner {
             let value: String
         }
 
+        var count = inline.count
+        for rule in rules { count += rule.declarations.count }
+        declarationBudget -= count
+        guard declarationBudget >= 0 else { return nil }
+
         var candidates: [Candidate] = []
+        candidates.reserveCapacity(count)
         for rule in rules {
             for (declIndex, decl) in rule.declarations.enumerated() {
                 let priority = Priority(
@@ -1949,12 +1971,17 @@ private enum SVGStyleInliner {
         var seen: Set<DeclarationPair> = []
         var kept: [Candidate] = []
         kept.reserveCapacity(candidates.count)
+        var estimatedBytes = 0
         for candidate in candidates.reversed() {
             if seen.insert(DeclarationPair(name: candidate.name, value: candidate.value)).inserted {
+                let entryBytes = candidate.name.utf8.count + 1 + candidate.value.utf8.count + (kept.isEmpty ? 0 : 1)
+                estimatedBytes += entryBytes
+                if estimatedBytes > outputByteBudget { return nil }
                 kept.append(candidate)
             }
         }
 
+        outputByteBudget -= estimatedBytes
         return kept.reversed().map { "\($0.name):\($0.value)" }.joined(separator: ";")
     }
 

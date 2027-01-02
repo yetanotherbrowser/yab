@@ -410,6 +410,12 @@ struct IconsTests {
         let manyPaths = String(repeating: "<path d=\"M0 0h1v1H0z\"/>", count: 400)
         let oversized = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>\(manyRules)</style>\(manyPaths)</svg>".utf8)
         #expect(Favicons.inlineSVGStyles(oversized) == oversized)
+
+        // Exceeding the copied declaration budget (style amplification) returns the original SVG unchanged.
+        let manyDecls = (0..<600).map { String(format: "fill:#%06x;", $0) }.joined()
+        let amplifiedPaths = String(repeating: "<path d=\"M0 0h1v1H0z\"/>", count: 100)
+        let amplified = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>path{\(manyDecls)}</style>\(amplifiedPaths)</svg>".utf8)
+        #expect(Favicons.inlineSVGStyles(amplified) == amplified)
     }
 
     // Notion's page icons: an emoji written into the page as an SVG, an
