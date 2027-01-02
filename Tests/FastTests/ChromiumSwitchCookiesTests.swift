@@ -156,7 +156,7 @@ struct ChromiumSwitchCookiesTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = folder.appendingPathComponent("cookie-ledger.json")
         defer { try? FileManager.default.removeItem(at: folder) }
-        try ledger.save(to: file)
+        try ChromiumLedgerDisk(base: file).write(ledger)
         let bytes = try Data(contentsOf: file)
         #expect(!String(decoding: bytes, as: UTF8.self).contains(saved.value))
         #expect(try JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: bytes) == ledger)
@@ -492,5 +492,393 @@ struct ChromiumSwitchCookiesTests {
         // A read that changed nothing, its save asked for while the last one was in flight.
         try await writer.save()
         #expect(count.writes == 1)
+    }
+}
+
+struct ChromiumLedgerDiskTests {
+    private func folder() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yab-cookie-ledger-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func fileSize(_ url: URL) -> Int {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) ?? 0
+    }
+
+    private func fileInode(_ url: URL) throws -> UInt64 {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try #require((attrs[.systemFileNumber] as? NSNumber)?.uint64Value)
+    }
+
+    private func syntheticLedger(cookies: Int) -> ChromiumSwitchCookieLedger {
+        var webKit: [String: String] = [:]
+        var chromium: [String: String] = [:]
+        webKit.reserveCapacity(cookies)
+        chromium.reserveCapacity(cookies)
+        var session: [String] = []
+        let hash = String(repeating: "a", count: 16) + ":" + String(repeating: "b", count: 64)
+        for index in 0..<cookies {
+            let site = index / 20
+            let key = ".site-\(site).example\n/\ncookie_\(index % 20)"
+            webKit[key] = hash
+            chromium[key] = hash
+            if index % 10 == 0 { session.append(key) }
+        }
+        var ledger = ChromiumSwitchCookieLedger(webKit: webKit, chromium: chromium)
+        ledger.imported = true
+        ledger.session = session.sorted()
+        return ledger
+    }
+
+    private func cookie(_ name: String, _ value: String, domain: String = ".switch.test", path: String = "/", session: Bool = false) -> ChromiumDRMCookie {
+        var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: path, .sameSitePolicy: "lax"]
+        if session { properties[.discard] = "TRUE" } else { properties[.expires] = Date(timeIntervalSince1970: 2_000_000_000) }
+        return ChromiumDRMCookie(HTTPCookie(properties: properties)!)
+    }
+
+    /// Rotating one cookie on a 10,000-cookie ledger appends only the changed
+    /// keys to the sidecar journal instead of rewriting the whole base file.
+    @MainActor @Test func singleCookieEditsAppendToJournalAndLeaveBaseUntouched() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        try ChromiumLedgerDisk(base: file).write(syntheticLedger(cookies: 10_000))
+        let baseBefore = try Data(contentsOf: file)
+        let inodeBefore = try fileInode(file)
+
+        let disk = ChromiumLedgerDisk(base: file)
+        let loaded = try #require(disk.load())
+        final class Box: @unchecked Sendable {
+            var ledger: ChromiumSwitchCookieLedger
+            init(_ ledger: ChromiumSwitchCookieLedger) { self.ledger = ledger }
+        }
+        let box = Box(loaded)
+        let writer = ChromiumLedgerWriter(disk: disk) { box.ledger }
+
+        for step in 0..<100 {
+            let key = ".site-\(step % 500).example\n/\ncookie_0"
+            let print = ChromiumSwitchCookieLedger.fingerprint(cookie("cookie_0", "rotated-\(step)", domain: ".site-\(step % 500).example"))
+            box.ledger.webKit[key] = print
+            box.ledger.chromium[key] = print
+            writer.edited()
+            try await writer.save()
+        }
+
+        let journalSize = fileSize(disk.journal)
+        print("COOKIE LEDGER AFTER (10,000 cookies, base=\(baseBefore.count) B, 100 single-cookie saves): journalSize=\(journalSize) B")
+        #expect(try Data(contentsOf: file) == baseBefore)
+        #expect(try fileInode(file) == inodeBefore)
+        #expect(journalSize > 0 && journalSize < 1_000_000)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == box.ledger)
+    }
+
+    @Test func reloadsAdditionsEditsDeletionsAndSessionChangesExactly() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+
+        var ledger = ChromiumSwitchCookieLedger(webKit: ["k1": "v1", "k2": "v2"], chromium: ["k1": "v1"])
+        ledger.imported = false
+        ledger.session = ["k1"]
+        try disk.write(ledger)
+        let baseInode = try fileInode(file)
+
+        ledger.webKit["k2"] = nil
+        ledger.webKit["k3"] = "v3"
+        ledger.chromium["k1"] = "v1-new"
+        ledger.chromium["k3"] = "v3"
+        ledger.session = ["k3", "k1"]
+        ledger.imported = true
+        try disk.write(ledger)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == ledger)
+
+        ledger.session = []
+        try disk.write(ledger)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == ledger)
+
+        ledger.session = nil
+        ledger.chromium["k3"] = nil
+        try disk.write(ledger)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == ledger)
+        #expect(try fileInode(file) == baseInode)
+        #expect(FileManager.default.fileExists(atPath: disk.journal.path))
+    }
+
+    @MainActor @Test func olderBaseFileWithoutJournalLoadsAndCleanQuitCompactsForDowngrade() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let legacy = Data(#"{"webKit":{"a.test\n/\nsid":"deadbeef"},"chromium":{"a.test\n/\nsid":"deadbeef"}}"#.utf8)
+        try legacy.write(to: file, options: [.atomic])
+
+        let disk = ChromiumLedgerDisk(base: file)
+        let loaded = try #require(disk.load())
+        #expect(loaded.webKit["a.test\n/\nsid"] == "deadbeef")
+        #expect(!disk.hasActiveJournal)
+
+        final class Box: @unchecked Sendable {
+            var ledger: ChromiumSwitchCookieLedger
+            init(_ ledger: ChromiumSwitchCookieLedger) { self.ledger = ledger }
+        }
+        let box = Box(loaded)
+        let writer = ChromiumLedgerWriter(disk: disk) { box.ledger }
+
+        box.ledger.webKit["a.test\n/\nsid"] = "1234567890abcdef:new-hash"
+        box.ledger.chromium["a.test\n/\nsid"] = "1234567890abcdef:new-hash"
+        writer.edited()
+        try await writer.save()
+        #expect(FileManager.default.fileExists(atPath: disk.journal.path))
+
+        try await writer.save(compact: true)
+        #expect(!FileManager.default.fileExists(atPath: disk.journal.path))
+        let downgraded = try JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: Data(contentsOf: file))
+        #expect(downgraded == box.ledger)
+    }
+
+    @MainActor @Test func unchangedSnapshotAndIdleQuitWriteNothing() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let freshFile = dir.appendingPathComponent("fresh.json")
+        let freshDisk = ChromiumLedgerDisk(base: freshFile)
+        let freshWriter = ChromiumLedgerWriter(disk: freshDisk) { ChromiumSwitchCookieLedger(webKit: [:], chromium: [:]) }
+        try await freshWriter.save(compact: true)
+        #expect(!FileManager.default.fileExists(atPath: freshFile.path))
+        #expect(!FileManager.default.fileExists(atPath: freshDisk.journal.path))
+
+        let existingFile = dir.appendingPathComponent("existing.json")
+        try ChromiumLedgerDisk(base: existingFile).write(syntheticLedger(cookies: 100))
+        let inodeBefore = try fileInode(existingFile)
+        let disk = ChromiumLedgerDisk(base: existingFile)
+        let loaded = try #require(disk.load())
+        try disk.write(loaded)
+        let writer = ChromiumLedgerWriter(disk: disk) { loaded }
+        try await writer.save(compact: true)
+        #expect(try fileInode(existingFile) == inodeBefore)
+        #expect(!FileManager.default.fileExists(atPath: disk.journal.path))
+    }
+
+    @Test func crashMidAppendSkipsTruncatedTailAndNextSaveRewritesCleanly() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+
+        var ledger = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(ledger)
+        ledger.webKit["k2"] = "v2"
+        try disk.write(ledger)
+        let committed = ledger
+
+        let handle = try FileHandle(forWritingTo: disk.journal)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"webKit":{"k3":"partial"#.utf8))
+        try handle.close()
+
+        let nextDisk = ChromiumLedgerDisk(base: file)
+        var after = try #require(nextDisk.load())
+        #expect(after == committed)
+        #expect(nextDisk.hasActiveJournal)
+
+        after.webKit["k3"] = "v3"
+        try nextDisk.write(after)
+        #expect(!FileManager.default.fileExists(atPath: nextDisk.journal.path))
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == after)
+    }
+
+    @Test func crashAfterAtomicBaseRenameIgnoresStaleJournal() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+
+        var v1 = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(v1)
+        v1.webKit["k1"] = "old-journal-value"
+        try disk.write(v1)
+        let staleJournal = try Data(contentsOf: disk.journal)
+
+        let v2 = ChromiumSwitchCookieLedger(webKit: ["k1": "newer-base", "k2": "kept"], chromium: ["k1": "newer-base"])
+        try ChromiumLedgerDisk(base: file).write(v2)
+        try staleJournal.write(to: disk.journal, options: [.atomic])
+
+        let reopened = ChromiumLedgerDisk(base: file)
+        #expect(try #require(reopened.load()) == v2)
+        #expect(!reopened.hasActiveJournal)
+    }
+
+    /// A journal that is there but can't be read is set aside, so the next
+    /// save doesn't write over its edits.
+    @Test func unreadableJournalIsSetAsideNotOverwritten() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+        var ledger = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(ledger)
+        ledger.webKit["k1"] = "v2"
+        try disk.write(ledger)
+        let edits = try Data(contentsOf: disk.journal)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: disk.journal.path)
+        let next = ChromiumLedgerDisk(base: file)
+        var after = try #require(next.load())
+        after.webKit["k2"] = "v3"
+        try next.write(after)
+
+        let aside = try #require(try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains(".unreadable-") })
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: aside.path)
+        #expect(try Data(contentsOf: aside) == edits)
+        #expect(ChromiumLedgerDisk(base: file).load() == after)
+    }
+
+    /// Edits undone before a clean quit write `base` back to the bytes the
+    /// journal belongs to. If that journal can't be removed the save fails,
+    /// so it is tried again and the old edits never come back.
+    @Test func journalThatCannotBeRemovedFailsTheSave() throws {
+        let dir = try folder()
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+        defer {
+            _ = chflags(disk.journal.path, 0)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let first = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        try disk.write(first)
+        var edited = first
+        edited.webKit["k1"] = "v2"
+        try disk.write(edited)
+
+        #expect(chflags(disk.journal.path, UInt32(UF_IMMUTABLE)) == 0)
+        #expect(throws: CocoaError.self) { try disk.write(first, compact: true) }
+        #expect(chflags(disk.journal.path, 0) == 0)
+
+        try disk.write(first, compact: true)
+        #expect(!FileManager.default.fileExists(atPath: disk.journal.path))
+        #expect(ChromiumLedgerDisk(base: file).load() == first)
+    }
+
+    @MainActor @Test func writeFailureKeepsSaveOwedAndDoesNotSkipRetry() async throws {
+        let dir = try folder()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dir.appendingPathComponent("ledger.json.journal").path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("ledger.json")
+        try ChromiumLedgerDisk(base: file).write(ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"]))
+
+        let disk = ChromiumLedgerDisk(base: file)
+        let loaded = try #require(disk.load())
+        final class Box: @unchecked Sendable {
+            var ledger: ChromiumSwitchCookieLedger
+            init(_ ledger: ChromiumSwitchCookieLedger) { self.ledger = ledger }
+        }
+        let box = Box(loaded)
+        let writer = ChromiumLedgerWriter(disk: disk) { box.ledger }
+
+        // Block journal creation: save throws, stays owed, and retry lands without further edits.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        box.ledger.webKit["k1"] = "v2"
+        writer.edited()
+        await #expect(throws: Error.self) { try await writer.save() }
+        #expect(writer.owed)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        try await writer.save()
+        #expect(!writer.owed)
+        #expect(FileManager.default.fileExists(atPath: disk.journal.path))
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == box.ledger)
+
+        // Block appending to the existing journal and fallback rewrite.
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: disk.journal.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        box.ledger.webKit["k1"] = "v3"
+        writer.edited()
+        await #expect(throws: Error.self) { try await writer.save() }
+        #expect(writer.owed)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: disk.journal.path)
+        try await writer.save()
+        #expect(!writer.owed)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == box.ledger)
+    }
+
+    @Test func journalCompactsIntoBaseWhenPastLimit() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file, compactionLimit: 1_024)
+
+        var ledger = syntheticLedger(cookies: 50)
+        try disk.write(ledger)
+        let initialInode = try fileInode(file)
+
+        for step in 0..<25 {
+            let key = ".site-0.example\n/\ncookie_0"
+            let print = ChromiumSwitchCookieLedger.fingerprint(cookie("cookie_0", "step-\(step)", domain: ".site-0.example"))
+            ledger.webKit[key] = print
+            ledger.chromium[key] = print
+            try disk.write(ledger)
+        }
+
+        #expect(try fileInode(file) != initialInode)
+        #expect(fileSize(disk.journal) <= 1_024)
+        #expect(try #require(ChromiumLedgerDisk(base: file).load()) == ledger)
+    }
+
+    @Test func journalIsPrivateAndContainsNoCookieValues() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appendingPathComponent("engine-cookies")
+        let file = folder.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+
+        let first = cookie("sid", "synthetic-secret-one")
+        var ledger = ChromiumSwitchCookieLedger(webKit: [first.key: ChromiumSwitchCookieLedger.fingerprint(first)],
+                                                chromium: [first.key: ChromiumSwitchCookieLedger.fingerprint(first)])
+        try disk.write(ledger)
+
+        let rotated = cookie("sid", "synthetic-secret-two")
+        let print = ChromiumSwitchCookieLedger.fingerprint(rotated)
+        ledger.webKit[rotated.key] = print
+        ledger.chromium[rotated.key] = print
+        try disk.write(ledger)
+
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(first.value))
+        #expect(!String(decoding: try Data(contentsOf: disk.journal), as: UTF8.self).contains(rotated.value))
+        #expect((try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        #expect((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect((try FileManager.default.attributesOfItem(atPath: disk.journal.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @MainActor @Test func concurrentSaveAndQuitCompactLandFinalStateInBase() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("ledger.json")
+        let disk = ChromiumLedgerDisk(base: file)
+        final class Box: @unchecked Sendable {
+            var ledger = ChromiumSwitchCookieLedger(webKit: ["k1": "v1"], chromium: ["k1": "v1"])
+        }
+        let box = Box()
+        try disk.write(box.ledger)
+
+        let writer = ChromiumLedgerWriter(disk: disk) { box.ledger }
+        box.ledger.webKit["k1"] = "v2"
+        writer.edited()
+        let first = Task { @MainActor in try await writer.save() }
+        box.ledger.webKit["k2"] = "v3"
+        writer.edited()
+        try await writer.save(compact: true)
+        try await first.value
+
+        #expect(!writer.owed)
+        #expect(!FileManager.default.fileExists(atPath: disk.journal.path))
+        let onDisk = try JSONDecoder().decode(ChromiumSwitchCookieLedger.self, from: Data(contentsOf: file))
+        #expect(onDisk == box.ledger)
     }
 }
