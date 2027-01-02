@@ -1977,6 +1977,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     func clearHistory(on corner: Toaster? = nil) {
         history.forget()
+        if windowPurpose == .normal {
+            ClosedArchive.clearAll()
+            forgetRecentlyClosed()
+            for browser in BrowserWindows.shared.normalBrowsers where browser !== self {
+                browser.forgetRecentlyClosed()
+            }
+        }
         Diary.shared.forgetEverything()
         // What agents found in the places you go, snippets of mail and
         // drafts among it, goes with the record of going there.
@@ -2751,6 +2758,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// and the History menu can offer them by name.
     private(set) var ghosts: [Ghost] = [] {
         willSet { relay.send(\.ghosts, newValue) }
+        didSet {
+            if windowPurpose == .normal { ClosedArchive.write(ghosts, windowID: windowID) }
+        }
     }
     /// The closed tabs whose last frame is kept for ⇧⌘T (PageStills, under
     /// the ghost's id), newest last.
@@ -2778,12 +2788,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     @ObservationIgnored var undoing = false
 
     struct Ghost: Identifiable, Equatable {
-        let id = UUID()
+        let id: UUID
         let url: URL
         let title: String
         let index: Int
         /// When it was closed: ⇧⌘T brings back a window closed after it.
-        let at = Date()
+        let at: Date
         /// Shared by the tabs closed together, so ⌘⇧T brings them back
         /// together.
         var batch: UUID?
@@ -2800,10 +2810,75 @@ final class Browser: NSObject, ObservableObject, Relaying {
         /// back with Back still going back; nil starts from the address.
         var history: Any? = nil
 
+        init(url: URL, title: String, index: Int, batch: UUID? = nil, nest: Nest? = nil,
+             kept: Bool = false, keptAt: Int? = nil, history: Any? = nil,
+             id: UUID = UUID(), at: Date = Date()) {
+            self.id = id
+            self.url = url
+            self.title = title
+            self.index = index
+            self.batch = batch
+            self.nest = nest
+            self.kept = kept
+            self.keptAt = keptAt
+            self.history = history
+            self.at = at
+        }
+
         var label: String { title.isEmpty ? Address.pretty(url) : title }
 
         static func == (a: Ghost, b: Ghost) -> Bool {
             a.id == b.id && a.batch == b.batch && a.nest === b.nest && a.kept == b.kept
+        }
+    }
+
+    /// Closed pages survive quitting. Only stable page details are kept;
+    /// process-owned history and folder objects cannot outlive this browser.
+    private enum ClosedArchive {
+        struct Entry: Codable {
+            let id: UUID
+            let url: String
+            let title: String
+            let index: Int
+            let at: Date
+            let batch: UUID?
+        }
+
+        static func file(windowID: UUID?) -> URL {
+            Store.file("recently-closed\(windowID.map { "-\($0.uuidString)" } ?? "").json")
+        }
+
+        static func read(windowID: UUID?) -> [Ghost] {
+            guard let data = try? Data(contentsOf: file(windowID: windowID)),
+                  let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+            return entries.compactMap { entry in
+                guard let url = URL(string: entry.url), url.scheme == "http" || url.scheme == "https" else { return nil }
+                return Ghost(url: url, title: entry.title, index: entry.index,
+                             batch: entry.batch, id: entry.id, at: entry.at)
+            }
+        }
+
+        static func write(_ ghosts: [Ghost], windowID: UUID?) {
+            let file = file(windowID: windowID)
+            guard !ghosts.isEmpty else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            let entries = ghosts.map {
+                Entry(id: $0.id, url: $0.url.absoluteString, title: $0.title,
+                      index: $0.index, at: $0.at, batch: $0.batch)
+            }
+            guard let data = try? JSONEncoder().encode(entries) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+        }
+
+        static func clearAll() {
+            let folder = file(windowID: nil).deletingLastPathComponent()
+            guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+            for file in files where file.lastPathComponent.hasPrefix("recently-closed") && file.pathExtension == "json" {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
     }
 
@@ -2994,6 +3069,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // Browser uses AppKit even when made before an application window,
         // as in a tool test. Do not depend on another test creating NSApp.
         _ = NSApplication.shared
+        if purpose == .normal { ghosts = ClosedArchive.read(windowID: windowID) }
         keySky.across = { [unowned prefs] in !prefs.sidebar }
         History.anyIndexReady.sink { [weak self] ready in
             guard let self, self.history === ready else { return }
@@ -5458,6 +5534,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
         ghosts = list
         tidied.removeAll { kept in clearedEmptyFolders[kept] == nil && !ghosts.contains { $0.batch == kept } }
     }
+
+    /// Clearing history also clears the persisted reopen list.
+    private func forgetRecentlyClosed() { keepGhosts([]) }
 
     /// Dragged from one place in the row to another.
     func move(_ tab: Tab, to index: Int) {

@@ -184,6 +184,7 @@ struct NativeSetting {
             EnergySaver.current = choice
         },
         flag("experimental-switcher-strip", "Recent Tabs Over the Page (Ctrl-Tab row)", key: SwitcherStrip.key, default: false),
+        flag("sidebar-search", "Replace the sidebar + button with Search", key: SidebarSearchMenu.key, default: false),
         stored("switcher-reach", "Recent tabs come from every space or this space", ["type": "string", "enum": SwitchReach.allCases.map(\.rawValue)],
                read: { .string(SwitchReach.current.rawValue) }) { value in
             guard case .string(let raw) = value, SwitchReach(rawValue: raw) != nil else { throw NativeFailure("invalid_arguments", "Unknown reach") }

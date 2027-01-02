@@ -561,7 +561,7 @@ enum Shortcut {
         case translatePage
         case hide, zoomIn, zoomOut, actualSize, print, inspector, console, inspectElement
         case peekTab, peekSplit, peekClose
-        case sidebarTabs, column, closeChat, moveToProject, bookmarksBar, addressBar, extensions, history, downloads, bookmarks, passwords, settings
+        case sidebarTabs, sidebarSearch, column, closeChat, moveToProject, bookmarksBar, addressBar, extensions, history, downloads, bookmarks, passwords, settings
         case snippets
         case clipboard, emoji, autofill, chats, routines, boostStore, now, purchases
         case mail
@@ -794,6 +794,7 @@ enum Shortcut {
             Item(.showYab, "Bring Yab to the front from any app", "brings Yab to the front", nil),
             Item(.smallSpace, "Open a small window in another space", "opens another space", k("o", [.option, .command])),
             Item(.sidebarTabs, "Tabs in a sidebar", "puts the tabs in a sidebar", k("s", [.shift, .command])),
+            Item(.sidebarSearch, "Search tabs and sidebar items", "opens sidebar search", k("f", [.shift, .command])),
             Item(.column, "Show or hide the sidebar or the tab bar", "shows or hides the sidebar or the tab bar", k("s")),
             Item(.closeChat, "Show or hide the chat column", "shows or hides the chat", Hotkey("esc", .shift)),
             // Raycast's is ⌃⌘M, which is Mute Call here.
@@ -1024,7 +1025,7 @@ enum Shortcut {
     /// ⌘← and ⌘→ stay first, but only outside text, where they move the
     /// caret (ContentView.perform).
     static let first: Set<Action> = [
-        .column, .back, .forward,
+        .column, .sidebarSearch, .back, .forward,
         .newWindow, .closeWindow, .newTab, .newTabInFolder, .reopen, .privateTab, .closeTab, .closeOthers, .closeBefore, .closeAfter, .nextTab, .previousTab, .recentTab, .recentTabReverse, .openAddress, .pasteAndGo, .copyAddress, .copyMarkdownLink,
         .backArrow, .forwardArrow, .reload, .stopLoading, .hardReload, .fillForm, .closeChat, .reader, .inspector, .console, .inspectElement, .devMode, .devSheet, .measure, .capture,
         .sendFeedback, .nextSpace, .previousSpace,
@@ -1068,7 +1069,7 @@ enum Shortcut {
         .console: "JavaScript Console", .inspectElement: "Inspect Element", .devMode: "Developer Mode", .devSheet: "Errors and Network", .measure: "Measure", .jsonView: "Show JSON as Text", .capture: "Capture…",
         .peekTab: "Open Peek as Tab", .peekSplit: "Open Peek in Split View",
         .peekClose: "Close Peek",
-        .sidebarTabs: "Show Tabs in Sidebar", .column: "Hide Sidebar", .closeChat: "Hide Chat", .moveToProject: "Move to Project\u{2026}", .bookmarksBar: "Show Bookmarks Bar",
+        .sidebarTabs: "Show Tabs in Sidebar", .sidebarSearch: "Search Sidebar", .column: "Hide Sidebar", .closeChat: "Hide Chat", .moveToProject: "Move to Project\u{2026}", .bookmarksBar: "Show Bookmarks Bar",
         .addressBar: "Show Address Bar", .extensions: "Site Controls", .history: "Search History",
         .downloads: "Search Downloads", .bookmarks: "Show Bookmarks", .passwords: "Passwords", .settings: "Settings…", .mail: "Mail",
         .agentStop: "Stop Agent",

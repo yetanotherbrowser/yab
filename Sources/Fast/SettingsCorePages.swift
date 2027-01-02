@@ -238,6 +238,7 @@ struct AppearancePage: View {
     @ObservedObject var model: SettingsModel
     /// Window's "A color" just picked: Look opens on it, as Arc's (#459).
     @State private var lookAsked = false
+    @AppStorage(SidebarSearchMenu.key, store: Store.settings) private var searchFromSidebar = false
 
     var body: some View {
         Section {
@@ -286,6 +287,8 @@ struct AppearancePage: View {
             .settingsAnchor("sidebar")
             SettingsSwitch("Show sidebar button", isOn: $prefs.sidebarButton)
                 .settingsAnchor("sidebar-button")
+            SettingsSwitch("Replace the sidebar + button with Search", isOn: $searchFromSidebar)
+                .settingsAnchor("sidebar-search")
             MenuRow("Tab icons", options: [("Letters", Glyph.letters), ("Site icons", Glyph.icons)], selection: $prefs.glyph)
                 .settingsAnchor("tab-icons")
             MenuRow("Spaces", options: [("Emoji", false), ("Dots", true)], selection: $prefs.spaceDots)

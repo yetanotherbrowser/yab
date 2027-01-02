@@ -23,6 +23,13 @@ protocol ActionMenuContent {
     var menuChanges: AnyPublisher<Void, Never> { get }
 }
 
+/// A submenu can supply a bounded view of its rows normally, then add its
+/// full searchable set only while the parent menu has a query.
+@MainActor
+protocol ActionMenuSearchContent {
+    func searchItems(matching query: String) -> [NSMenuItem]
+}
+
 @MainActor
 protocol ActionMenuItemContent {
     var menuDetail: String? { get }
@@ -54,6 +61,7 @@ final class ActionMenuList: ObservableObject {
         let keys: String
         let enabled: Bool
         let checked: Bool
+        let heading: Bool
         /// The menu it is in, and where, to perform it.
         let menu: NSMenu
         private let sourceItem: NSMenuItem?
@@ -78,6 +86,7 @@ final class ActionMenuList: ObservableObject {
             self.menu = menu
             let items = menu.items
             sourceItem = items.indices.contains(index) ? items[index] : nil
+            heading = sourceItem?.tag == ActionMenu.headingTag
             self.submenu = submenu
             self.from = from
             self.boundary = boundary
@@ -213,7 +222,7 @@ final class ActionMenuList: ObservableObject {
             let keys = (line.keys as NSString).size(withAttributes: [.font: font]).width
             let tail: CGFloat
             if line.checked { tail = 14 }
-            else if line.submenu != nil { tail = 12 }
+            else if line.submenu != nil { tail = 12 + (line.keys.isEmpty ? 0 : keys + MenuMetrics.iconGap) }
             else if !line.keys.isEmpty { tail = keys }
             else { tail = ((line.from ?? "") as NSString).size(withAttributes: [.font: font]).width }
             // The rendered columns only: no hidden Option actions or spare width.
@@ -260,6 +269,7 @@ final class ActionMenuList: ObservableObject {
             }
         } else {
             var candidates: [Line] = []
+            var providerMatches = Set<String>()
             func collect(_ source: NSMenu, from: String? = nil, mark: NSImage? = nil) {
                 source.update()
                 _ = ActionMenu.prepare(source)
@@ -267,10 +277,18 @@ final class ActionMenuList: ObservableObject {
                     candidates.append(line)
                     if let submenu = line.submenu { collect(submenu, from: line.title, mark: line.image) }
                 }
+                if let content = source as? ActionMenuSearchContent {
+                    let matches = NSMenu()
+                    let items = content.searchItems(matching: query)
+                    providerMatches.formUnion(items.map { "\(from ?? "")\u{0}\($0.title)\u{0}\($0.toolTip ?? "")" })
+                    matches.items = items
+                    for line in Self.lines(of: matches, from: from, mark: mark) { candidates.append(line) }
+                }
             }
             collect(menu, mark: mark)
             if compact, let extra = Self.extras(menu) { collect(extra) }
             var seen = Set<String>()
+            var seenHistoryURLs = Set<String>()
             lines = candidates.compactMap { line -> Line? in
                 let name = line.title.replacingOccurrences(of: "Copy URL", with: "Copy Link")
                     .replacingOccurrences(of: "Close Tab", with: "Close")
@@ -279,8 +297,14 @@ final class ActionMenuList: ObservableObject {
                 let parent = line.from == "Move to Folder" ? "Folder"
                     : line.from == "Move to Space" ? "Space" : line.from ?? ""
                 let identity = name + "\u{0}" + parent
-                guard (!compact || seen.insert(identity).inserted),
-                      let score = Self.score(line.name + (line.detail.map { " " + $0 } ?? ""), query) else { return nil }
+                let searchable = line.name + (line.detail.map { " " + $0 } ?? "")
+                    + " " + (line.item?.toolTip ?? "")
+                let historyURL = line.from == "History" ? line.item?.toolTip : nil
+                let providerKey = "\(line.from ?? "")\u{0}\(line.title)\u{0}\(line.item?.toolTip ?? "")"
+                guard let score = Self.score(searchable, query) ?? (providerMatches.contains(providerKey) ? 0 : nil) else { return nil }
+                if let historyURL, seenHistoryURLs.contains(historyURL) { return nil }
+                guard !compact || seen.insert(identity).inserted else { return nil }
+                if let historyURL { seenHistoryURLs.insert(historyURL) }
                 var found = line
                 found.score = score - (line.from == nil ? 0 : 1)
                 return found
@@ -677,21 +701,23 @@ struct ActionMenuView: View {
         return HStack(spacing: MenuMetrics.iconGap) {
             // A line with no mark keeps the marks' column, so every title
             // starts in one place, as the Mac's own menus have them.
-            Group {
-                if let emoji = line.emoji {
-                    Text(emoji).font(.system(size: 13))
-                } else if let image = line.image {
-                    Image(nsImage: image)
-                        .renderingMode(image.isTemplate ? .template : .original)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .foregroundStyle(ink)
-                } else {
-                    Color.clear
+            if !line.heading {
+                Group {
+                    if let emoji = line.emoji {
+                        Text(emoji).font(.system(size: 13))
+                    } else if let image = line.image {
+                        Image(nsImage: image)
+                            .renderingMode(image.isTemplate ? .template : .original)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .foregroundStyle(ink)
+                    } else {
+                        Color.clear
+                    }
                 }
+                .frame(width: MenuMetrics.mark, height: MenuMetrics.mark)
             }
-            .frame(width: MenuMetrics.mark, height: MenuMetrics.mark)
             Text(line.name)
                 .foregroundStyle(ink)
                 .lineLimit(1)
@@ -709,18 +735,21 @@ struct ActionMenuView: View {
             // Its own keys; a submenu's line shows where it goes.
             if line.checked {
                 Symbol("checkmark", size: 10, weight: .semibold, side: 14).foregroundStyle(ink)
-            } else if line.submenu != nil {
-                Symbol("chevron.right", size: 9, weight: .semibold, side: 12).foregroundStyle(Palette.muted)
-            } else if !line.keys.isEmpty {
-                Text(line.keys).font(.system(size: 13)).foregroundStyle(Palette.muted)
-                    .fixedSize()
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                        list.keyFrames[line.id] = frame
-                    }
-            } else if let from = line.from {
+            } else {
+                if !line.keys.isEmpty {
+                    Text(line.keys).font(.system(size: 13)).foregroundStyle(Palette.muted)
+                        .fixedSize()
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                            list.keyFrames[line.id] = frame
+                        }
+                }
+                if line.submenu != nil {
+                    Symbol("chevron.right", size: 9, weight: .semibold, side: 12).foregroundStyle(Palette.muted)
+                } else if line.keys.isEmpty, let from = line.from {
                 Text(from)
                     .foregroundStyle(Palette.muted)
                     .lineLimit(1)
+                }
             }
         }
         .font(.system(size: MenuMetrics.words))
@@ -843,6 +872,7 @@ struct ActionMenuStack: View {
 @MainActor
 enum ActionMenu {
     static let tabSearchActions = "__yab_tab_search_actions__"
+    static let headingTag = 0x5EAD
 
     static func isTab(_ menu: NSMenu) -> Bool {
         menu.items.contains { $0.title == tabSearchActions }

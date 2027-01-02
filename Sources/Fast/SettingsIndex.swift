@@ -238,6 +238,8 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "tabs in a sidebar top vertical horizontal left right column side bar layout off"),
         SettingsItem(id: "sidebar-button", page: .appearance, title: "Show sidebar button",
                      words: "hide show sidebar toggle button toolbar narrow reload overflow"),
+        SettingsItem(id: "sidebar-search", page: .appearance, title: "Replace the sidebar + button with Search",
+                     words: "replace plus search open tabs recently closed chats history bookmarks sidebar"),
         SettingsItem(id: "tab-icons", page: .appearance, title: "Tab icons",
                      words: "letter favicon site icon glyph pinned"),
         SettingsItem(id: "space-dots", page: .appearance, title: "Spaces",

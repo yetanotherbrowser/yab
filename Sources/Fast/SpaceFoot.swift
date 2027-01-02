@@ -124,6 +124,7 @@ struct SideFoot: View {
     @ObservedObject var browser: Browser
     @ObservedObject var prefs: Preferences
     @ObservedObject var hoard: Hoard
+    @AppStorage(SidebarSearchMenu.key, store: Store.settings) private var searchFromSidebar = false
 
     var body: some View {
         tabsFoot
@@ -177,7 +178,16 @@ struct SideFoot: View {
     /// in its place while there is something to say.
     private var corner: some View {
         UpdateOrCapsule(browser: browser, calls: browser.calls) {
-            FootPlus(browser: browser)
+            if searchFromSidebar {
+                SidebarSearchButton(browser: browser)
+            } else {
+                FootPlus(browser: browser)
+            }
+        }
+        .background {
+            if searchFromSidebar {
+                SidebarSearchAnchor(box: nil, id: SidebarSearchMenu.fallbackAnchorID)
+            }
         }
     }
 }

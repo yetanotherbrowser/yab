@@ -3191,6 +3191,8 @@ struct ContentView: View {
                 if browser.prefs.sidebar, event.isARepeat { return true }
                 browser.toggleColumn()
             }
+        case .sidebarSearch:
+            return SidebarSearchMenu.present(browser)
         case .bookmarksBar: browser.toggleBookmarkBar()
         case .addressBar: browser.prefs.addressBar.toggle()
         case .extensions: browser.toggleExtensions()
