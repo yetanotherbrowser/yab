@@ -818,7 +818,7 @@ struct AgentAskCard: View {
     /// face is laid out under the others, so it never changes width.
     private func yesButton(_ yes: AgentPermit.Answer) -> some View {
         let keys = permit.weighty ? confirmation.keys?.text : "\u{23CE}"
-        let goingWords = AgentPermit.going(yes.title)
+        let goingWords = permit.going(yes)
         return Button { if !going { actions.yes(yes.user) } } label: {
             ZStack {
                 labeled(yes.title, key: keys).opacity(going ? 0 : 1)

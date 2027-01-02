@@ -385,7 +385,7 @@ struct AgentPlaque: View {
                     } label: {
                         HStack(spacing: 6) {
                             if going { SendingArc() }
-                            MorphWords(failed ? "Try Again" : going ? AgentPermit.going(yes.title) : yes.title)
+                            MorphWords(failed ? "Try Again" : going ? permit.going(yes) : yes.title)
                             if !going, last, failed ? sending?.retry != nil : true,
                                let key = permit.weighty ? confirmation.keys?.text : "⏎", keysReach {
                                 KeyGlyphs(keys: key, size: size.wordSize, tint: nil, rest: 0.6)

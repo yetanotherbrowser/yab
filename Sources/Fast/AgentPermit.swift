@@ -520,21 +520,14 @@ extension AgentPermit {
         }
     }
 
-    /// The yes while it goes, the same word going on: "Send", "Sending".
-    static func going(_ title: String) -> String {
-        let word = title.split(separator: " ").first.map(String.init) ?? title
-        let rest = title.dropFirst(word.count)
-        let lower = word.lowercased()
-        let doubled: Set = ["submit", "ship", "drop", "plan"]
-        let ing: String
-        if doubled.contains(lower) {
-            ing = word + String(word.last!) + "ing"
-        } else if lower.hasSuffix("e"), !lower.hasSuffix("ee"), lower.count > 2 {
-            ing = word.dropLast() + "ing"
-        } else {
-            ing = word + "ing"
+    /// The yes while it goes: "Send", "Sending". A press has the page's
+    /// words, in the page's language; a name to sign in with stays a name.
+    func going(_ yes: Answer) -> String {
+        switch kind {
+        case .press: return GoingWords.page(yes.title)
+        case .signIn where yes.title == yes.user: return yes.title
+        default: return GoingWords.english(yes.title)
         }
-        return ing + rest
     }
 }
 
@@ -676,6 +669,7 @@ extension AgentPage {
     // The same last steps as other languages label them, most of yab's
     // people's: German, French, Spanish, Portuguese, Italian. \\b
     // knows only ASCII letters, so the word ends where no letter follows.
+    // Each also has its words for while it runs in GoingWords.
     const foreign = /^(senden|absenden|veröffentlichen|bezahlen|jetzt (kaufen|bezahlen)|kaufen|bestellen|zahlungspflichtig bestellen|überweisen|spenden|löschen|endgültig löschen|envoyer|publier|payer|acheter|commander|valider (la|ma) commande|confirmer (le paiement|la commande)|faire un don|supprimer|enviar|publicar|pagar|comprar|realizar pedido|finalizar (compra|pedido)|confirmar (pago|pagamento|pedido|compra)|donar|doar|eliminar|excluir|borrar|invia|pubblica|paga|acquista|ordina|conferma (pagamento|ordine|acquisto)|dona|elimina)(?![\\p{L}\\p{N}])/iu;
     // A form that takes a card: whatever sends it pays, however it is
     // labeled, Continue or Next included. The fields a card is typed
