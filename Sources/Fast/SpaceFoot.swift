@@ -604,6 +604,24 @@ enum FootPlusMenu {
             browser.folderBook.unfoldSpace()
             browser.newEmptyFolder()
         }
+        let liveFolder = NSMenuItem(title: "New Live Folder", action: nil, keyEquivalent: "")
+        MenuMark.put("yab.folder.refresh", on: liveFolder)
+        let liveSources = NSMenu(title: "New Live Folder")
+        liveSources.autoenablesItems = false
+        if browser.prefs.usesLiveFolders {
+            for source in LiveSource.all.filter({ LiveGitService.of($0.id) == nil && $0.id != "feed" && $0.id != "github.search" }) {
+                liveSources.addItem(PageMenuItem(source.title) {
+                    browser.folderBook.unfoldSpace()
+                    LiveFolders.shared.make(source.id, in: browser)
+                })
+            }
+        } else {
+            let turnOn = PageMenuItem("Turn On Live Folders…") { SettingsWindow.shared.show(.liveFolders, for: browser) }
+            MenuMark.put("yab.folder.refresh", on: turnOn)
+            liveSources.addItem(turnOn)
+        }
+        liveFolder.submenu = liveSources
+        menu.addItem(liveFolder)
         menu.addItem(.separator())
         let tab = browser.active
         // For the site in front, or, with none, for the one the words name:
