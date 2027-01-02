@@ -72,7 +72,9 @@ enum PageSave {
             web.createWebArchiveData { result in
                 MainActor.assumeIsolated {
                     switch result {
-                    case .success(let data): write(data)
+                    case .success(let data):
+                        guard let told = withoutHiddenSites(data) else { return done(.failure(Failure("Couldn’t leave out what the page holds of a site hidden from AI"))) }
+                        write(told)
                     case .failure(let error): done(.failure(error))
                     }
                 }
@@ -110,6 +112,25 @@ enum PageSave {
                 }
             }
         }
+    }
+
+    /// A web archive without what it holds of sites hidden from AI
+    /// (HiddenSites): their frames, and their files the page uses. Nil for
+    /// one that can't be read, while there are such sites.
+    nonisolated static func withoutHiddenSites(_ archive: Data) -> Data? {
+        guard !AIUse.hiddenSites.isEmpty else { return archive }
+        func hidden(_ resource: Any?) -> Bool {
+            AIUse.hidesSite(of: ((resource as? [String: Any])?["WebResourceURL"] as? String).flatMap(URL.init(string:)))
+        }
+        func kept(_ page: [String: Any]) -> [String: Any]? {
+            guard !hidden(page["WebMainResource"]) else { return nil }
+            var page = page
+            if let files = page["WebSubresources"] as? [Any] { page["WebSubresources"] = files.filter { !hidden($0) } }
+            if let frames = page["WebSubframeArchives"] as? [[String: Any]] { page["WebSubframeArchives"] = frames.compactMap(kept) }
+            return page
+        }
+        guard let page = try? PropertyListSerialization.propertyList(from: archive, format: nil) as? [String: Any], let told = kept(page) else { return nil }
+        return try? PropertyListSerialization.data(fromPropertyList: told, format: .binary, options: 0)
     }
 
     /// Chromium's printed pages are sheets, not one long page: the document

@@ -362,7 +362,10 @@ final class LinkCard {
                 displayedGeneration = generation
                 draw()
                 async let picture: Void = loadImage(page, url: loader.page.address ?? point.url, store: point.source.store, generation: generation)
-                if model.phase != "unavailable" {
+                // Otherwise the card keeps its title and picture.
+                // Nor of a page on a site hidden from AI, whoever links to it.
+                if model.phase != "unavailable", AIUse.allows(.background, for: point.source),
+                   !AIUse.hidesSite(of: point.url), !AIUse.hidesSite(of: loader.page.address) {
                     await LinkSummary.preview(page, cloud: !point.source.shy) { [weak self] preview in
                         guard let self, self.serial == generation, !Task.isCancelled else { return }
                         self.model.preview = preview

@@ -179,6 +179,28 @@ import WebKit
         }
     }
 
+    /// Its pages on a site hidden from AI are not listed, and in a space
+    /// hidden since it began it reads nothing more.
+    @Test func whatIsHiddenFromAIIsHiddenFromThePhonesTaskToo() async throws {
+        try await withOwned { owned in
+            try await owned.start()
+            let server = try HiddenSitesReachTests.Origin(); defer { server.stop() }
+            for url in [server.url("/open"), server.hidden("/open")] {
+                let opened = await owned.call("open", ["url": url])
+                #expect(opened["error"] == nil, "\(opened)")
+            }
+            await HiddenSitesTests.hiding(["localhost"]) {
+                let told = "\(await owned.call("agent-tabs"))"
+                #expect(told.contains("127.0.0.1") && !told.contains("localhost"), "\(told)")
+            }
+            #expect("\(await owned.call("agent-tabs"))".contains("localhost"))
+            await HiddenSitesReachTests.hidingSpace(Space.firstID) {
+                let told = await owned.call("agent-tabs")
+                #expect(told["error"] as? String == RemoteTaskBoundary.unavailable, "\(told)")
+            }
+        }
+    }
+
     @Test func revokedPhoneChangedAccountAndStoppedCoordinatorCannotReadOrPublishALateCallback() async throws {
         try await withOwned { owned in
             try await owned.start()

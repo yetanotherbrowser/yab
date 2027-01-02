@@ -59,7 +59,10 @@ final class RemoteReadPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let allowed = current() && Self.permits(action.request, download: action.shouldPerformDownload,
                                                 newWindow: action.targetFrame == nil)
         if !allowed { refused("This iPhone task can only read HTTP pages. The navigation was refused.") }
-        decisionHandler(allowed ? .allow : .cancel)
+        // Nor on to a site hidden from AI, by a link or a redirect.
+        let hidden = allowed && action.targetFrame?.isMainFrame != false && AIUse.hidesSite(of: action.request.url)
+        if hidden { refused(HiddenFromAI.site.line + " The navigation was refused.") }
+        decisionHandler(allowed && !hidden ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,

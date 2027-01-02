@@ -15,6 +15,7 @@ extension Command {
         case .showSiteButtons: .hideSiteButtons
         case .allowSiteSleep: .keepSiteAwake
         case .unmuteSite: .muteSite
+        case .showSiteToAI: .hideSiteFromAI
         case .hideChat: .showChat
         case .showSiteURL: .showFullURL
         case .exitFullScreen: .fullScreen

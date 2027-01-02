@@ -96,12 +96,13 @@ extension FileShelf {
 
     /// What Files lists, newest first, kept to `from` (downloaded, mail,
     /// sent) and to the words, which are looked for in the names, where
-    /// each came from and the words inside.
+    /// each came from and the words inside. Nothing that came from a site
+    /// hidden from AI, or was given to one.
     func search(_ query: String, from: String?, loot: [Keep], mail: Bool, limit: Int) -> [Hit] {
         let terms = query.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
         var all: [Hit] = []
         if from == nil || from == "downloaded" {
-            for keep in loot {
+            for keep in loot where !keep.onHiddenSite {
                 let source = "Downloaded from " + (keep.page?.host() ?? keep.from) + (keep.pageTitle.map { " · " + $0 } ?? "")
                 all.append(Hit(id: keep.path, name: keep.name, source: source, date: keep.date,
                                size: Int(keep.stillThere ? PlacePreview.size(keep.path) : 0), path: keep.stillThere ? keep.path : nil, line: nil))
@@ -115,7 +116,8 @@ extension FileShelf {
             }
         }
         if from == nil || from == "sent" {
-            for one in sentFiles { all.append(Hit(id: one.path ?? one.id, name: one.name, source: one.said, date: one.date, size: one.size, path: one.path, line: nil)) }
+            let kept = Set(loot.filter(\.onHiddenSite).map(\.path))
+            for one in sentFiles where !one.toHiddenSite && !kept.contains(one.path ?? "") { all.append(Hit(id: one.path ?? one.id, name: one.name, source: one.said, date: one.date, size: one.size, path: one.path, line: nil)) }
         }
         var out: [Hit] = []
         for hit in all.sorted(by: { $0.date > $1.date }) {
@@ -162,15 +164,15 @@ extension FileShelf {
     }
 
     /// A file of Files by its id or path, on this Mac: a mail's fetched
-    /// first. Nil for anything Files doesn't list.
+    /// first. Nil for anything Files doesn't list, or doesn't to an agent.
     func locate(_ id: String, loot: [Keep]) async -> (URL, String)? {
         if let one = mail.first(where: { $0.id == id || $0.path == id }) {
             guard let url = await fetch(one) else { return nil }
             return (url, one.name)
         }
         let path = (id as NSString).expandingTildeInPath
-        if let keep = loot.first(where: { $0.path == path }), keep.stillThere { return (keep.url, keep.name) }
-        if let one = uploads.first(where: { $0.path == path }), FileManager.default.fileExists(atPath: path) {
+        if let keep = loot.first(where: { $0.path == path }), keep.stillThere { return keep.onHiddenSite ? nil : (keep.url, keep.name) }
+        if let one = uploads.first(where: { $0.path == path && !AIUse.hidesSite(host: $0.host) }), FileManager.default.fileExists(atPath: path) {
             return (URL(fileURLWithPath: path), one.name)
         }
         return nil

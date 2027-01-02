@@ -908,12 +908,14 @@ enum Vault {
         // Without it, a guess: the last two labels, three under a country's
         // own second level.
         guard labels.count > 2 else { return name }
-        let seconds: Set<String> = ["co", "com", "org", "net", "gov", "gouv", "ac", "edu", "asso", "or", "ne"]
-        if seconds.contains(labels[labels.count - 2]), labels[labels.count - 1].count == 2 {
+        if countrySeconds.contains(labels[labels.count - 2]), labels[labels.count - 1].count == 2 {
             return labels.suffix(3).joined(separator: ".")
         }
         return labels.suffix(2).joined(separator: ".")
     }
+
+    /// The names a country's own second level goes by, "co" in co.uk.
+    nonisolated static let countrySeconds: Set<String> = ["co", "com", "org", "net", "gov", "gouv", "ac", "edu", "asso", "or", "ne"]
 
     /// WebKit's own test for a public suffix, from the list macOS keeps.
     /// Private to CFNetwork, and looked up rather than linked, so a macOS

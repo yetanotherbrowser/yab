@@ -10,7 +10,9 @@ enum BoostTools {
         guard let owner = Agents.shared.session(session), !owner.textOnly, owner.profile != "context_explorer" else { return [] }
         let hosts = Set(Agents.shared.tabs(of: owner).compactMap { $0.address?.host })
         return Boosts.shared.records.filter { record in Agents.shared.tabs(of: owner).contains { Boosts.shared.isEnabled(record.id, in: AddonProfiles.of($0)) } }.flatMap { record -> [(BoostPackage, BoostPlugin.Tool)] in
-            guard let package = Boosts.shared.packages[record.id], package.sites.contains(where: { hosts.contains($0) || owner.prompt.contains($0) }) else { return [] }
+            guard let package = Boosts.shared.packages[record.id], package.sites.contains(where: { hosts.contains($0) || owner.prompt.contains($0) }),
+                  // A tool opens its site by itself: none for one hidden from AI.
+                  !package.sites.contains(where: HiddenSites.names) else { return [] }
             return package.plugin.tools.map { (package, $0) }
         }
     }

@@ -41,6 +41,7 @@ import Testing
         let earlier = UUID().uuidString.lowercased()
         #expect(SyncCenter.taskRefusal(request, epoch: earlier, hasSpace: true, now: now)?.contains("restarted") == true)
         #expect(SyncCenter.taskRefusal(request, epoch: SyncCenter.taskEpoch, hasSpace: false, now: now) == "That space isn't on your Mac.")
+        #expect(SyncCenter.taskRefusal(request, epoch: SyncCenter.taskEpoch, hasSpace: true, hidden: true, now: now) == "That space is hidden from AI on your Mac.")
         let late = now.addingTimeInterval(SyncCenter.taskLifetime + 1)
         #expect(SyncCenter.taskRefusal(request, epoch: SyncCenter.taskEpoch, hasSpace: true, now: late)?.contains("too late") == true)
     }

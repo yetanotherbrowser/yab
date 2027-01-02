@@ -89,6 +89,11 @@ final class BoostAPI {
               Boosts.shared.trials[tab.id]?.package.id != id else {
             throw BoostPackage.Invalid("This API needs a kept, enabled plugin and its declared permission on an allowed page.")
         }
+        // A plugin on a page in a space or on a site hidden from AI asks no
+        // model and starts no task there.
+        if ["ask", "summarize", "task"].contains(method), let why = browser.whyHiddenFromAI(tab), why.chosen {
+            throw BoostPackage.Invalid(why.line)
+        }
         guard active[id, default: 0] < 2 else { throw BoostPackage.Invalid("Two plugin requests are already running. Wait for one to finish.") }
         active[id, default: 0] += 1
         defer { active[id, default: 0] -= 1 }
@@ -212,6 +217,7 @@ final class BoostAPI {
         case "summarize":
             guard let address = args["url"] as? String, let target = URL(string: address), package.sites.contains(target.host ?? ""), target.user == nil, target.password == nil,
                   ["http", "https"].contains(target.scheme ?? "") else { throw BoostPackage.Invalid("Summaries must stay on the plugin's site.") }
+            guard !AIUse.hidesSite(of: target) else { throw BoostPackage.Invalid(HiddenFromAI.site.line) }
             let response = try await LiveReader.get(target, accept: "text/html", store: tab.store, redirects: false)
             guard response.status == 200, response.data.count <= 2_000_000 else { throw BoostPackage.Invalid("The summary source failed, redirected or was too large.") }
             let page = LinkSummary.read(String(decoding: response.data.prefix(600_000), as: UTF8.self))

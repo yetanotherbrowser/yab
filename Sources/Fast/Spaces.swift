@@ -58,6 +58,9 @@ struct Space: Codable, Identifiable, Equatable {
     /// tab of one, open or opened later, until it is let back in from any
     /// of them (Browser.toggleSiteMute). Nil for none.
     var mutedSites: [String]? = nil
+    /// Hide from AI (SpacePrivacy). This Mac's choice, not synced. Nil
+    /// for none.
+    var privacy: SpacePrivacy? = nil
     /// The engine the field searches with in it, an Engine's raw value
     /// (EngineChoice.space). Nil for Settings › Search's, the default.
     var search: String? = nil
@@ -406,6 +409,7 @@ enum Spaces {
         }
         routes = routing(saved)
         sharing = Set(saved.filter { !$0.ownSignIns }.map(\.id))
+        SpacePrivacy.take(saved)
         // Symbols from before, each its emoji, written back once; one
         // picked from the Icon tab (SpaceSymbols) stays.
         let old = { (icon: String) in !isEmoji(icon) && !SpaceSymbols.all.contains { $0.symbol == icon } }
@@ -552,6 +556,7 @@ enum Spaces {
         }
         routes = routing(spaces)
         sharing = Set(spaces.filter { !$0.ownSignIns }.map(\.id))
+        SpacePrivacy.take(spaces)
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
@@ -778,6 +783,13 @@ extension Browser {
         spaces.count > 1 && spaces.contains { $0.id == id }
     }
 
+    /// The one on screen after `id` is deleted from there: the one above
+    /// it, or below, for the top one.
+    func spaceInPlace(of id: UUID) -> UUID? {
+        guard canDeleteSpace(id), let at = spaces.firstIndex(where: { $0.id == id }) else { return nil }
+        return spaces[at > 0 ? at - 1 : 1].id
+    }
+
     /// The spaces in the order the foot, two fingers, ⌃1 to ⌃9 and a
     /// switch's direction go through them: yours, with Mail among them in
     /// its place once an account is in (MailSpaceLook.place, first until
@@ -963,11 +975,15 @@ extension Browser {
         settleShared(tabs, in: spaceID)
         let fromShowing = showsShared(spaceID), toShowing = showsShared(id)
         let pinOrder = sharedPins?.map(\.id)
+        // Nothing of an agent's goes along into a space hidden from AI.
+        let keptOut = keptOut(goingTo: id)
         // Everything the switch writes, in one transaction (`quietly`).
         quietly {
             spaceStep = forward ? 1 : -1
             pinsStayed = fromShowing && toShowing
-            let along = { (tab: Tab) in self.travels(tab) || tab.everywhere != nil && fromShowing && toShowing }
+            let along = { (tab: Tab) in
+                self.travels(tab) && !keptOut.contains { $0 === tab } || tab.everywhere != nil && fromShowing && toShowing
+            }
             let staying = tabs.filter(along)
             // Each knows the space it came from, its folder's and kept
             // place's (`home`), and is back at home there.
@@ -1429,12 +1445,11 @@ extension Browser {
             announce("Switch the other window away from this Space first", mark: "macwindow.on.rectangle", on: corner)
             return
         }
-        // The one above on screen in its place (below, for the top one), in
-        // the same beat.
+        // Another on screen in its place, in the same beat.
         if spaceID == id {
             let enabled = prefs.usesSpaces
             prefs.usesSpaces = true
-            switchSpace(to: spaces[at > 0 ? at - 1 : 1].id)
+            if let next = spaceInPlace(of: id) { switchSpace(to: next) }
             prefs.usesSpaces = enabled
         }
         // Its pages kept for ⌘⇧T, whether or not its row was ever opened.

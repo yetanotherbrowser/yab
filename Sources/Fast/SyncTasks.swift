@@ -63,7 +63,8 @@ extension SyncCenter {
                     try failTask(mapping, request: request, reason: refusal)
                     continue
                 }
-                if let reason = Self.taskRefusal(request, epoch: epoch, hasSpace: SyncTaskRead.has(space: request.space, in: browser)) {
+                if let reason = Self.taskRefusal(request, epoch: epoch, hasSpace: SyncTaskRead.has(space: request.space, in: browser),
+                                                 hidden: SyncTaskRead.hides(space: request.space, in: browser)) {
                     try failTask(mapping, request: request, reason: reason)
                     continue
                 }
@@ -88,10 +89,11 @@ extension SyncCenter {
     }
 
     /// Why a reserved task can't run here, or nil.
-    nonisolated static func taskRefusal(_ request: TaskRecords.Request, epoch: String, hasSpace: Bool, now: Date = Date()) -> String? {
+    nonisolated static func taskRefusal(_ request: TaskRecords.Request, epoch: String, hasSpace: Bool, hidden: Bool = false, now: Date = Date()) -> String? {
         if epoch != taskEpoch { return "Yab on your Mac restarted before it took this task. Send it again." }
         if now.timeIntervalSince1970 - request.created > taskLifetime { return "This task reached your Mac too late. Send it again." }
         if !hasSpace { return "That space isn't on your Mac." }
+        if hidden { return "That space is hidden from AI on your Mac." }
         return nil
     }
 

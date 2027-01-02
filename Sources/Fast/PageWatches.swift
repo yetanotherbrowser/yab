@@ -53,6 +53,18 @@ struct PageWatch: Codable, Identifiable, Equatable {
     var said: String?
 
     var active: Bool { held == nil }
+
+    /// The space it reads in: its own, or for one kept without, the one on
+    /// screen.
+    @MainActor var readIn: UUID { space ?? Spaces.current }
+
+    /// Why AI is given nothing of it: its page is on a site hidden from AI,
+    /// or it reads with the sign-ins of a space that is. Yab's reads of it
+    /// wait too, as the check is an agent's.
+    @MainActor var hiddenFromAI: HiddenFromAI? {
+        if AIUse.hidesSite(of: URL(string: url)) { return .site }
+        return AIUse.hides(readIn.uuidString) ? .space : nil
+    }
 }
 
 /// What a check made of a page.
@@ -93,14 +105,16 @@ enum PageWatchCheck {
         return "\(watch.name) is \(value) (\(watch.until))"
     }
 
-    /// The words at the end of its tab's row.
-    static func words(_ watch: PageWatch, now: Date, short: Bool = false) -> (text: String, loud: Bool)? {
+    /// The words at the end of its tab's row. `paused`: nothing reads it, as
+    /// its page or its space is hidden from AI.
+    static func words(_ watch: PageWatch, now: Date, short: Bool = false, paused: Bool = false) -> (text: String, loud: Bool)? {
         if let held = watch.held {
             guard now.timeIntervalSince(held) < shownFor, let value = watch.value else { return nil }
             return (value, true)
         }
         guard now < watch.expires else { return nil }
-        return (short ? "Watching" : "Watching: " + watch.until, false)
+        let state = paused ? "Paused" : "Watching"
+        return (short ? state : state + ": " + watch.until, false)
     }
 
     /// Whether it reads now.
@@ -181,16 +195,30 @@ final class PageWatches: ObservableObject {
         }
     }
 
-    /// The watch whose words a tab's row wears.
-    func watch(for tab: Tab) -> PageWatch? {
+    /// The watch whose words a tab's row wears; `known`, of those AI may be
+    /// told of.
+    func watch(for tab: Tab, known only: Bool = false) -> PageWatch? {
         let key = PageWatchCheck.key(tab.address)
         let now = Date()
-        return all.last { ($0.tab == tab.id || $0.url == key) && PageWatchCheck.words($0, now: now) != nil }
+        return (only ? known : all).last { ($0.tab == tab.id || $0.url == key) && PageWatchCheck.words($0, now: now) != nil }
     }
 
     // MARK: - set, change, stop
 
-    struct Trouble: Error { let said: String }
+    struct Trouble: Error {
+        let said: String
+
+        init(said: String) { self.said = said }
+
+        /// A read that found nothing, with what the page says instead; a
+        /// page hidden from AI, the refusal alone.
+        init(_ why: String, _ then: String, page: String) {
+            said = PageWatches.refusals.contains(why) ? why : "\(why). \(then): " + String(page.prefix(600))
+        }
+    }
+
+    /// What a read of a page hidden from AI comes to.
+    static let refusals = [HiddenFromAI.siteRefusal, HiddenFromAI.spaceRefusal]
 
     /// A new watch, after its check read the page once: the watch, or that
     /// it holds already (no watch then), or why it can't be.
@@ -211,7 +239,7 @@ final class PageWatches: ObservableObject {
             guard let self else { return }
             switch read {
             case .miss(let why):
-                done(.failure(Trouble(said: "\(why). Write the check again over what the page says; it reads: " + String(page.prefix(600)))))
+                done(.failure(Trouble(why, "Write the check again over what the page says; it reads", page: page)))
             case .holds:
                 done(.success((watch, read)))
             case .not(let value):
@@ -236,7 +264,7 @@ final class PageWatches: ObservableObject {
         if let tell { trial.tell = tell }
         read(trial, tab: nil) { [weak self] read, page in
             guard let self else { return }
-            if case .miss(let why) = read { done(.failure(Trouble(said: "\(why). The page reads: " + String(page.prefix(600))))); return }
+            if case .miss(let why) = read { done(.failure(Trouble(why, "The page reads", page: page))); return }
             guard let index = self.all.firstIndex(where: { $0.id == id }) else { done(.failure(Trouble(said: "no watch \(id)"))); return }
             self.all[index].check = check
             self.all[index].tell = trial.tell
@@ -248,11 +276,14 @@ final class PageWatches: ObservableObject {
         }
     }
 
+    /// By its id, or the start of one.
+    func find(_ id: String) -> PageWatch? { all.first { $0.id == id || id.count >= 3 && $0.id.hasPrefix(id) } }
+
     /// Ended by the user or the agent; nothing is said.
     @discardableResult
     func stop(_ id: String) -> PageWatch? {
-        guard let index = all.firstIndex(where: { $0.id == id || id.count >= 3 && $0.id.hasPrefix(id) }) else { return nil }
-        let gone = all.remove(at: index)
+        guard let gone = find(id) else { return nil }
+        all.removeAll { $0.id == gone.id }
         save()
         return gone
     }
@@ -267,7 +298,7 @@ final class PageWatches: ObservableObject {
         let before = all.count
         all.removeAll { $0.active ? now >= $0.expires : now.timeIntervalSince($0.held ?? now) >= PageWatchCheck.shownFor }
         if all.count != before { save() }
-        let owed = all.filter { $0.active && !reading.contains($0.id) && (force || PageWatchCheck.due($0, now: now)) }
+        let owed = all.filter { $0.active && $0.hiddenFromAI == nil && !reading.contains($0.id) && (force || PageWatchCheck.due($0, now: now)) }
         guard !owed.isEmpty else { done?(); return }
         let group = DispatchGroup()
         for watch in owed {
@@ -316,10 +347,13 @@ final class PageWatches: ObservableObject {
     /// an open tab of it as drawn when the fetch doesn't show the thing.
     private func read(_ watch: PageWatch, tab: Tab?, done: @escaping (WatchRead, String) -> Void) {
         guard let url = URL(string: watch.url) else { done(.miss("no address"), ""); return }
+        if let why = watch.hiddenFromAI { done(.miss(why == .site ? HiddenFromAI.siteRefusal : HiddenFromAI.spaceRefusal), ""); return }
         let check = watch.check
         let open = tab.flatMap { $0.asleep ? nil : $0 } ?? openTab(watch)
-        AgentRead.run(url, method: "GET", body: nil, type: nil, keepHTML: true, store: Spaces.store(for: watch.space ?? Spaces.current)) { got in
+        AgentRead.run(url, method: "GET", body: nil, type: nil, keepHTML: true, store: Spaces.store(for: watch.readIn), forAgent: true) { got in
             DispatchQueue.main.async {
+                // It leads to a site hidden from AI.
+                if let error = got["error"] as? String, Self.refusals.contains(error) { done(.miss(error), ""); return }
                 let status = got["status"] as? Int ?? 0
                 let body = got["text"] as? String ?? ""
                 let html = (got["type"] as? String ?? "").contains("html") ? body : ""
@@ -330,7 +364,8 @@ final class PageWatches: ObservableObject {
                     await MainActor.run {
                         guard case .miss = fetched, let open else { done(fetched, text); return }
                         self.live(open) { page in
-                            guard let page else { done(fetched, text); return }
+                            // Gone on to somewhere hidden while it was read: as if it weren't open.
+                            guard let page, open.whyHiddenFromAI == nil else { done(fetched, text); return }
                             Task.detached(priority: .utility) {
                                 let drawn = PageWatchCheck.run(check, text: page.text, html: page.html, url: watch.url)
                                 await MainActor.run { done(drawn, page.text) }
@@ -342,9 +377,14 @@ final class PageWatches: ObservableObject {
         }
     }
 
-    /// An open, awake tab of the page, the one it was set on first.
     private func openTab(_ watch: PageWatch) -> Tab? {
-        let tabs = BrowserWindows.shared.browsers.flatMap(\.tabs).filter { !$0.asleep }
+        Self.open(watch, among: BrowserWindows.shared.browsers.flatMap(\.tabs).filter { !$0.asleep })
+    }
+
+    /// An open, awake tab of the page, the one it was set on first. Never
+    /// one hidden from AI: the tab it was set on may be anywhere by now.
+    static func open(_ watch: PageWatch, among tabs: [Tab]) -> Tab? {
+        let tabs = tabs.filter { $0.whyHiddenFromAI == nil }
         return tabs.first { $0.id == watch.tab } ?? tabs.first { PageWatchCheck.key($0.address) == watch.url }
     }
 
@@ -359,7 +399,7 @@ final class PageWatches: ObservableObject {
     // MARK: - saying so
 
     private func tell(_ watch: PageWatch, _ said: String) {
-        told.append(["watch": watch.id, "title": watch.name, "body": said, "url": watch.url])
+        told.append(["watch": watch.id, "title": watch.name, "body": said, "url": watch.url, "space": watch.readIn.uuidString])
         AgentNotices.shared.browser = Agents.shared.browser
         AgentNotices.shared.post(watch: watch.id, url: watch.url, title: watch.name, body: said)
     }
@@ -367,7 +407,8 @@ final class PageWatches: ObservableObject {
     /// A check that stopped reading the page: an agent writes it again,
     /// once, and says nothing to the user unless the page is gone.
     private func wake(_ watch: PageWatch) {
-        guard Agents.installed else { return }
+        guard Agents.installed, AIUse.allows(.background, space: watch.space), watch.hiddenFromAI == nil,
+              !Self.refusals.contains(watch.trouble ?? "") else { return }
         let choice = ModelDefaults.shared.pick(.tasks)
         let prompt = """
         Yab watches \(watch.url) for the user (\(watch.name): \(watch.until)) with a check you wrote, and the check \
@@ -392,7 +433,14 @@ final class PageWatches: ObservableObject {
                 "words": PageWatchCheck.words(watch, now: Date())?.text ?? ""]
     }
 
-    var toldSoFar: [[String: String]] { told }
+    /// What each hit said, less what is hidden from AI since.
+    var toldSoFar: [[String: String]] {
+        told.filter { !AIUse.hidesSite(of: $0["url"].flatMap(URL.init(string:))) && !AIUse.hides($0["space"]) }
+            .map { $0.filter { $0.key != "space" } }
+    }
+
+    /// The watches AI may be told of.
+    var known: [PageWatch] { all.filter { $0.hiddenFromAI == nil } }
 }
 
 private extension JSONEncoder {
@@ -406,7 +454,7 @@ private extension JSONDecoder {
 /// At the end of a watched page's row: "Watching: under $200", faint; once
 /// it held, what it found, in ink, for a day. Words, no ring or dot. A tab
 /// across the top, with room for little more than its name, says only
-/// "Watching" (`short`).
+/// "Watching" (`short`). "Paused" while it is hidden from AI.
 struct WatchWords: View {
     @ObservedObject var tab: Tab
     var short = false
@@ -414,7 +462,7 @@ struct WatchWords: View {
     @Environment(\.tone) private var tone
 
     var body: some View {
-        if let watch = watches.watch(for: tab), let words = PageWatchCheck.words(watch, now: Date(), short: short) {
+        if let watch = watches.watch(for: tab), let words = PageWatchCheck.words(watch, now: Date(), short: short, paused: watch.hiddenFromAI != nil) {
             Text(words.text)
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(words.loud ? Palette.ink : Palette.faint(on: tone))
@@ -456,9 +504,11 @@ extension Bench {
         if !string("stop").isEmpty {
             let id = string("stop")
             if id == "all" {
-                let gone = watches.all.filter(\.active)
+                let gone = watches.known.filter(\.active)
                 gone.forEach { watches.stop($0.id) }
                 answer(["stopped": gone.map(\.name)])
+            } else if let why = watches.find(id)?.hiddenFromAI {
+                answer(["error": why == .site ? HiddenFromAI.siteRefusal : HiddenFromAI.spaceRefusal])
             } else if let gone = watches.stop(id) {
                 answer(["stopped": [gone.name]])
             } else {
@@ -475,26 +525,29 @@ extension Bench {
         let tab = find(request, in: c.browser)
         guard let url = tab?.address ?? URL(string: string("url")), PageWatchCheck.key(url) != nil else {
             if string("id").isEmpty && string("url").isEmpty {
-                answer(["watches": watches.all.filter(\.active).map { watches.describe($0) }])
+                answer(["watches": watches.known.filter(\.active).map { watches.describe($0) }])
             } else {
                 let none: [String: Any] = ["error": "watch_page watches an http(s) page: give its tab or url"]
                 answer(tab == nil && !string("id").isEmpty ? missing(request) : none)
             }
             return
         }
+        // Read with the sign-ins of the space on screen, never one hidden
+        // from AI (Browser.spaceForAgent).
+        guard let away = c.browser.spaceForAgent(nil) else { answer(["error": HiddenFromAI.spaceRefusal]); return }
         let name = string("name").isEmpty ? (tab?.label ?? url.host() ?? url.absoluteString) : string("name")
         c.agents.touch(c.session, "watch · \(url.host() ?? "")")
         watches.add(url: url, name: name, until: string("until"), check: request["check"] as? String ?? "", tell: request["tell"] as? String,
-                    tab: tab, space: c.browser.spaceID, every: request["every"] as? Double ?? 30, days: request["days"] as? Double ?? 30, done: reply)
+                    tab: tab, space: away ?? c.browser.spaceID, every: request["every"] as? Double ?? 30, days: request["days"] as? Double ?? 30, done: reply)
     }
 
     /// Every watch, ended ones too, and what each hit said.
     func handleAgentWatchPages(_ c: AgentCall) {
         let watches = PageWatches.shared
-        var out: [String: Any] = ["watches": watches.all.map { watches.describe($0) }, "told": watches.toldSoFar]
+        var out: [String: Any] = ["watches": watches.known.map { watches.describe($0) }, "told": watches.toldSoFar]
         if let id = (c.request["id"] as? String).flatMap({ $0.isEmpty ? nil : $0 }), let tab = find(c.request, in: c.browser) {
             out["tab"] = id
-            out["words"] = watches.watch(for: tab).flatMap { PageWatchCheck.words($0, now: Date())?.text } ?? ""
+            out["words"] = watches.watch(for: tab, known: true).flatMap { PageWatchCheck.words($0, now: Date())?.text } ?? ""
         }
         c.answer(out)
     }

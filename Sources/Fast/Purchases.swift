@@ -20,6 +20,8 @@ final class Purchases: ObservableObject {
         let account: String
         /// The last visit to its site, here or in this Mac's other browsers.
         var opened: Date?
+        /// The same, by the visits AI may know of (Diary.Reader.ai).
+        var openedForAI: Date?
 
         var id: String { purchase.kind.rawValue + "." + account + "|" + purchase.message }
 
@@ -129,12 +131,16 @@ final class Purchases: ObservableObject {
     /// the last visit of each site; nil reads the mail.
     var testing: [(purchase: MailPurchase, account: String, opened: Date?)]?
 
+    /// What AI could not read when the visits were counted.
+    private var counted = Diary.Reader.ai
+
     // MARK: - reading
 
     /// Read the mail again, at most every ten minutes unless asked.
     func refresh(force: Bool = false, now: Date = Date()) {
         if let testing {
-            apply(testing.map { Item(purchase: $0.purchase, account: $0.account, opened: $0.opened) }, now: now)
+            counted = .ai
+            apply(testing.map { Item(purchase: $0.purchase, account: $0.account, opened: $0.opened, openedForAI: $0.opened) }, now: now)
             return
         }
         if reading || (!force && read.map { now.timeIntervalSince($0) < 600 } == true) { return }
@@ -154,11 +160,10 @@ final class Purchases: ObservableObject {
             let before = load ? Purchases.loadKnown() : before
             /// The visits of each site, then the lists.
             func show(_ items: [Item], kept: Known, done: Bool) {
-                var all = items
-                let hosts = Array(Set(all.compactMap(\.purchase.host)))
-                let visits = AgentHistory.lastVisits(to: hosts, days: Purchases.window)
-                for index in all.indices { all[index].opened = all[index].purchase.host.flatMap { visits[$0] } }
+                let reader = Diary.Reader.ai
+                let all = Purchases.opened(items, for: reader)
                 DispatchQueue.main.async {
+                    self.counted = reader
                     self.known = kept
                     if done {
                         self.reading = false
@@ -175,6 +180,20 @@ final class Purchases: ObservableObject {
             }
             if fresh > 0 || kept.count != before.count { Purchases.saveKnown(kept) }
             show(items, kept: kept, done: true)
+        }
+    }
+
+    /// The items with the last visit of each one's site: the person's, and
+    /// the one this reader may know of, read apart only when they differ.
+    nonisolated static func opened(_ items: [Item], for reader: Diary.Reader) -> [Item] {
+        let hosts = Array(Set(items.compactMap(\.purchase.host)))
+        let visits = AgentHistory.lastVisits(to: hosts, days: window)
+        let known = reader == .person ? visits : AgentHistory.lastVisits(to: hosts, days: window, for: reader)
+        return items.map { item in
+            var item = item
+            item.opened = item.purchase.host.flatMap { visits[$0] }
+            item.openedForAI = item.purchase.host.flatMap { known[$0] }
+            return item
         }
     }
 
@@ -248,7 +267,7 @@ final class Purchases: ObservableObject {
         let byMessage = Dictionary(all.map { ($0.purchase.message + "|" + $0.purchase.kind.rawValue, $0) }, uniquingKeysWith: { first, _ in first })
         func item(_ purchase: MailPurchase) -> Item {
             let known = byMessage[purchase.message + "|" + purchase.kind.rawValue] ?? all.first { $0.purchase.message == purchase.message }
-            return Item(purchase: purchase, account: known?.account ?? "", opened: known?.opened)
+            return Item(purchase: purchase, account: known?.account ?? "", opened: known?.opened, openedForAI: known?.openedForAI)
         }
         let purchases = all.map(\.purchase)
         subscriptions = MailPurchases.subscriptions(purchases, now: now).map(item).sorted {
@@ -325,12 +344,19 @@ final class Purchases: ObservableObject {
 
     // MARK: - an agent's
 
+    /// Whether AI may hear when an item's site was last opened: not on a
+    /// site hidden from AI, nor when a visit AI isn't told of has a part in
+    /// it, which leaving it out would turn into "not opened this year".
+    func tellsUse(of item: Item) -> Bool {
+        counted == .ai && !AIUse.hidesSite(host: item.purchase.host) && item.opened == item.openedForAI
+    }
+
     /// The `purchases` tool's answer.
     func describe(kind: String, query: String, now: Date = Date()) -> String {
         let terms = query.lowercased().split(separator: " ").map(String.init)
         func keeps(_ item: Item) -> Bool {
             let p = item.purchase
-            let text = [p.merchant, p.title, p.host ?? "", p.order ?? ""].joined(separator: " ").lowercased()
+            let text = [p.merchant, p.title, AIUse.hidesSite(host: p.host) ? "" : p.host ?? "", p.order ?? ""].joined(separator: " ").lowercased()
             return terms.allSatisfy { text.contains($0) }
         }
         let day = DateFormatter()
@@ -345,7 +371,7 @@ final class Purchases: ObservableObject {
                 var line = "- \(p.title) from \(p.merchant): \(Purchases.status(p) ?? "ordered")"
                 if let arrives = p.arrives { line += ", arriving " + day.string(from: arrives) }
                 if let tracking = p.tracking { line += " · \(p.carrier ?? "tracking") \(tracking)" }
-                if let url = Purchases.tracking(p) { line += " · \(url.absoluteString)" }
+                if let url = Purchases.tracking(p), !AIUse.hidesSite(of: url) { line += " · \(url.absoluteString)" }
                 return line + " · mail \(item.account)|\(p.thread)"
             }.joined(separator: "\n")
         case "receipts":
@@ -365,8 +391,8 @@ final class Purchases: ObservableObject {
                 if let card = item.card { line += ", " + card }
                 if p.canceled { line += ", canceled" + (p.ends.map { ", yours until " + day.string(from: $0) } ?? "") }
                 else if let renews = p.renews { line += ", renews " + day.string(from: renews) }
-                if let idle = item.idle(now: now) { line += idle >= Purchases.window ? ", site not opened this year" : ", site last opened \(idle) days ago" }
-                if let site = p.host { line += " · \(site)" }
+                if tellsUse(of: item), let idle = item.idle(now: now) { line += idle >= Purchases.window ? ", site not opened this year" : ", site last opened \(idle) days ago" }
+                if let site = p.host, !AIUse.hidesSite(host: site) { line += " · \(site)" }
                 return line + " · mail \(item.account)|\(p.thread)"
             }.joined(separator: "\n")
             if terms.isEmpty, let total = monthly {

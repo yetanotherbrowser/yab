@@ -31,7 +31,15 @@ enum AgentBookmarks {
         guard let found = find(id, in: roots) else {
             throw Failure(message: "No bookmark or folder with that id. Read bookmarks again.")
         }
+        // Listed to no agent (list), and answered to none by its id.
+        if AIUse.hidesSite(of: found.node.url.flatMap(URL.init(string:))) { throw Failure(message: HiddenFromAI.siteRefusal) }
         return found
+    }
+
+    /// Whether a folder, however deep, holds a bookmark of a site hidden from
+    /// AI, which deleting it would take along.
+    private static func holdsHidden(_ node: Bookmark) -> Bool {
+        (node.children ?? []).contains { AIUse.hidesSite(of: $0.url.flatMap(URL.init(string:))) || holdsHidden($0) }
     }
 
     /// Empty means the root. New tools take folder IDs; bookmark_add also
@@ -95,7 +103,8 @@ enum AgentBookmarks {
             let words = (request["query"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             var rows: [String] = []
             func walk(_ nodes: [Bookmark], parent: UUID?, depth: Int) {
-                for node in nodes {
+                // None on a site hidden from AI (HiddenSites).
+                for node in nodes where !AIUse.hidesSite(of: node.url.flatMap(URL.init(string:))) {
                     if words.isEmpty || node.title.lowercased().contains(words) || (node.url ?? "").lowercased().contains(words) {
                         let indent = String(repeating: "  ", count: words.isEmpty ? depth : 0)
                         let kind = node.isFolder ? "folder" : "bookmark"
@@ -190,6 +199,7 @@ enum AgentBookmarks {
     static func delete(_ request: [String: Any], from bookmarks: Bookmarks) -> [String: Any] {
         answer {
             let found = try place(request["id"], in: bookmarks.roots)
+            if holdsHidden(found.node) { throw Failure(message: "This folder isn't an agent's to delete: something the person hides from AI is in it. Say so in your answer.") }
             if found.node.isFolder, !(found.node.children ?? []).isEmpty, request["recursive"] as? Bool != true {
                 throw Failure(message: "This folder is not empty. Set recursive to true only if the user asked to delete the folder and everything in it.")
             }

@@ -36,16 +36,23 @@ extension Bench {
 
     func handleAgentBoosts(_ c: AgentCall) {
         let answer = c.answer
-        answer(["boosts": Boosts.shared.records.map { record -> [String: Any] in
+        answer(["boosts": Boosts.shared.records.filter { !$0.sites.contains(where: HiddenSites.names) }.map { record -> [String: Any] in
             ["name": record.id, "title": record.name, "rung": record.rung.rawValue,
              "sites": record.sites, "enabled": record.enabled, "failures": record.failures]
         }])
+    }
+
+    /// A boost for a site hidden from AI, others too or not: its files name
+    /// every site it is for.
+    private static func hides(_ name: Any?) -> Bool {
+        Boosts.shared.records.first { $0.id == name as? String }?.sites.contains(where: HiddenSites.names) == true
     }
 
     func handleAgentBoostRead(_ c: AgentCall) {
         let request = c.request
         let answer = c.answer
         let session = c.session
+        if Self.hides(request["name"]) { answer(["error": HiddenFromAI.siteRefusal]); return }
         do { answer(["files": try Boosts.shared.files(request["name"] as? String ?? "", session: session)]) }
         catch { answer(["error": error.localizedDescription]) }
     }
@@ -63,6 +70,7 @@ extension Bench {
         guard let tab = repair ? own() : find(request, in: browser) else { if !repair { answer(missing(request)) }; return }
         guard let name = request["name"] as? String, let files = request["files"] as? [String: Any],
               let sites = request["sites"] as? [String] else { answer(["error": "boost needs name, files and sites"]); return }
+        if Self.hides(name) || sites.contains(where: HiddenSites.names) { answer(["error": HiddenFromAI.siteRefusal]); return }
         Task {
             do {
                 answer(repair ? try await Boosts.shared.stage(name: name, changes: files, sites: sites, tab: tab, session: session)

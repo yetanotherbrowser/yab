@@ -4787,7 +4787,12 @@ final class Agents: ObservableObject {
         return tab.handoff != nil
     }
 
-    /// The sign-in page a CLI asked its browser for.
+    /// Whether a CLI's sign-in is under way, this session's or, for one that
+    /// names none, any.
+    func signsIn(_ id: String?) -> Bool { id.map { logins[$0] != nil } ?? !logins.isEmpty }
+
+    /// The sign-in page a CLI asked its browser for. A tab an agent may
+    /// read never has the sign-ins of a space hidden from AI.
     func browse(_ url: URL, for id: String?) -> Tab? {
         guard let browser else { return nil }
         // Connect's page, by an older script: a tab of your own, in front.
@@ -4800,17 +4805,20 @@ final class Agents: ObservableObject {
         // there with "Sign in" at its foot was a call nobody could answer
         // (#266). The sign-in is yours, not its work: its page comes to you
         // in a tab of yours, in front, as Connect's does, and goes once the
-        // CLI hears back. Closing it is a no.
-        if let id, let login = logins[id], let session = session(id), session.sealed {
+        // CLI hears back. Closing it is a no. So with every space hidden from
+        // AI: a tab of the task's would have one's sign-ins, for it to read.
+        let away = browser.spaceForAgent(nil)
+        if let login = logins[id ?? logins.keys.first ?? ""], away == nil || session(id)?.sealed == true {
             if login.tab == nil {
                 login.url = url
                 login.yours = true
                 land(url, login)
-                note(session, "Signing in to \(session.planName)")
+                if let session = session(login.id) { note(session, "Signing in to \(session.planName)") }
             }
             return login.tab
         }
-        let tab = browser.benchOpen(url)
+        guard let away else { return nil }
+        let tab = browser.benchOpen(url, space: away)
         tab.agent = id ?? logins.keys.first
         if let id = tab.agent, let session = session(id) {
             tab.handoff = "Sign in to \(session.planName)"
@@ -5722,6 +5730,10 @@ enum AgentCLI {
         var request: [String: Any] = ["do": "agent-browse", "url": url]
         if let session = Wire.value(args, "--session"), !session.isEmpty { request["session"] = session }
         let got = Wire.ask(socket, request)
+        if got["hidden"] as? Bool == true, let why = got["error"] as? String {
+            FileHandle.standardError.write(Data("yab: \(why)\n".utf8))
+            exit(1)
+        }
         if got["error"] != nil {
             // No browser to take it: the system's, as the CLI would have.
             let open = Process()

@@ -26,17 +26,19 @@ enum AgentRead {
 
     nonisolated static let limit = 1_048_576
 
+    /// `forAgent`: read for an agent, so never on to a site hidden from AI,
+    /// which a redirect may lead to.
     static func run(_ url: URL, method: String, body: String?, type: String?, keepHTML: Bool, store: WKWebsiteDataStore,
-                    allowed: @escaping @Sendable () -> Bool = { true }, done: @escaping ([String: Any]) -> Void) {
+                    forAgent: Bool = false, allowed: @escaping @Sendable () -> Bool = { true }, done: @escaping ([String: Any]) -> Void) {
         guard allowed() else { done(["error": "This context was cleared."]); return }
         Task { @MainActor in
             await ChromiumDRMCookies.beforeSending(to: url, from: store)
-            send(url, method: method, body: body, type: type, keepHTML: keepHTML, store: store, allowed: allowed, done: done)
+            send(url, method: method, body: body, type: type, keepHTML: keepHTML, store: store, forAgent: forAgent, allowed: allowed, done: done)
         }
     }
 
     private static func send(_ url: URL, method: String, body: String?, type: String?, keepHTML: Bool, store: WKWebsiteDataStore,
-                             allowed: @escaping @Sendable () -> Bool, done: @escaping ([String: Any]) -> Void) {
+                             forAgent: Bool, allowed: @escaping @Sendable () -> Bool, done: @escaping ([String: Any]) -> Void) {
         store.httpCookieStore.getAllCookies { cookies in
             guard allowed() else { done(["error": "This context was cleared."]); return }
             var request = URLRequest(url: url, timeoutInterval: 30)
@@ -58,13 +60,15 @@ enum AgentRead {
             let config = URLSessionConfiguration.ephemeral
             config.httpShouldSetCookies = false
             config.httpCookieAcceptPolicy = .never
-            let session = URLSession(configuration: config, delegate: AnswerCookies(store, allowed: allowed), delegateQueue: nil)
+            let redirects = AnswerCookies(store, forAgent: forAgent, allowed: allowed)
+            let session = URLSession(configuration: config, delegate: redirects, delegateQueue: nil)
             Task {
                 defer { session.finishTasksAndInvalidate() }
                 do {
                     guard allowed() else { done(["error": "This context was cleared."]); return }
                     let (data, response) = try await session.data(for: request)
                     guard allowed() else { done(["error": "This context was cleared."]); return }
+                    guard !redirects.stopped else { done(["error": HiddenFromAI.siteRefusal]); return }
                     take(response, of: request, into: store)
                     let http = response as? HTTPURLResponse
                     let type = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -160,21 +164,27 @@ enum AgentRead {
 }
 
 /// AgentRead.take for every answer of a redirect chain too; `follow` false
-/// stops at the first one, which is then the answer.
+/// stops at the first one, which is then the answer. Read for an agent, it
+/// stops short of a site hidden from AI (`stopped`).
 final class AnswerCookies: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let store: WKWebsiteDataStore
     let follow: Bool
+    let forAgent: Bool
     let allowed: @Sendable () -> Bool
+    /// Set on the session's queue before the answer it ends comes back.
+    private(set) var stopped = false
 
-    init(_ store: WKWebsiteDataStore, follow: Bool = true, allowed: @escaping @Sendable () -> Bool = { true }) {
+    init(_ store: WKWebsiteDataStore, follow: Bool = true, forAgent: Bool = false, allowed: @escaping @Sendable () -> Bool = { true }) {
         self.store = store
         self.follow = follow
+        self.forAgent = forAgent
         self.allowed = allowed
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard allowed(), let url = request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { completionHandler(nil); return }
+        if forAgent, AIUse.hidesSite(of: url) { stopped = true; completionHandler(nil); return }
         AgentRead.take(response, of: task.currentRequest, into: store)
         completionHandler(follow ? request : nil)
     }

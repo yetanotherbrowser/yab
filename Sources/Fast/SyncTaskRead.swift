@@ -69,6 +69,9 @@ final class SyncTaskRead {
     /// Whether this Mac has the space a request names, and can read in it.
     static func has(space id: String, in browser: Browser) -> Bool { space(id, in: browser) != nil }
 
+    /// Whether that space is hidden from AI on this Mac (SpacePrivacy).
+    static func hides(space id: String, in browser: Browser) -> Bool { space(id, in: browser).map { browser.hidesFromAI(space: $0.id) } ?? false }
+
     private static func phone(_ id: String, among phones: [SyncClient.Listed]) -> Bool {
         phones.contains { $0.id == id && !$0.revoked && $0.isMobile }
     }
@@ -78,7 +81,7 @@ final class SyncTaskRead {
     /// journal's reservation and the space's website store.
     func register(_ mapping: TaskLaunch.Mapping) throws {
         guard !stopped, let context = current(), context.client.state == .live,
-              let space = Self.space(mapping.space, in: context.browser),
+              let space = Self.space(mapping.space, in: context.browser), !context.browser.hidesFromAI(space: space.id),
               Self.phone(mapping.phone, among: context.phones),
               context.client.device.id == mapping.mac, context.client.seal.account == mapping.account,
               try context.client.journal.taskMapping(request: mapping.request, account: mapping.account, device: mapping.mac) == mapping,
@@ -134,7 +137,7 @@ final class SyncTaskRead {
               context.client.device.id == entry.mapping.mac,
               entry.browser === context.browser, browser.map({ $0 === context.browser }) ?? true,
               Self.phone(entry.mapping.phone, among: context.phones),
-              let space = Self.space(entry.mapping.space, in: context.browser),
+              let space = Self.space(entry.mapping.space, in: context.browser), !context.browser.hidesFromAI(space: space.id),
               Spaces.store(for: space.id) === entry.store,
               (try? context.client.journal.taskMapping(request: entry.mapping.request,
                                                       account: entry.mapping.account, device: entry.mapping.mac)) == entry.mapping,
@@ -211,12 +214,21 @@ final class SyncTaskRead {
             guard self.valid(entry, browser: browser) != nil, session.state.live else {
                 answer(["error": RemoteTaskBoundary.unavailable]); return
             }
+            // Where the page got to while it was read counts too.
+            if !["agent-go", "close"].contains(verb), target()?.onHiddenSite == true || AIUse.hidesSite(of: (result["url"] as? String).flatMap(URL.init(string:))) {
+                answer(["error": HiddenFromAI.siteRefusal]); return
+            }
             answer(Wallet.hide(result) as? [String: Any] ?? result)
+        }
+        // A site hidden from AI is no page of a task's from the iPhone either.
+        if AIUse.hidesSite(of: (request["url"] as? String).flatMap(URL.init(string:)))
+            || !["agent-go", "close"].contains(verb) && target()?.onHiddenSite == true {
+            safeAnswer(["error": HiddenFromAI.siteRefusal]); return true
         }
         switch verb {
         case "agent-caps":
             safeAnswer(["readOnly": true, "canWrite": false, "tabs": true, "native": false, "computer": false, "mail": false, "messages": false])
-        case "agent-tabs": safeAnswer(["tabs": rows().map(describe)])
+        case "agent-tabs": safeAnswer(["tabs": rows().filter { !$0.onHiddenSite }.map(describe)])
         case "agent-name":
             session.title = String((request["name"] as? String ?? session.name).prefix(80))
             session.progress = String((request["progress"] as? String ?? session.now).prefix(160))

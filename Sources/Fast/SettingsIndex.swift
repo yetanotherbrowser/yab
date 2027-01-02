@@ -154,6 +154,8 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "ask auto bypass permission mode confirm approve send pay delete upload sign in my tabs allow full access mac files terminal sandbox shell browser only"),
         SettingsItem(id: "ai-use", page: .ai, title: "AI in Yab",
                      words: "turn off ai disable ai no ai hide ai off when asked only on apple intelligence model claude chatgpt kill switch"),
+        SettingsItem(id: "ai-hidden-sites", page: .ai, title: "Hidden from AI",
+                     words: "hide site from ai sites domains private exclude block exceptions agents models never read bank health"),
         SettingsItem(id: "dev-agents-allowed", page: .developers, title: "Let agents use Yab",
                      words: "outside agents claude code codex cli mcp yab command drive yab agents use yab bench"),
         SettingsItem(id: "agents-ask-opens", page: .ai, title: "Default view",

@@ -27,7 +27,7 @@ enum MenuCommands {
         .moveTabToWindow, .smallWindow, .reopenWindow, .fullScreen, .exitFullScreen, .undoBrowserAction,
         .newSpace, .switchSpace, .moveToSpace, .renameSpace, .deleteSpace,
         .moveToFolder, .moveOutOfFolder, .renameFolder, .newFolderInside, .ungroupFolder, .newLiveFolder,
-        .pasteAndGo, .muteSite, .unmuteSite, .translatePage, .showOriginalPage, .fillForm,
+        .pasteAndGo, .muteSite, .unmuteSite, .hideSiteFromAI, .showSiteToAI, .translatePage, .showOriginalPage, .fillForm,
         .copyPageMarkdown, .copyHighlightLink, .savePageMarkdown, .captureFullPage, .keepPeek, .splitPeek,
         .showChat, .hideChat, .takeOverAgent, .stopAgent, .muteCall, .unmuteCall, .joinMeeting,
         .inspectElement, .measurePage, .hideRulers,
@@ -121,6 +121,14 @@ enum MenuCommands {
         add(.allowSiteSleep, "Let This Site Sleep", ["allow site sleep"], symbol: "moon",
             when: { web($0) && AwakeSites.shared.keeps($0.active?.address) }) {
             AwakeSites.shared.toggle($0.active?.address)
+        }
+        add(.hideSiteFromAI, "Hide This Site from AI", ["hide site from ai", "hide from ai", "block ai on this site"],
+            symbol: "yab.eye.slash", when: { web($0) && HiddenSites.site(of: $0.active?.address) != nil && !AIUse.hidesSite(of: $0.active?.address) }) {
+            HiddenSites.shared.toggle($0.active?.address)
+        }
+        add(.showSiteToAI, "Show This Site to AI", ["show site to ai", "allow ai on this site"], symbol: "yab.eye",
+            when: { web($0) && AIUse.hidesSite(of: $0.active?.address) }) {
+            HiddenSites.shared.toggle($0.active?.address)
         }
         add(.muteTab, "Mute Tab", ["mute tabs"], symbol: "speaker.slash", key: .mute,
             when: { AudioWatch.canMute && $0.chosen.contains { $0.noisy && !$0.muted } }) { $0.chosen.forEach { $0.mute(true) } }

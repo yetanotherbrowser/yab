@@ -70,6 +70,7 @@ struct AIPage: View {
             FeatureRow(.assistants, detail: "Connect dots, Muse or Grok Bot to Yab.", model: model)
                 .settingsAnchor("ai-assistants")
         }
+        HiddenSiteSettings()
         BoostAISettings()
         .task {
             memory.reload()

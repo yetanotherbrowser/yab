@@ -104,6 +104,9 @@ enum FormAnswers {
     /// Kept on their own and not looked over yet, oldest first.
     static func unchecked() -> [Said] { load().said.filter { $0.fresh == true } }
 
+    /// Those an agent is told of: none given to a site hidden from AI.
+    static func uncheckedForAI() -> [Said] { unchecked().filter { !AIUse.hidesSite(host: $0.site) } }
+
     /// The morning look's word on fresh answers: those in drop go, those in
     /// keep stay for good. Says how many of each it found.
     @discardableResult
