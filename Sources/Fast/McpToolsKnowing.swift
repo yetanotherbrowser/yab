@@ -190,12 +190,13 @@ extension Mcp {
             return done(got) { text(got["text"] as? String ?? "") }
         },
         McpTool("bookmark_add", .change("Add a Bookmark"),
-                "Bookmark a page the user asked to keep. Returns its exact id, including when already bookmarked. folder: an existing folder id or unambiguous name; a new name creates a root folder. An unknown folder id is an error. Without folder, the page goes at the end of the root. Use bookmark_folder_create for nested folders.",
+                "Bookmark a page the user asked to keep. Returns its exact id, including when already bookmarked. folder: an existing folder id or unambiguous name; a new name creates a root folder, unless folders with close names exist: then it answers with those and saves nothing. An unknown folder id is an error. Without folder, the page goes at the end of the root. Use bookmark_folder_create for nested folders.",
                 ["url": ["type": "string"], "title": ["type": "string", "description": "The page's title when absent"],
-                  "folder": ["type": "string"]],
+                  "folder": ["type": "string"],
+                  "new_folder": ["type": "boolean", "description": "Make the folder even when others have close names"]],
                 required: ["url"], acts: true, subs: false, refuse: McpTool.subagentsCantChange) { name, input, id in
             var request: [String: Any] = ["do": "agent-bookmark-add"]
-            for key in ["url", "title", "folder"] { if let v = input[key] { request[key] = v } }
+            for key in ["url", "title", "folder", "new_folder"] { if let v = input[key] { request[key] = v } }
             let got = ask(request)
             return done(got) { text(got["text"] as? String ?? "") }
         },

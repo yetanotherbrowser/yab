@@ -91,11 +91,15 @@
           "readOnlyHint" : false,
           "title" : "Add a Bookmark"
         },
-        "description" : "Bookmark a page the user asked to keep. Returns its exact id, including when already bookmarked. folder: an existing folder id or unambiguous name; a new name creates a root folder. An unknown folder id is an error. Without folder, the page goes at the end of the root. Use bookmark_folder_create for nested folders.",
+        "description" : "Bookmark a page the user asked to keep. Returns its exact id, including when already bookmarked. folder: an existing folder id or unambiguous name; a new name creates a root folder, unless folders with close names exist: then it answers with those and saves nothing. An unknown folder id is an error. Without folder, the page goes at the end of the root. Use bookmark_folder_create for nested folders.",
         "inputSchema" : {
           "properties" : {
             "folder" : {
               "type" : "string"
+            },
+            "new_folder" : {
+              "description" : "Make the folder even when others have close names",
+              "type" : "boolean"
             },
             "title" : {
               "description" : "The page's title when absent",

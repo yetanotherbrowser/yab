@@ -43,6 +43,43 @@ struct AgentBookmarkTests {
         }
     }
 
+    /// GitHub #1338: "Recipes" made a folder beside "My recipes (2026)".
+    @Test func aNameCloseToAFolderAsksRatherThanMakingAnother() {
+        let named = { (titles: [String]) in titles.map { Bookmark.folder($0, []) } }
+        let close = { (name: String, titles: [String]) in AgentBookmarks.close(to: name, in: named(titles)).map(\.title) }
+        #expect(close("Recipes", ["My recipes (2026)", "Work"]) == ["My recipes (2026)"])
+        #expect(close("GTA 6", ["GTA VI (6) Leaks", "GTA V"]) == ["GTA VI (6) Leaks"])
+        #expect(close("GTA 6", ["GTA VI", "GTA V"]) == ["GTA VI"])
+        #expect(close("Part 1", ["Part I", "Part II"]) == ["Part I"])
+        #expect(close("Season 14", ["Season XIV", "Season XV"]) == ["Season XIV"])
+        #expect(close("creme brulee", ["Crème brûlée"]) == ["Crème brûlée"])
+        #expect(close("Work trips", ["Work"]) == ["Work"])
+        #expect(close("The news", ["The garden", "Newsletters"]).isEmpty)
+        #expect(close("…", ["Work"]).isEmpty)
+    }
+
+    @Test func addingToACloseNameSavesNothingUntilItIsMeant() {
+        let folder = Bookmark.folder("My recipes (2026)", [])
+        withTree([folder]) { bookmarks in
+            let asked: [String: Any] = ["url": "https://example.com/cake", "folder": "Recipes"]
+            let refused = AgentBookmarks.add(asked, to: bookmarks)
+            #expect((refused["error"] as? String)?.contains(folder.id.uuidString) == true)
+            #expect(bookmarks.roots.map(\.title) == ["My recipes (2026)"])
+            #expect(AgentBookmarks.add(asked.merging(["new_folder": true]) { $1 }, to: bookmarks)["error"] == nil)
+            #expect(bookmarks.roots.count == 2)
+        }
+    }
+
+    @Test func aPageAlreadySavedIsSaidWhateverTheFolderAskedFor() {
+        let site = Bookmark.site("Cake", URL(string: "https://example.com/cake")!)
+        withTree([.folder("My recipes (2026)", [site])]) { bookmarks in
+            let got = AgentBookmarks.add(["url": "https://example.com/cake", "folder": "Recipes"], to: bookmarks)
+            #expect(got["error"] == nil)
+            #expect(got["id"] as? String == site.id.uuidString)
+            #expect(bookmarks.roots.count == 1)
+        }
+    }
+
     @Test func folderSelectionRejectsUnknownIdsAndAmbiguousNamesWithoutWriting() {
         let first = Bookmark.folder("Work", []), second = Bookmark.folder("Work", [])
         withTree([first, second]) { bookmarks in
