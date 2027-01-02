@@ -243,6 +243,181 @@ struct IconsTests {
         #expect(!Favicons.blank(white))
     }
 
+    private func rgb(_ image: NSImage, at point: (x: Int, y: Int)) -> (r: Int, g: Int, b: Int)? {
+        let side = 64
+        var rect = NSRect(x: 0, y: 0, width: side, height: side)
+        guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+              let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+        let idx = (point.y * side + point.x) * 4
+        return (Int(pixels[idx]), Int(pixels[idx + 1]), Int(pixels[idx + 2]))
+    }
+
+    private func closeColor(_ actual: (r: Int, g: Int, b: Int)?, _ expected: (Int, Int, Int)) -> Bool {
+        guard let actual else { return false }
+        return abs(actual.r - expected.0) <= 2 && abs(actual.g - expected.1) <= 2 && abs(actual.b - expected.2) <= 2
+    }
+
+    /// Issue #1520: macOS CoreSVG ignores CSS selector specificity inside
+    /// `<style>` blocks (for example, monkeytype's `#bg` vs `path` favicon
+    /// renders as a solid yellow square). Inlining resolved `<style>` rules
+    /// onto matching elements preserves real CSS specificity.
+    @MainActor @Test func svgStyleSpecificityWinsOverRuleOrder() async throws {
+        let dark = (50, 52, 55)     // #323437
+        let yellow = (226, 183, 20) // #e2b714
+
+        // Monkeytype's dynamic SVG favicon: #bg listed before path.
+        let monkeytype = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>#bg{fill:#323437;} path{fill:#e2b714;}</style>
+        <g>
+        <path id="bg" d="M0 16Q0 0 16 0h32q16 0 16 16v32q0 16-16 16H16Q0 64 0 48"/>
+        <path d="M24 24h16v16H24z"/>
+        </g>
+        </svg>
+        """
+        let monkeytypeImage = try #require(await Favicons.square(Data(monkeytype.utf8)))
+        #expect(closeColor(rgb(monkeytypeImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(monkeytypeImage, at: (32, 32)), yellow))
+
+        // Class selector beats type selector regardless of rule order.
+        let classVsType = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>.bg{fill:#323437;} path{fill:#e2b714;}</style>
+        <path class="bg" d="M0 0h64v64H0z"/>
+        <path d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let classImage = try #require(await Favicons.square(Data(classVsType.utf8)))
+        #expect(closeColor(rgb(classImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(classImage, at: (32, 32)), yellow))
+
+        // Comma-separated selectors each carry their own specificity.
+        let selectorList = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>#bg, path{fill:#323437;} .fg{fill:#e2b714;}</style>
+        <path id="bg" class="fg" d="M0 0h64v64H0z"/>
+        <path class="fg" d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let listImage = try #require(await Favicons.square(Data(selectorList.utf8)))
+        #expect(closeColor(rgb(listImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(listImage, at: (32, 32)), yellow))
+
+        // Inline style beats a <style> rule, while !important in <style> beats normal inline style.
+        let inlineAndImportant = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>#bg{fill:#e2b714;} .accent{fill:#e2b714 !important;}</style>
+        <path id="bg" style="fill:#323437" d="M0 0h64v64H0z"/>
+        <path class="accent" style="fill:#323437" d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let inlineImage = try #require(await Favicons.square(Data(inlineAndImportant.utf8)))
+        #expect(closeColor(rgb(inlineImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(inlineImage, at: (32, 32)), yellow))
+
+        // Equal specificity keeps source order (last wins), and CDATA, comments,
+        // attribute selectors, child combinators, and multiple <style> tags work together.
+        let combined = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style><![CDATA[/* [data-role="bg"]{fill:#ff0000;} */ [data-role="bg"]{fill:#323437;} .a{fill:#323437;} .b{fill:#e2b714;}]]></style>
+        <style>g > path{fill:#ff0000;}</style>
+        <g>
+        <path data-role="bg" d="M0 0h64v64H0z"/>
+        <path class="a b" d="M24 24h16v16H24z"/>
+        </g>
+        </svg>
+        """
+        let combinedImage = try #require(await Favicons.square(Data(combined.utf8)))
+        #expect(closeColor(rgb(combinedImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(combinedImage, at: (32, 32)), yellow))
+
+        // Scoped media <style> blocks (such as print or prefers-color-scheme) are not
+        // unconditionally inlined, while *|path namespace selectors are supported.
+        let mediaAndNamespace = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style media="print">#bg{fill:#ff0000;}</style>
+        <style>#bg{fill:#323437;} *|path{fill:#e2b714;}</style>
+        <path id="bg" d="M0 0h64v64H0z"/>
+        <path d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let mediaImage = try #require(await Favicons.square(Data(mediaAndNamespace.utf8)))
+        #expect(closeColor(rgb(mediaImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(mediaImage, at: (32, 32)), yellow))
+
+        // Non-SVG XML mentioning <svg and <style is returned untouched.
+        let notSVG = Data("<note><!-- <svg><style>p{fill:red}</style> --></note>".utf8)
+        #expect(Favicons.inlineSVGStyles(notSVG) == notSVG)
+
+        // Deep descendant selector chains stay linear with memoization rather than stalling.
+        let depth = 30
+        let nested = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"
+            + "<style>" + Array(repeating: "g", count: 16).joined(separator: " ") + " rect{fill:#ff0000;} #bg{fill:#323437;} path{fill:#e2b714;}</style>"
+            + String(repeating: "<g>", count: depth)
+            + "<path id=\"bg\" d=\"M0 0h64v64H0z\"/><path d=\"M24 24h16v16H24z\"/>"
+            + String(repeating: "</g>", count: depth)
+            + "</svg>"
+        let nestedImage = try #require(await Favicons.square(Data(nested.utf8)))
+        #expect(closeColor(rgb(nestedImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(nestedImage, at: (32, 32)), yellow))
+
+        // Selector matching reads the original DOM before any inlined style writes land,
+        // so styling a parent <g> does not make its children match [style] path.
+        let unstyledParent = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>g{stroke:none;} [style] path{fill:#ff0000;} #bg{fill:#323437;} path{fill:#e2b714;}</style>
+        <g><path id="bg" d="M0 0h64v64H0z"/><path d="M24 24h16v16H24z"/></g>
+        </svg>
+        """
+        let parentImage = try #require(await Favicons.square(Data(unstyledParent.utf8)))
+        #expect(closeColor(rgb(parentImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(parentImage, at: (32, 32)), yellow))
+
+        // Inline CSS comments are stripped so stylesheet !important rules still win.
+        let inlineComment = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>#bg{fill:#323437;} path.glyph{fill:#e2b714 !important;}</style>
+        <path id="bg" d="M0 0h64v64H0z"/>
+        <path class="glyph" style="/* tint */ fill:#ff0000" d="M24 24h16v16H24z"/>
+        </svg>
+        """
+        let commentImage = try #require(await Favicons.square(Data(inlineComment.utf8)))
+        #expect(closeColor(rgb(commentImage, at: (10, 10)), dark))
+        #expect(closeColor(rgb(commentImage, at: (32, 32)), yellow))
+
+        // Ordered fallback declarations on an element are preserved instead of dropped.
+        let fallbackSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <style>path{stroke:none;}</style>
+        <path style="fill:#323437;fill:not-a-color" d="M0 0h64v64H0z"/>
+        </svg>
+        """.utf8)
+        let inlinedFallback = String(decoding: Favicons.inlineSVGStyles(fallbackSVG), as: UTF8.self)
+        #expect(inlinedFallback.contains("fill:#323437;fill:not-a-color"))
+
+        // Exceeding the selector comparison budget returns the original SVG unchanged.
+        let manyRules = (0..<300).map { ".r\($0){fill:#123456;}" }.joined()
+        let manyPaths = String(repeating: "<path d=\"M0 0h1v1H0z\"/>", count: 400)
+        let oversized = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>\(manyRules)</style>\(manyPaths)</svg>".utf8)
+        #expect(Favicons.inlineSVGStyles(oversized) == oversized)
+
+        // Exceeding the copied declaration budget (style amplification) returns the original SVG unchanged.
+        let manyDecls = (0..<600).map { String(format: "fill:#%06x;", $0) }.joined()
+        let amplifiedPaths = String(repeating: "<path d=\"M0 0h1v1H0z\"/>", count: 100)
+        let amplified = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>path{\(manyDecls)}</style>\(amplifiedPaths)</svg>".utf8)
+        #expect(Favicons.inlineSVGStyles(amplified) == amplified)
+    }
+
     // Notion's page icons: an emoji written into the page as an SVG, an
     // uploaded picture at an address of its own, each put in by its script
     // as it goes from page to page without loading one.
