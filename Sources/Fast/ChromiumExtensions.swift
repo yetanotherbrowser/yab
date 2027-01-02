@@ -181,8 +181,11 @@ final class ChromiumExtensions: ObservableObject {
     struct Joined { let signIn: UUID? }
     var converging = false
     var convergeAgain = false
-    /// The list as the last pass matched it.
-    var lastSignature: Data?
+    /// What the last pass matched; nil when it left something for the next.
+    var lastMatched: Matched?
+    /// The pass under way left something undone that the list won't show: a
+    /// hook waiting for a page to close, or a change Chrome refused.
+    var leftUndone = false
     /// What was chosen for each, as the last pass saw it.
     var lastChoices: [String: [String: Bool]]?
     var sweeping = false

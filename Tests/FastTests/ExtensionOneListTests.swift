@@ -216,6 +216,24 @@ struct ExtensionOneListTests {
         #expect(rows.first?.value == "2")
     }
 
+    /// The sweep's look at an unchanged list finds it unchanged, so it asks
+    /// Chrome nothing; a change of it still shows.
+    @available(macOS 15.4, *)
+    @Test @MainActor func anUnchangedListMatchesItself() {
+        let list = Extensions(signIn: UUID())
+        let native = ChromiumExtensions(profile: UUID().uuidString, privateMode: false)
+        let items = ["a", "b", "c"].map { letter in
+            Installed(id: String(repeating: letter, count: 32), name: letter, version: "1", enabled: true, fromStore: true,
+                      permissions: ["storage", "tabs"], installedAt: Date(timeIntervalSince1970: 1), pinned: true)
+        }
+        list.joinList(items)
+        let first = native.matched(list)
+        #expect(first.installed.count == 3)
+        for _ in 0..<50 { #expect(native.matched(list) == first) }
+        list.joinList(Array(items.dropLast()))
+        #expect(native.matched(list) != first)
+    }
+
     @Test func theHookArmsOnceKeepsUseStrictFirstAndComesOffForWebKit() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -225,7 +243,10 @@ struct ExtensionOneListTests {
         let worker = folder.appendingPathComponent("js/sw.js")
         let original = "'use strict';\nconsole.log(1);\n"
         try original.write(to: worker, atomically: true, encoding: .utf8)
+        #expect(ChromiumExtensionPackages.wantsHook(folder))
+        #expect(try String(contentsOf: worker, encoding: .utf8) == original)
         #expect(try ChromiumExtensionPackages.arm(folder))
+        #expect(!ChromiumExtensionPackages.wantsHook(folder))
         #expect(try !ChromiumExtensionPackages.arm(folder))
         let armed = try String(contentsOf: worker, encoding: .utf8)
         #expect(armed.hasPrefix("/*yab-action-hook-1*/'use strict';"))

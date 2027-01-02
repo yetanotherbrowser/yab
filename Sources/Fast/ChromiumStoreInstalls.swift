@@ -100,6 +100,28 @@ enum ChromiumStoreInstalls {
         return candidates.max { $0.0 < $1.0 }?.1
     }
 
+    /// Every version Chrome's installer has in the profile, by extension:
+    /// the names in `Extensions/ID`, read from the directories alone.
+    static func folders(root: URL) -> [String: Set<String>] {
+        let files = FileManager.default
+        var out: [String: Set<String>] = [:]
+        for id in (try? files.contentsOfDirectory(atPath: root.path)) ?? [] where ChromiumExtensions.validID(id) {
+            let names = (try? files.contentsOfDirectory(atPath: root.appendingPathComponent(id).path)) ?? []
+            out[id] = Set(names.filter { !$0.hasPrefix(".") })
+        }
+        return out
+    }
+
+    /// A store install with a newer version on disk than the one Chrome runs.
+    static func updateWaits(_ rows: [Row], folders: [String: Set<String>]) -> Bool {
+        rows.contains { row in
+            row.location == fromStore && (folders[row.id] ?? []).contains { name in
+                guard let end = name.lastIndex(of: "_") else { return false }
+                return compare(String(name[..<end]), row.version) == .orderedDescending
+            }
+        }
+    }
+
     /// Where Yab may put the action hook in a worker (ChromiumExtensionPackages.arm):
     /// its own kept packages, and what Chrome installed in the profile.
     static func armable(_ path: String, roots: [String]) -> Bool {

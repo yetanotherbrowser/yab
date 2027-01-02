@@ -97,6 +97,33 @@ struct ChromiumStoreInstallsTests {
         #expect(ChromiumStoreInstalls.installedFolder(root: root, id: id("b"), version: "2.0.0.16") == nil)
     }
 
+    /// Chrome's updater says nothing when it puts a version in. Its folder
+    /// does, and a version still waiting for its extension to be idle keeps
+    /// the sweep looking until Chrome runs it.
+    @Test func anUpdateIsSeenInItsFolder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("store-versions-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func put(_ path: String) throws {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        #expect(ChromiumStoreInstalls.folders(root: root).isEmpty)
+        try put(id("a") + "/1.9_0")
+        try put("Temp/scoped")
+        let before = ChromiumStoreInstalls.folders(root: root)
+        #expect(before == [id("a"): ["1.9_0"]])
+        #expect(ChromiumStoreInstalls.folders(root: root) == before)
+
+        let store = ChromiumStoreInstalls.fromStore
+        #expect(!ChromiumStoreInstalls.updateWaits([row("a", version: "1.9", location: store)], folders: before))
+        try put(id("a") + "/1.10_0")
+        let after = ChromiumStoreInstalls.folders(root: root)
+        #expect(after != before)
+        #expect(ChromiumStoreInstalls.updateWaits([row("a", version: "1.9", location: store)], folders: after))
+        // Chrome runs it now; the old folder stays until its next start.
+        #expect(!ChromiumStoreInstalls.updateWaits([row("a", version: "1.10", location: store)], folders: after))
+        #expect(!ChromiumStoreInstalls.updateWaits([row("a", version: "1.9")], folders: after))
+    }
+
     /// The prior eval's cause: the helper says `verifiedCrxInstall: 1`, and
     /// a check for `true` alone took every store package unpacked.
     @Test func theInstallerIsSeenAsTheHelperSaysIt() {
