@@ -5,8 +5,8 @@ import YabCoreClient
 /// client side of input methods. Yab's own input context composes (it is the
 /// active app); the page's view in YabCore only shows the composition. Caret
 /// and composition geometry come from the helper's native text state
-/// (page.textInput, UTF-16 ranges, root-page DIP). Helpers without these
-/// hooks answer tab.focus with an error, which is ignored.
+/// (page.textInput, UTF-16 ranges, root-page DIP). A refused tab.focus
+/// leaves focus eligible for reconciliation at the next sync.
 @MainActor
 extension ChromiumPage {
     func watchKeyWindow() {
@@ -38,13 +38,12 @@ extension ChromiumPage {
         if !focused { ChromiumPointerLock.release(self) }
         if !focused, remoteFocused == true || hasMarkedText() { discardNativeComposition() }
         guard remoteID != nil, remoteFocused != focused else { return }
-        remoteFocused = focused
         if extensionPopup != nil { popupTrace("owner page focus \(focused)") }
         // Enqueue synchronously with keyboard input. A separate Task calling
         // navigationRequest waits for whatever tail exists when it starts:
         // an immediate external paste can become that tail and run while the
         // renderer is still unfocused. It can also overtake a preceding blur.
-        command("tab.focus", ["focused": .bool(focused)])
+        enqueueRemoteFocus(focused)
     }
 
     /// Native focus is authoritative when available. Older helpers use the
@@ -61,6 +60,8 @@ extension ChromiumPage {
     func composeKey(_ event: NSEvent) -> [String]? {
         guard Self.usesInputContext(event, marked: hasMarkedText(), editable: inputMethodEditable),
               let context = inputContext else { return [] }
+        // A key can arrive before AppKit makes the editor's context current.
+        if NSTextInputContext.current !== context { activateNativeInputContext(context) }
         let source = context.selectedKeyboardInputSource ?? ""
         let inputMethod = source.contains(".inputmethod.")
         // NSEvent.characters can already contain the composed character. A

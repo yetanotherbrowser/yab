@@ -302,6 +302,160 @@ struct ChromiumInputMethodTests {
         #expect(page.nativeFirstRect(NSRange(location: 2, length: 0)) == .zero)
     }
 
+    @Test func eligibleInputContextReactivatesWhenAnotherContextBecomesCurrent() throws {
+        _ = NSApplication.shared
+        let tab = Tab(shy: true)
+        let page = ChromiumPage(tab: tab)
+        let window = InputWindow(contentRect: NSRect(x: -30000, y: 0, width: 400, height: 200),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        defer { window.close(); page.retire(call: false, pictureInPicture: false); tab.close() }
+        try #require(window.makeFirstResponder(page))
+        page.receiveNativeTextInput(native())
+        let context = try #require(page.inputContext)
+        try #require(page.nativeInputContextActive)
+
+        // Model AppKit giving a second client the current context without moving the page's responder.
+        let otherClient = NSTextView(frame: .zero)
+        var current = NSTextInputContext(client: otherClient)
+        page.syncNativeInputContext(current: { current }, activate: { context in
+            context.activate()
+            current = context
+        })
+        #expect(current === context)
+        #expect(page.nativeInputContextActive)
+    }
+
+    private final class FocusWindow: NSWindow {
+        var hasKeyStatus = true
+        override var isKeyWindow: Bool { hasKeyStatus }
+        // A show reply can arrive after responder restoration and before a focus notification.
+        weak var restoredResponder: NSResponder?
+        override var firstResponder: NSResponder? { restoredResponder ?? super.firstResponder }
+    }
+
+    // Keep the actual queue and fail requests at the helper reply boundary.
+    @MainActor
+    private final class FocusRemote {
+        enum Request: Equatable {
+            case focus(Bool), visible(Bool), keyUp
+        }
+
+        var requests: [Request] = []
+        var reply: ((Request) throws -> Void)?
+
+        func request(_ method: String, _ params: [String: JSONValue]) throws -> JSONValue {
+            let request: Request
+            switch method {
+            case "tab.focus": request = .focus(params["focused"] == .bool(true))
+            case "tab.visible": request = .visible(params["visible"] == .bool(true))
+            case "input.send" where params["kind"] == .string("keyUp"): request = .keyUp
+            default: return .object([:])
+            }
+            requests.append(request)
+            try reply?(request)
+            return .object(["focused": params["focused"] ?? .null])
+        }
+    }
+
+    private func focusPage(_ remote: FocusRemote) -> (Tab, ChromiumPage, FocusWindow) {
+        _ = NSApplication.shared
+        let tab = Tab(shy: true)
+        let page = ChromiumPage(tab: tab, remote: ("ime-focus-test", remote.request))
+        let window = FocusWindow(contentRect: NSRect(x: -30000, y: 0, width: 400, height: 200),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        #expect(window.makeFirstResponder(page))
+        page.syncRemoteFocus()
+        return (tab, page, window)
+    }
+
+    @Test func refusedRemoteFocusCanBeResentBeforeKeyboardInput() async {
+        let remote = FocusRemote()
+        let (tab, page, window) = focusPage(remote)
+        defer { page.retire(call: false, pictureInPicture: false); window.close(); tab.close() }
+        await page.queueTail?.value
+        remote.requests.removeAll()
+        page.remoteFocused = false
+
+        // A refusal needs to reach the normal queue diagnostics and leave the next sync free to resend.
+        remote.reply = { if $0 == .focus(true) { throw YabCoreError.remote("Focus refused") } }
+        page.syncRemoteFocus()
+        page.input("keyUp")
+        await page.queueTail?.value
+        #expect(page.remoteFocused == nil)
+        #expect((page.surfaceState["scriptAttachmentFailure"] as? String)?.hasPrefix("tab.focus:") == true)
+
+        remote.reply = nil
+        page.syncRemoteFocus()
+        page.input("keyUp")
+        await page.queueTail?.value
+        #expect(page.remoteFocused == true)
+        #expect(remote.requests == [.focus(true), .keyUp, .focus(true), .keyUp])
+    }
+
+    @Test func aRefusedFocusDoesNotReplaceANewerRequestWithTheSameValue() async {
+        let remote = FocusRemote()
+        let (tab, page, window) = focusPage(remote)
+        defer { remote.reply = nil; page.retire(call: false, pictureInPicture: false); window.close(); tab.close() }
+        await page.queueTail?.value
+        remote.requests.removeAll()
+        page.remoteFocused = false
+
+        // A blur and refocus can queue while the first focus request is waiting for its reply.
+        remote.reply = { request in
+            if remote.requests == [.focus(true)] {
+                page.syncRemoteFocus(resigning: true)
+                page.syncRemoteFocus()
+                throw YabCoreError.remote("Old focus refused")
+            }
+            if request == .keyUp { #expect(page.remoteFocused == true) }
+        }
+        page.syncRemoteFocus()
+        page.input("keyUp")
+        await page.queueTail?.value
+        await page.queueTail?.value
+        #expect(remote.requests == [.focus(true), .keyUp, .focus(false), .focus(true)])
+        #expect(page.remoteFocused == true)
+    }
+
+    @Test(arguments: [false, true])
+    func visibilityReconcilesRemoteFocusWhenThePageIsShown(_ refuseHide: Bool) async {
+        let remote = FocusRemote()
+        let (tab, page, window) = focusPage(remote)
+        defer { remote.reply = nil; page.retire(call: false, pictureInPicture: false); window.close(); tab.close() }
+        await page.queueTail?.value
+        remote.requests.removeAll()
+
+        // Model a direct focus reply landing just before Chromium applies the queued hide.
+        page.remoteFocused = false
+        window.hasKeyStatus = false
+        page.isHidden = true
+        page.remoteFocused = true
+        remote.reply = { request in
+            if request == .visible(false), refuseHide { throw YabCoreError.remote("Hide refused") }
+            // Key status can arrive during the show request, after the view's synchronous focus check.
+            if request == .visible(true) {
+                window.restoredResponder = page
+                window.hasKeyStatus = true
+            }
+        }
+        await page.queueTail?.value
+        #expect(remote.requests == [.visible(false)])
+        #expect(page.remoteFocused == (refuseHide ? nil : false))
+
+        page.isHidden = false
+        await page.queueTail?.value
+        await page.queueTail?.value
+        #expect(page.inputMethodFocused)
+        #expect(page.remoteFocused == true)
+        #expect(remote.requests.first == .visible(false))
+        #expect(remote.requests.last == .focus(true))
+        #expect(remote.requests.filter { $0 == .visible(true) }.count == 1)
+    }
+
     @Test func helperLossClearsTheActualInputClientCompositionWithoutRecreatingAnEndpoint() {
         let tab = Tab(shy: true)
         let page = ChromiumPage(tab: tab)
