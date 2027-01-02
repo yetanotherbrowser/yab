@@ -81,6 +81,38 @@ struct SpacePagingTests {
         #expect(abs(SpacePaging.friction - 62.83) < 0.01)
     }
 
+    // A flick lifted at some 20,000 points a second of the row, a page to
+    // go, sent the space a whole column past its place: the column stood
+    // empty for three frames and the space came back from the far side.
+    // The spring Core Animation is given is played here, step by step.
+    @MainActor @Test func aQuickFlickNeverGoesPast() {
+        for left in [Self.page, 113, 50, 20, 1] {
+            for speed in [0.0, 500, 2000, 8000, 21_000] {
+                let spring = SpacePaging.animation(keyPath: "position.x", from: left, to: 0, velocity: speed / left)
+                var x = left, v = -Double(spring.initialVelocity) * left, lowest = left
+                let dt = 1.0 / 20_000
+                for _ in 0..<20_000 {
+                    v += (-Double(spring.stiffness) * x - Double(spring.damping) * v) * dt
+                    x += v * dt
+                    lowest = min(lowest, x)
+                }
+                #expect(lowest > -0.5, "\(left) points left at \(speed) went \(-lowest) past")
+                #expect(abs(x) < 0.5)
+            }
+        }
+    }
+
+    @MainActor @Test func aFlickPastTheEndGoesNoFurther() {
+        // The row lands back from the rubber's give: not sent on outward.
+        let spring = SpacePaging.animation(keyPath: "position.x", from: 14, to: 0, velocity: -5000 / 14)
+        #expect(spring.initialVelocity == 0)
+    }
+
+    @MainActor @Test func aSlowLiftKeepsItsSpeed() {
+        #expect(SpacePaging.animation(keyPath: "position.x", from: 100, to: 0, velocity: 5).initialVelocity == 5)
+        #expect(SpacePaging.animation(keyPath: "position.x", from: 0, to: 0, velocity: .infinity).initialVelocity == 0)
+    }
+
     @Test func slidesOverTheCardToo() {
         // 0.0.8: the column put away and brought out by the edge didn't
         // slide, and its rows faded with nothing coming under them.
