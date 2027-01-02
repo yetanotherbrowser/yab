@@ -157,6 +157,10 @@ final class Nest: ObservableObject, Identifiable {
     /// A search's folder, among today's tabs.
     var research: Bool { search != nil }
 
+    /// A search supplies its own results. Even a Live Folder, though,
+    /// can keep tabs the person puts there by hand.
+    var acceptsTabs: Bool { !research }
+
     /// Made of two of today's tabs (SideBar.dwell): among today's as a
     /// search's is, and going as they go, never kept.
     var fleeting = false
@@ -501,6 +505,26 @@ extension Browser {
         move(nest, to: index, in: parent)
     }
 
+    func canFile(_ group: [Tab], in nest: Nest) -> Bool {
+        !privateBrowsing && !blank && nest.acceptsTabs && group.contains { $0.keepable && $0.nest !== nest }
+    }
+
+    /// A menu can outlive its selection. Only file tabs still in this
+    /// window's row, leaving those already in the folder in place.
+    func filePicked(_ group: [Tab], in nest: Nest) {
+        guard canFile(group, in: nest), nests.contains(where: { $0 === nest }) else { return }
+        var ids = Set(group.map(\.id))
+        // The field can pick one half. Keep the pair together among
+        // today's tabs, just as keepTabs does above the line.
+        if nest.today {
+            for tab in group where tab.keepable {
+                if let other = pair(of: tab.id)?.other(than: tab.id) { ids.insert(other) }
+            }
+        }
+        let going = tabs.filter { ids.contains($0.id) && $0.keepable && $0.nest !== nest }
+        if !going.isEmpty { file(going, in: nest) }
+    }
+
     /// Move to Folder: into one of yours, after its last tab. A search's
     /// folder, among today's: the tabs stay today's, after its last.
     func file(_ group: [Tab], in nest: Nest) {
@@ -514,7 +538,7 @@ extension Browser {
             tab.nest = nest
         }
         var loose = tabs.filter { $0.pin == nil && !ids.contains($0.id) }
-        let end = loose.lastIndex { $0.nest === nest }.map { $0 + 1 } ?? loose.count
+        let end = loose.lastIndex { $0.nest?.within(nest) == true }.map { $0 + 1 } ?? loose.count
         loose.insert(contentsOf: going, at: end)
         lay(tabs.filter { $0.pin != nil } + loose)
         folderBook.refresh()

@@ -13,7 +13,7 @@ struct KeptPageMenuTests {
         _ = NSApplication.shared
     }
 
-    private func withBrowser(_ body: (Browser, (String) -> Fast.Tab) throws -> Void) rethrows {
+    private func withBrowser(bench: Bool = true, _ body: (Browser, (String) -> Fast.Tab) throws -> Void) rethrows {
         let keys = ["mail", "search.suggest", FieldRequest.key, "field.compact", MenuCommands.key, "shortcuts"]
         let saved = keys.map { Store.settings.object(forKey: $0) }
         let commands = FieldUnder.shared.commands
@@ -43,7 +43,7 @@ struct KeptPageMenuTests {
         func page(_ path: String) -> Fast.Tab {
             let configuration = WKWebViewConfiguration()
             configuration.websiteDataStore = .nonPersistent()
-            let tab = Fast.Tab(bench: true, configuration: configuration)
+            let tab = Fast.Tab(bench: bench, configuration: configuration)
             tab.restore(url: URL(string: "https://kept-menu.fixture.invalid/" + path)!, title: "Owned menu page")
             browser.prepare(tab)
             made.append(tab)
@@ -68,6 +68,136 @@ struct KeptPageMenuTests {
 
     private func list(_ tab: Fast.Tab, in browser: Browser) -> ActionMenuList {
         ActionMenuList(menu: NSHostingMenu(rootView: TabMenu(browser: browser, tab: tab, close: {})), falls: true)
+    }
+
+    private func destinations(_ tab: Fast.Tab, in browser: Browser) throws -> NSMenu {
+        let move = try #require(list(tab, in: browser).lines.first { $0.title == "Move to" }?.submenu)
+        move.update()
+        let folders = try #require(move.items.first { $0.title == "Folder" }?.submenu)
+        folders.update()
+        return folders
+    }
+
+    @Test func pickedTabsCanJoinAnExistingFolderWithoutMovingItsOwnMembers() throws {
+        try withBrowser(bench: false) { browser, page in
+            let outer = Nest(name: "Research"), papers = Nest(name: "Papers")
+            papers.parent = outer
+            let first = page("first"), second = page("second"), a = page("a"), b = page("b")
+            for tab in [first, second] { tab.kept = true; tab.nest = papers }
+            browser.lay([first, second, a, b])
+            browser.activeID = first.id
+            browser.extend(to: second)
+            let same = try destinations(first, in: browser)
+            let name = NestMove.indented(papers)
+            #expect(same.items.first { $0.title == name }?.isEnabled == false)
+            #expect(!MenuCommands.targets(.moveToFolder, in: browser).contains { $0.id.hasSuffix(papers.id.uuidString) })
+
+            browser.activeID = a.id
+            browser.extend(to: b)
+            let menu = try destinations(b, in: browser)
+            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Research", name, "New Folder with 2 Tabs"])
+            let index = try #require(menu.items.firstIndex { $0.title == name && $0.isEnabled })
+            let hand = Browser.pretendHand
+            defer { Browser.pretendHand = hand }
+            Browser.pretendHand = true
+            menu.performActionForItem(at: index)
+            #expect(browser.tabs.map(\.id) == [first, second, a, b].map(\.id))
+            #expect([a, b].allSatisfy { $0.kept && $0.nest === papers })
+            #expect(browser.undoWindow())
+            #expect([a, b].allSatisfy { !$0.kept && $0.nest == nil })
+        }
+    }
+
+    @Test func pickedTabsUseTheSameTodayFoldersInTheMenuAndField() throws {
+        try withBrowser(bench: false) { browser, page in
+            let today = Nest(name: "Weekend reading"), search = Nest(name: "Search"), live = Nest(name: "Pulls")
+            today.ordinaryToday = true
+            search.search = "example"
+            live.live = Live(source: "github.pulls", host: "github.com", show: LiveGitHub.shownAtFirst)
+            let feed = page("feed"), a = page("a"), b = page("b"), existing = page("existing"), result = page("result")
+            feed.kept = true; feed.nest = live
+            a.kept = true
+            existing.nest = today
+            result.nest = search
+            browser.lay([feed, a, b, existing, result])
+            browser.activeID = a.id
+            let single = try destinations(a, in: browser)
+            #expect(single.items.contains { $0.title == "Pulls" && $0.isEnabled })
+            browser.extend(to: b)
+            let menu = try destinations(b, in: browser)
+            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Pulls", "Weekend reading", "New Folder with 2 Tabs"])
+            let targets = MenuCommands.targets(.moveToFolder, in: browser)
+            #expect(targets.map(\.title) == ["Move Tabs to Folder Pulls", "Move Tabs to Folder Weekend reading"])
+            let target = try #require(targets.first { $0.id.hasSuffix(today.id.uuidString) })
+            browser.replaceTyped(target.title)
+            #expect(browser.offers.first?.menuTargetID == target.id)
+            #expect(MenuCommands.runTarget(target.id, in: browser))
+            #expect([a, b].allSatisfy { !$0.kept && $0.nest === today })
+            #expect(browser.tabs.filter { $0.nest === today }.map(\.id) == [existing, a, b].map(\.id))
+            #expect(!MenuCommands.runTarget(target.id, in: browser))
+        }
+    }
+
+    @Test func pickedTabsJoinATodayFolderAfterItsLastChild() throws {
+        try withBrowser(bench: false) { browser, page in
+            let outer = Nest(name: "Reading"), child = Nest(name: "Papers")
+            outer.ordinaryToday = true
+            child.ordinaryToday = true
+            child.parent = outer
+            let direct = page("direct"), nested = page("nested"), loose = page("loose")
+            let a = page("a"), b = page("b")
+            direct.nest = outer
+            nested.nest = child
+            browser.lay([direct, nested, loose, a, b])
+            browser.activeID = a.id
+            browser.extend(to: b)
+            let menu = try destinations(b, in: browser)
+            let index = try #require(menu.items.firstIndex { $0.title == outer.name && $0.isEnabled })
+            menu.performActionForItem(at: index)
+            #expect(browser.tabs.map(\.id) == [direct, nested, a, b, loose].map(\.id))
+            #expect(nested.nest === child && child.parent === outer && loose.nest == nil)
+            #expect([a, b].allSatisfy { !$0.kept && $0.nest === outer })
+        }
+    }
+
+    @Test func movingOneHalfToATodayFolderFromTheFieldCarriesItsPartner() throws {
+        try withBrowser(bench: false) { browser, page in
+            let today = Nest(name: "Reading")
+            today.ordinaryToday = true
+            let left = page("left"), right = page("right"), existing = page("existing"), loose = page("loose")
+            left.kept = true
+            right.kept = true
+            existing.nest = today
+            browser.lay([left, right, existing, loose])
+            browser.activeID = right.id
+            let pair = Pair(first: left.id, second: right.id, share: 0.6)
+            browser.pairs = [pair]
+            #expect(browser.chosen.map(\.id) == [right.id])
+            let target = try #require(MenuCommands.targets(.moveToFolder, in: browser).first { $0.id.hasSuffix(today.id.uuidString) })
+            #expect(MenuCommands.runTarget(target.id, in: browser))
+            #expect(browser.pairs == [pair])
+            #expect(browser.tabs.map(\.id) == [existing, left, right, loose].map(\.id))
+            #expect([left, right].allSatisfy { !$0.kept && $0.nest === today })
+        }
+    }
+
+    @Test func filingAMixedSelectionLeavesBlankTabsAndExistingMembersAlone() throws {
+        try withBrowser(bench: false) { browser, page in
+            let today = Nest(name: "Reading")
+            today.fleeting = true
+            let first = page("first"), second = page("second"), incoming = page("incoming")
+            first.nest = today; second.nest = today
+            let blank = Fast.Tab()
+            defer { blank.close() }
+            browser.lay([first, second, blank, incoming])
+            browser.activeID = first.id
+            browser.extend(to: incoming)
+            let target = try #require(MenuCommands.targets(.moveToFolder, in: browser).first { $0.id.hasSuffix(today.id.uuidString) })
+            #expect(MenuCommands.runTarget(target.id, in: browser))
+            #expect(blank.nest == nil && !blank.kept)
+            #expect(browser.tabs.map(\.id) == [first, second, incoming, blank].map(\.id))
+            #expect(incoming.nest === today)
+        }
     }
 
     private func editMenu(_ tab: Fast.Tab, in browser: Browser) throws -> NSMenu {
