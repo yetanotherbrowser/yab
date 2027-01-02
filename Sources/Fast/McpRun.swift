@@ -44,7 +44,8 @@ enum McpRun {
       sleep(ms), keep (an object that lasts between runs)
       native_context(query|{…}) native_actions(query) native_apply({action, target, arguments, requestId})
       native_operation(id) native_undo(changeId): Yab's own settings, as parsed JSON
-      native_apply waits up to 30 seconds for the user's yes, then throws "status: needs_user" with its operationId
+      native_apply waits up to 30 seconds for the user's yes, then throws "status: needs_user" with its operationId.
+      A scheduled tabs.tile returns its operationId and step "scheduled" before the tabs open. Keep the task open and check native_operation(id) at the scheduled time.
     Each action returns what changed on the page, as the tool does. At most \(200) steps a run.
     outputLimit bounds printed text (8000 characters by default, 256–32000); print only the result you need.
     A promise that remains pending is an error; there are no background JavaScript tasks here.
@@ -214,7 +215,7 @@ enum McpRun {
     function native_context(o = {}) { return __native('native_context', typeof o === 'string' ? { query: o } : o); }
     function native_actions(query) { return __native('native_actions', query ? { query: String(query) } : {}); }
     function native_apply(o) {
-      const waits = r => r && ['needs_user', 'running', 'prepared'].includes(r.status) && r.operationId;
+      const waits = r => r && r.step !== 'scheduled' && ['needs_user', 'running', 'prepared'].includes(r.status) && r.operationId;
       let r = __native('native_apply', o);
       for (let i = 0; i < 3 && waits(r); i++) r = __native('native_operation', { operationId: r.operationId, seconds: 10 });
       if (!waits(r)) return r;

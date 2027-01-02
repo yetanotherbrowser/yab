@@ -422,6 +422,9 @@ final class NativeControl {
         case "space.switch": return ("active-space", .string(browser.spaceID.uuidString))
         case "space.rename", "space.set_appearance": return ("space:" + target, spaceState(try space(target, browser: browser), browser: browser))
         case "space.delete": return ("delete-space:" + target, try deletionState(target, browser: browser))
+        case "tabs.tile":
+            let id = try space(target, browser: browser).id
+            return ("tiles:" + windowID(browser) + ":" + target, AgentTiles.state(in: browser, space: id))
         case "tabs.pin":
             let tab = try tab(target, browser: browser)
             return ("pin:" + tab.id.uuidString, try pinState(tab, browser: browser))
@@ -652,20 +655,41 @@ final class NativeControl {
                 guard MailDesk.address(email) else { throw NativeFailure("invalid_arguments", "Give the Gmail account's email address") }
             }
         }
+        let tiles: AgentTiles?
+        if action == "tabs.tile" {
+            var plan = try AgentTiles(target: target, arguments: arguments, browser: browser)
+            let pages = try plan.resolve(in: browser, session: session)
+            try ensureIdle(pages.compactMap { $0 }, action: action, operation: nil)
+            plan.bind(pages)
+            tiles = plan
+        } else { tiles = nil }
         let (resource, before) = try snapshot(action: action, target: target, arguments: arguments, browser: browser)
         let version = changes.version(resource, before)
         if let expected = request["expectedVersion"] as? String, expected != version { throw NativeFailure("conflict", "The target changed. Read its current state before trying again") }
         let receipt = try changes.prepare(session: session.id, request: requestID, fingerprint: fingerprint, action: action, target: target, resource: resource, before: before, window: windowID(browser))
         Agents.shared.touch(session.id, "native · " + (descriptor["title"] as? String ?? action))
         let execute = { [weak self, weak browser] in
-            guard let self, let browser else { return }
+            guard let self else { return }
+            guard let browser else {
+                finishFailure(receipt, NativeFailure("conflict", "The original window closed"))
+                return
+            }
             do {
                 guard Self.writable(session), changes.receipt(receipt.id, session: session.id)?.status != "cancelled" else { throw NativeFailure("cancelled", "This task was stopped or the operation was cancelled") }
                 let now = try snapshot(action: action, target: target, arguments: arguments, browser: browser)
                 guard changes.version(resource, now.1) == version else { throw NativeFailure("conflict", "The target changed while waiting. Request the action again with its current state") }
                 try ensureIdle(action, target: target, arguments: arguments, browser: browser, operation: receipt.id)
                 if action == "mail.connect" || action == "mail.reconnect" { try connect(receipt, arguments: arguments, browser: browser, session: session); return }
-                try mutate(action, target: target, arguments: arguments, browser: browser, operation: receipt.id)
+                if let tiles {
+                    if let at = tiles.at, Date().timeIntervalSince(at) > 300 {
+                        throw NativeFailure("expired", "The scheduled layout time has passed")
+                    }
+                    let pages = try tiles.resolve(in: browser, session: session)
+                    try ensureIdle(pages.compactMap { $0 }, action: action, operation: receipt.id)
+                    tiles.apply(pages, in: browser)
+                } else {
+                    try mutate(action, target: target, arguments: arguments, browser: browser, operation: receipt.id)
+                }
                 synchronizeApplication(browser)
                 observe(browser)
                 var afterArguments = arguments
@@ -717,6 +741,19 @@ final class NativeControl {
             } catch let error as NativeFailure { finishFailure(receipt, error) }
             catch { finishFailure(receipt, NativeFailure("failed", "The native action could not be completed")) }
         }
+        // The existing operation owns cancellation, including a task stopping
+        // while Yab is asleep. The deadline holds no browser or tab strongly.
+        let start = { [weak self] in
+            guard let self, let at = tiles?.at, at > Date() else { execute(); return }
+            do {
+                try changes.update(receipt.id, status: "running", result: [
+                    "status": "running", "step": "scheduled", "operationId": receipt.id, "at": at.ISO8601Format()])
+                pending[receipt.id] = execute
+                DispatchQueue.main.asyncAfter(wallDeadline: .now() + at.timeIntervalSinceNow) { [weak self] in
+                    self?.pending.removeValue(forKey: receipt.id)?()
+                }
+            } catch { finishFailure(receipt, NativeFailure("journal_unavailable", "Could not save the scheduled operation")) }
+        }
         let confirmation: Bool
         do { confirmation = try needsConfirmation(action, target: target, arguments: arguments, browser: browser, session: session) }
         catch let failure as NativeFailure {
@@ -731,10 +768,10 @@ final class NativeControl {
             }
             let result: [String: Any] = ["status": "needs_user", "operationId": receipt.id, "message": "Confirm this action in Yab", "action": action, "target": target]
             try changes.update(receipt.id, status: "needs_user", result: result)
-            pending[receipt.id] = execute
+            pending[receipt.id] = start
             let detail = confirmationDetail(action, target: target, arguments: arguments, browser: browser)
             Agents.shared.ask(anchor, AgentPermit(kind: .native(label: confirmationLabel(action, arguments: arguments), operation: receipt.id), session: session.id, detail: "", draft: detail))
-        } else { execute() }
+        } else { start() }
         return changes.receipt(receipt.id, session: session.id)?.result?.any as? [String: Any] ?? ["status": "running", "operationId": receipt.id]
     }
 
@@ -758,6 +795,10 @@ final class NativeControl {
             if destination.id == browser.spaceID { return false }
             if Spaces.store(for: browser.spaceID) !== Spaces.store(for: destination.id) { return true }
             return browser.prefs.agentsAsking == .ask
+        }
+        if action == "tabs.tile" {
+            return browser.prefs.agentsAsking == .ask ||
+                (browser.prefs.agentsAsking != .bypass && (arguments["at"] != nil || arguments["urls"] != nil || arguments["show"] == .bool(true)))
         }
         if action == "live.stop" || action == "routine.delete" { return true }
         // New words run again and again with nobody looking: the person
@@ -789,6 +830,10 @@ final class NativeControl {
                 $0.spaceID == id ? $0.tabs : $0.parked[id]?.tabs ?? []
             }
         } else { return }
+        try ensureIdle(tabs, action: action, operation: operation)
+    }
+
+    private func ensureIdle(_ tabs: [Tab], action: String, operation: String?) throws {
         for tab in tabs {
             let ownPermit: Bool
             if case .native(_, let id) = tab.permit?.kind { ownPermit = id == operation }
@@ -807,6 +852,7 @@ final class NativeControl {
         case "mail.disconnect": return "Disconnect Gmail"
         case "mail.connect": return "Connect Gmail"
         case "mail.reconnect": return "Reconnect Gmail"
+        case "tabs.tile": return "Tile tabs"
         case "tabs.move": return "Move tabs"
         case "tabs.reorder": return "Reorder tabs"
         case "tabs.close": return "Close " + Self.tabCount(strings(arguments["tabs"]).count)
@@ -828,6 +874,13 @@ final class NativeControl {
     }
 
     private func confirmationDetail(_ action: String, target: String, arguments: [String: NativeValue], browser: Browser) -> String {
+        if action == "tabs.tile" {
+            let names = strings(arguments["tabs"]).compactMap { try? tab($0, browser: browser).address?.host() }
+            let hosts = names + strings(arguments["urls"]).compactMap { URL(string: $0)?.host() }
+            let when = string(arguments["at"]).map { " at " + $0 } ?? ""
+            let place = (try? space(target, browser: browser).name) ?? target
+            return "\(string(arguments["layout"]) ?? "") in \(place)\(when)\n" + hosts.joined(separator: "\n")
+        }
         if action == "mail.disconnect" { return "Disconnect \(target), request revocation of Yab's Google access and remove its local mail and draft files. Calendar may also require sign-in again. Mail at Gmail stays." }
         if action == "mail.connect" || action == "mail.reconnect" {
             return "Connect \(string(arguments["email"]) ?? (target == "app" ? "a Gmail account" : target)). Choose the account and grant access yourself in the sign-in window."
@@ -1354,6 +1407,9 @@ final class NativeControl {
                     if case .number(let grain) = state["grain"] { paint.grain = grain }
                     paint.colors = strings(state["colors"]); browser.setSpacePaint(space.id, to: paint)
                 }
+            case "tabs.tile":
+                let id = try space(receipt.target, browser: browser).id
+                try AgentTiles.restore(receipt.before, in: browser, space: id)
             case "space.switch": if case .string(let previous) = receipt.before { try switchSpace(previous, browser: browser) }
             case "space.create":
                 guard case .object(let before) = receipt.before, case .object(let after) = after else { throw NativeFailure("failed", "The previous state is unavailable") }
