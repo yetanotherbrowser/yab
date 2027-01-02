@@ -26,6 +26,8 @@ struct BookmarkBar: View {
     /// What each bookmark shows (Settings › Appearance): its icon and name,
     /// its icon alone, or a folder its name and a site its icon.
     var style: BookmarkStyle = .names
+    /// Each space has a row of its own (Browser.bookmarksApart).
+    var apart = false
 
     @Environment(\.tone) private var tone
     /// How wide the offers in an empty row are, so the rest of it moves
@@ -56,7 +58,7 @@ struct BookmarkBar: View {
 
     var body: some View {
         GeometryReader { space in
-            let nodes = Self.chips(bookmarks.barRoots(in: browser.spaceID, profile: browser.space.signedInAs ?? browser.space.origin), style: style)
+            let nodes = Self.chips(browser.barBookmarks(apart: apart), style: style)
             let room = max(0, space.size.width - lead - trail)
             let fit = Self.fit(nodes, in: room, style: style)
             let run = Self.run(nodes.prefix(fit), more: fit < nodes.count, style: style)
@@ -98,6 +100,8 @@ struct BookmarkBar: View {
                 // Another style is another row at once, not one sliding
                 // into it.
                 .transaction(value: style) { $0.animation = nil }
+                // So is another space's.
+                .transaction(value: browser.spaceID) { $0.animation = nil }
                 .padding(.leading, lead)
                 .padding(.top, top)
             }
@@ -413,6 +417,38 @@ struct BookmarkBar: View {
 }
 
 extension Browser {
+    /// Each space has a bookmarks bar of its own: asked for, and there are
+    /// spaces to have one.
+    var bookmarksApart: Bool { prefs.usesSpaces && prefs.bookmarksPerSpace }
+
+    /// The space whose own bar is up. Mail is no space to keep pages in,
+    /// so it shows the first one's.
+    private var barSpaceID: UUID { spaceID == Space.mailID ? homeSpaceID : spaceID }
+
+    /// The space a bookmark made now goes to; nil for every space's.
+    var bookmarkOwner: UUID? { bookmarksApart ? barSpaceID : nil }
+
+    /// What the bar shows in this space.
+    func barBookmarks(apart: Bool) -> [Bookmark] {
+        bookmarks.barRoots(in: apart ? barSpaceID : spaceID, profile: space.signedInAs ?? space.origin,
+                           apart: apart ? homeSpaceID : nil)
+    }
+
+    /// Where a page kept already counts as kept: this space's bar while
+    /// each has its own; nil for anywhere.
+    var bookmarkScope: [Bookmark]? { bookmarksApart ? barBookmarks(apart: true) : nil }
+
+    /// The bookmark this page is kept as, where that counts.
+    func keptBookmark(_ url: URL) -> Bookmark.ID? { bookmarks.id(for: url, in: bookmarkScope) }
+
+    /// Settings' switch, and the agent's. Turned on, the bookmarks that
+    /// were every space's stay in the space on screen and the others start
+    /// empty; turned off, every space shows them all again.
+    func setBookmarksPerSpace(_ on: Bool) {
+        if on { bookmarks.claim(for: barSpaceID) }
+        prefs.bookmarksPerSpace = on
+    }
+
     /// A bookmark or a folder taken out from its right-click menu, ⌘Z
     /// putting it back; a folder with sites in it is asked about first, as
     /// in Bookmarks.

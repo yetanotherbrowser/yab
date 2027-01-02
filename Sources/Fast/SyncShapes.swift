@@ -664,6 +664,43 @@ enum SyncShapes {
         return RecordShapes.bookmarks(from: records).compactMap(mark)
     }
 
+    /// The same bookmark in the same folder on both sides of a join, each
+    /// set with the one that stays first: one in a space's own bar before
+    /// one in every space's, then the lower id, so both sides keep the same
+    /// one. Bars of two spaces (Bookmark.space) never meet.
+    static func bookmarkTwins(_ marks: [SyncKit.Record]) -> [[SyncKit.Record]] {
+        let byID = Dictionary(marks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func parent(_ record: SyncKit.Record) -> String { record["parent"]?.string ?? "" }
+        // A folder by its name, a page by its address.
+        func what(_ record: SyncKit.Record) -> String { record["url"]?.string ?? "folder:" + (record["title"]?.string ?? "") }
+        func owner(_ record: SyncKit.Record) -> String? {
+            parent(record) == root && record["importKey"]?.string == nil ? record["space"]?.string : nil
+        }
+        // One that is no space's meets the same one in a space, so a Mac
+        // that never had bars apart doesn't bring everything twice.
+        var owners: [String: String] = [:]
+        for mark in marks {
+            if let space = owner(mark) { owners[what(mark)] = min(owners[what(mark)] ?? space, space) }
+        }
+        func bar(_ record: SyncKit.Record) -> String {
+            var top = record
+            var seen: Set<String> = []
+            while parent(top) != root, seen.insert(top.id).inserted, let above = byID[parent(top)] { top = above }
+            guard parent(top) == root, top["importKey"]?.string == nil else { return "" }
+            return owner(top) ?? owners[what(top)] ?? ""
+        }
+        return Dictionary(grouping: marks) { record -> String in
+            // Each under its folder's name, so two bars of the same folders meet.
+            let under = parent(record) == root ? root : byID[parent(record)]?["title"]?.string ?? parent(record)
+            return "\(bar(record))|\(under)|\(what(record))"
+        }.values.filter { $0.count > 1 }.map { twins in
+            twins.sorted { a, b in
+                let mine = owner(a) != nil, other = owner(b) != nil
+                return mine != other ? mine : a.id < b.id
+            }
+        }
+    }
+
     // MARK: Settings
 
     /// The settings that are yours rather than this Mac's, by key, and by
@@ -673,7 +710,7 @@ enum SyncShapes {
     /// subjects and Gmail's labels (docs/casa.md, Sync).
     static let settingKeys: Set<String> = [
         "look", "backdrop", "sidebar", "tabs.glyph", "sidebar.density", "addressbar", "addressbar.full-url", "peek.address",
-        "bookmarks.bar", "pages.zoom", "pages.fonts", "pages.dark", "pages.darkLook", "appearance.appIcon",
+        "bookmarks.bar", "bookmarks.perSpace", "pages.zoom", "pages.fonts", "pages.dark", "pages.darkLook", "appearance.appIcon",
         "tabs.sleep", "tabs.awake", "tabs.tidy", "tabs.researchFolders", "tabs.linkFolders", "tabs.folderEmoji", "tabs.optShiftFolders", "tabs.meetingFolders", "spaces", "pins.everySpace", "peek", "links.small", "links.small.key",
         "split.rule", "quit.warn", "player.shown", "float.leave", "float.away",
         "links.routes", LinkRoutes.manualKey, "links.routes.kept", "links.routes.declined", "shortcuts",

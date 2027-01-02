@@ -26,7 +26,7 @@ extension Bench {
 
     func handleAgentBookmarkAdd(_ c: AgentCall) {
         c.agents.touch(c.session, "bookmarks")
-        c.answer(AgentBookmarks.add(c.request, to: Bookmarks.shared))
+        c.answer(AgentBookmarks.add(c.request, to: Bookmarks.shared, space: c.browser.bookmarkOwner, bar: c.browser.bookmarkScope))
     }
 
     func handleAgentBookmarkDelete(_ c: AgentCall) {
@@ -46,7 +46,7 @@ extension Bench {
 
     func handleAgentBookmarkFolderCreate(_ c: AgentCall) {
         c.agents.touch(c.session, "bookmarks")
-        c.answer(AgentBookmarks.createFolder(c.request, in: Bookmarks.shared))
+        c.answer(AgentBookmarks.createFolder(c.request, in: Bookmarks.shared, space: c.browser.bookmarkOwner))
     }
 
     /// Tabs of the user's own, laid out as asked (Browser.layOut): each

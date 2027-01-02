@@ -70,7 +70,7 @@ object of its own if it needs to (see "When a separate object pays").
 | Layout of the tabs | `sidebar`, `sideShut`, `stripShut`, `sideFlank`, `sideWidth`, `density` | ⌘S, ⇧⌘S, the column's edge dragged (`sideWidth`, every frame of a drag) | App 25, Browser, Query, Lights, Side 17, Peek, SpacePager |
 | Tabs | `glyph`, `sleepsTabs`, `tidyAfter`, `pinsEverySpace`, `usesSpaces`, `usesLiveFolders` | Settings | Side, TabBar, Keep, SpaceFoot, Spaces, LiveFolders |
 | Window look | `look`, `backdrop`, `swatch`, `backdropTransparency`, `backdropColor`, `backdropColors`, `grain`, `lookShift`, `lookSite`, `lookDrawings`, `lookDrawingsStrength`, `lookMode`, `lookGlass` | the look card, every frame of its sliders | LookCard, App, SpacePager, Spaces, WelcomeStage, SettingsWindow |
-| Bars | `addressBar`, `fullURL`, `bookmarkBar`, `bookmarkStyle` | Settings, ⇧⌘B | Query, App, AddressBar, Browser |
+| Bars | `addressBar`, `fullURL`, `bookmarkBar`, `bookmarkStyle`, `bookmarksPerSpace` | Settings, ⇧⌘B | Query, App, AddressBar, Browser |
 | Pages | `pageZoom`, `pageFonts`, `shielded`, `extensionsInPrivate`, `diaryText`, `peeks` | Settings | PageAppearance, NativeControl, SiteControls |
 | Passwords and forms | `passkeys`, `savesPasswords`, `fillsPasswords`, `codesFromMail`, `codesFromTexts`, `savesCards`, `fillsCards`, `fillsForms`, `draftsForms`, `provesToFill` | Settings | SettingsCorePages, WalletKeep, MailCodes |
 | Search | `engine`, `engineCustom`, `searchSuggest`, `siteLearn`, `siteRecent` | Settings | SearchSettings, Browser |

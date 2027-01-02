@@ -115,6 +115,7 @@ enum SafariImport {
     /// imports take them, quietly, then one line for all of it.
     @MainActor
     static func take(_ zip: URL, into browser: Browser, then done: @escaping (Brought?) -> Void) {
+        let space = browser.bookmarkOwner
         DispatchQueue.global(qos: .userInitiated).async {
             guard let export = read(zip) else { return DispatchQueue.main.async { done(nil) } }
             var brought = Brought()
@@ -124,7 +125,7 @@ enum SafariImport {
                 let group = DispatchGroup()
                 if let file = export.bookmarks {
                     group.enter()
-                    browser.takeBookmarks(file: file, quiet: true) { brought.bookmarks = $0 ?? 0; group.leave() }
+                    browser.takeBookmarks(file: file, space: space, quiet: true) { brought.bookmarks = $0 ?? 0; group.leave() }
                 }
                 for file in export.history {
                     group.enter()

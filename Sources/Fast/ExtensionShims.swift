@@ -1314,9 +1314,9 @@ enum ExtensionShims {
             let parent = (spec["parentId"] as? String).flatMap(UUID.init(uuidString:))
             let made: Bookmark
             if let url = (spec["url"] as? String).flatMap(URL.init(string:)) {
-                made = browser.bookmarks.insert(.site(title, url), into: parent)
+                made = browser.bookmarks.insert(.site(title, url), into: parent, space: browser.bookmarkOwner)
             } else {
-                made = browser.bookmarks.insert(.folder(title, []), into: parent)
+                made = browser.bookmarks.insert(.folder(title, []), into: parent, space: browser.bookmarkOwner)
             }
             return node(made, parent: parent?.uuidString ?? "1", index: 0, deep: false)
         case "bookmarks.update":

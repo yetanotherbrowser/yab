@@ -317,6 +317,16 @@ struct AppearancePage: View {
             if browser.bookmarkBarAsked == .always {
                 MenuRow("Bookmarks show", options: BookmarkStyle.allCases.map { (title: $0.title, value: $0) }, selection: $prefs.bookmarkStyle)
                     .settingsAnchor("bookmarks-style")
+                if prefs.usesSpaces {
+                    SettingsRow("Separate bookmarks bar in each space") {
+                        Toggle(SettingsWords.text("Separate bookmarks bar in each space"),
+                               isOn: Binding(get: { prefs.bookmarksPerSpace }, set: { browser.setBookmarksPerSpace($0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    .settingsAnchor("bookmarks-per-space")
+                }
             }
         }
     }

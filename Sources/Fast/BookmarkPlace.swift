@@ -250,6 +250,14 @@ extension Browser {
                 self.bookmarks.move(node.id, into: folder.id)
             })
         }
+        // With a bar for each space, into another one's.
+        if bookmarksApart, node.importKey == nil {
+            for space in spaces where parent != nil || (node.space ?? homeSpaceID) != space.id {
+                out.append(FieldAction(id: "space." + space.id.uuidString, title: "Move to \(space.marked()) Bookmarks Bar", symbol: "yab.bookmark.right", group: 3) {
+                    self.bookmarks.give(node.id, to: space.id)
+                })
+            }
+        }
         return out
     }
 
@@ -312,7 +320,7 @@ extension Browser {
             finishEdit(select: "bookmark." + id.uuidString)
         case .folder(let parent):
             guard !title.isEmpty else { return wrong("title", "A folder needs a name.") }
-            let made = bookmarks.insert(.folder(title, []), into: parent)
+            let made = bookmarks.insert(.folder(title, []), into: parent, space: bookmarkOwner)
             finishEdit(select: "bookmark." + made.id.uuidString)
         default:
             break
