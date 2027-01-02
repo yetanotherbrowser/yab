@@ -1262,6 +1262,14 @@ struct SidePlate: View {
                 .frame(height: layout.height, alignment: .top)
             }
         }
+        // The rows under the plate are laid by the window's column, which
+        // doesn't hear what only this view watches: a private Chromium tab's
+        // pins come once its profile is open, after the column was laid.
+        // Untold, the name and New tab stood under the pins until the
+        // pointer came into the column.
+        .onChange(of: tab.isBlank ? 0 : layout.height) { _, _ in
+            if space == nil { browser.objectWillChange.send() }
+        }
     }
 
     private func press(_ id: String) {

@@ -64,6 +64,15 @@ enum ChromiumPrivateProfiles {
         sided.contains(profile) ? spaces[profile] : nil
     }
 
+    #if DEBUG
+    /// The helper opened `profile` as `space`'s side, as `open` leaves it,
+    /// for tests of what the column draws.
+    static func openedForTest(_ profile: String, as space: Space) {
+        spaces[profile] = space
+        sided.insert(profile)
+    }
+    #endif
+
     /// Opens a site profile in the helper: a private one made with a space
     /// as that space profile's off-the-record side, the space opened first,
     /// when this helper can (nativeHooks "privateExtensions"); else alone.
