@@ -2868,6 +2868,7 @@ class App : public CefApp, public CefBrowserProcessHandler {
   NSString* socket_;
   NSString* bundle_;
   int bundleFolder_;
+  ChildLaunchTrace childTrace_;
  public:
   App(NSString* root, NSString* socket) : socket_(socket), bundle_(NSBundle.mainBundle.bundlePath),
       bundleFolder_(open(NSBundle.mainBundle.bundlePath.fileSystemRepresentation, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)) { dataRoot = root; }
@@ -3066,7 +3067,7 @@ class App : public CefApp, public CefBrowserProcessHandler {
     NSString* bundle = CurrentBundle();
     NSString* path = [bundle stringByAppendingFormat:@"/Contents/Frameworks/%@.app/Contents/MacOS/%@", name, name];
     fprintf(stderr, "YabCore child %s: %s -> %s\n", type.c_str(), command->GetProgram().ToString().c_str(), path.UTF8String);
-    TraceLaunch(dataRoot, [@"core.child." stringByAppendingString:@(type.c_str())], path);
+    childTrace_.Record(dataRoot, type, path);
     command->SetProgram(Key(path));
     // And it is told where that bundle is. CEF finds it as the first path
     // component ending in .app, which in yab.app.old/ is the helper's own

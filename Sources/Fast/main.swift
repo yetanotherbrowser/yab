@@ -77,6 +77,7 @@ default:
     LaunchJournal.record("browser.entry")
     LaunchWarm.start()
     OneYab.take()
+    LaunchJournal.trimInBackground()
     MainActor.assumeIsolated {
         OneYab.listen()
         CrashSessions.start()

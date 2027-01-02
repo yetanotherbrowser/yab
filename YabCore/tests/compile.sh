@@ -10,3 +10,5 @@ clang++ -std=c++20 -O1 YabCore/tests/shield_engine_test.cc -o "$YAB_FARM_OUT/shi
 "$YAB_FARM_OUT/shield-engine-test"
 clang++ -std=c++20 -O1 -IYabCore/src YabCore/tests/touch_line_test.cc -o "$YAB_FARM_OUT/touch-line-test"
 "$YAB_FARM_OUT/touch-line-test"
+clang++ -std=c++20 -fobjc-arc -framework Foundation -IYabCore/src YabCore/tests/launch_trace_test.mm -o "$YAB_FARM_OUT/launch-trace-test"
+"$YAB_FARM_OUT/launch-trace-test"
