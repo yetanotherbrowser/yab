@@ -434,6 +434,7 @@ final class CaptureModel: ObservableObject {
     @Published var secrets = 0
     @Published var tint: NSColor?
     @Published var wallpaper: NSImage?
+    @Published var noteDestinations: [NoteDestination] = []
     /// Said in the pill while a long page is being taken.
     @Published var busy: String?
     /// The picture's size in points, for which shapes suit it.
@@ -447,7 +448,7 @@ final class CaptureModel: ObservableObject {
     var dims: String { "\(Int(pixels.width)) × \(Int(pixels.height))" }
 }
 
-enum CaptureAction { case visible, whole, cancel, edit, save, done, style(CaptureStyle) }
+enum CaptureAction { case visible, whole, cancel, edit, save, done, sendToNote(UUID), style(CaptureStyle) }
 
 // MARK: - the capture
 
@@ -512,6 +513,7 @@ final class Capture {
         case .edit: edit()
         case .save: save()
         case .done: back()
+        case .sendToNote(let id): sendToNote(id)
         case .style(let style): restyle(style)
         }
     }
@@ -536,6 +538,7 @@ final class Capture {
     private func raise(over tab: Tab, quiet: Bool = false) -> Bool {
         guard let web = tab.builtPage, let content = room, content.window != nil, content.window === web.window else { return false }
         self.tab = tab
+        model.noteDestinations = browser?.noteDestinations(for: tab) ?? []
         web.runInYab(CaptureScript.source)
         let view: CaptureView
         if let kept = self.view, kept.superview === content {
@@ -1089,6 +1092,56 @@ final class Capture {
                 guard !unkept else { return }
                 loot.add(Keep(name: file.lastPathComponent, from: page?.host() ?? "", path: file.path, date: Date(),
                               page: page, pageTitle: shot.title.isEmpty ? nil : shot.title))
+            }
+        }
+    }
+
+    /// Append the finished capture as an embedded image in the selected note.
+    /// Composition and PNG encoding stay off the main thread, as they do for
+    /// the clipboard and Downloads paths.
+    private func sendToNote(_ id: UUID) {
+        guard let shot, let browser, let source = tab else { return }
+        let style = model.style
+        let colors = CaptureArt.colors(style, tint: shot.tint)
+        let wallpaper = wallpaperCG
+        let unkept = unkept
+        let page = unkept ? nil : shot.url
+        let title = unkept ? "" : shot.title
+        let citation = page.flatMap { url -> (String, String)? in
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host else { return nil }
+            let path = url.path == "/" ? "" : url.path
+            let query = url.query.map { "?" + $0 } ?? ""
+            return (url.absoluteString, host + path + query)
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak browser, weak source] in
+            let image = CaptureArt.compose(shot, style, colors: colors, wallpaper: wallpaper)
+            let data = image.flatMap { CaptureArt.png($0, scale: shot.scale, from: page, title: title) }
+            DispatchQueue.main.async {
+                guard let self, let browser, let source, let data else {
+                    browser?.toaster.pop("Couldn’t send screenshot to Note", mark: "exclamationmark.triangle")
+                    return
+                }
+                let alt = shot.title.isEmpty ? "Screenshot" : "Screenshot of \(shot.title)"
+                browser.sendCaptureToNote(data, alt: alt,
+                                          sourceURL: citation?.0, sourceLabel: citation?.1,
+                                          from: source, to: id) { [weak self, weak browser] result in
+                    guard let self, let browser else { return }
+                    guard case .sent(let destination) = result else {
+                        if case .tooLarge = result {
+                            browser.toaster.pop("Image is too large to sync in Notes", mark: "exclamationmark.triangle")
+                            return
+                        }
+                        if case .failed = result {
+                            browser.toaster.pop("Couldn’t send screenshot to Note", mark: "exclamationmark.triangle")
+                            return
+                        }
+                        browser.toaster.pop("That Note is no longer available", mark: "exclamationmark.triangle")
+                        return
+                    }
+                    self.close(quick: true)
+                    browser.select(destination)
+                    browser.toaster.pop("Screenshot sent to Note", mark: "note.text")
+                }
             }
         }
     }

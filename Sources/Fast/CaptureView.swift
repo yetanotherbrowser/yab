@@ -1286,6 +1286,29 @@ struct CapturePlateBar: View {
                 .monospacedDigit()
                 .lineLimit(1)
             Spacer(minLength: 8)
+            Menu {
+                if model.noteDestinations.isEmpty {
+                    Button("No notes available") {}
+                        .disabled(true)
+                } else {
+                    ForEach(model.noteDestinations, id: \.id) { note in
+                        Button {
+                            model.act(.sendToNote(note.id))
+                        } label: {
+                            Label(note.title, systemImage: "note.text")
+                        }
+                    }
+                }
+            } label: {
+                Symbol("note.text", size: 13)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.yab(.secondary, .regular))
+            .fixedSize()
+            .accessibilityLabel("Send Screenshot to Note")
             Button("Edit") { model.act(.edit) }
                 .buttonStyle(.yab(.secondary, .regular))
                 .fixedSize()

@@ -54,6 +54,39 @@ struct PinPairTests {
         #expect(!browser.canPinPair(pair))
     }
 
+    /// Add from the split picker and an already open tab both grow the
+    /// pinned group, and each new pane remains pinned with that group.
+    @Test func addingToPinnedSplitKeepsNewPanesInThePinnedGroup() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let (left, right, pair) = try pair(browser)
+        browser.pinPair(pair)
+        browser.settleNow()
+
+        let addedURL = URL(string: "https://example.test/added")!
+        #expect(browser.canHost(left))
+        #expect(browser.splitOpen(addedURL, beside: left))
+        let added = try #require(browser.active)
+        #expect(added.address == addedURL && added.pin != nil)
+
+        let alreadyOpen = browser.open(other, foreground: false)
+        #expect(browser.canCarry(alreadyOpen, beside: left))
+        browser.split(alreadyOpen, with: left)
+
+        let expanded = try #require(browser.pinPair(of: left.id))
+        #expect(expanded.members == [left.id, alreadyOpen.id, added.id, right.id])
+        #expect(expanded.members.allSatisfy { browser.tab(id: $0)?.pin != nil })
+        #expect(browser.gridPins.map(\.id) == [left.id])
+        #expect(browser.active === alreadyOpen)
+
+        browser.writeSession(now: true)
+        let saved = Session.read(space: browser.spaceID, window: id)
+        let stored = try #require(saved.pairs?.first)
+        let indices = [stored.first, stored.second] + (stored.more ?? [])
+        #expect(indices.count == 4)
+        #expect(indices.allSatisfy { saved.tabs[$0].pin != nil })
+    }
+
     /// Two pins put side by side (their copies, as Arc carries a pin) pin
     /// as one square of those two pins: the copies go, no page is pinned
     /// twice, and the pair stays on screen (feedback #349).

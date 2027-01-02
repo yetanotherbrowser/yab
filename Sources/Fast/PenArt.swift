@@ -206,8 +206,8 @@ extension PenArt {
     }
 
     /// A page's tile, in its own colors.
-    static func draw(_ page: SettingsPage, in rect: NSRect, dark: Bool, art: CGFloat = 1) {
-        draw(name(page), symbol: page.icon, color: color(page), whole: page == .about, in: rect, dark: dark, art: art)
+    static func draw(_ page: SettingsPage, in rect: NSRect, dark: Bool, art: CGFloat = 1, paper: Bool = true) {
+        draw(name(page), symbol: page.icon, color: color(page), whole: page == .about, in: rect, dark: dark, art: art, paper: paper)
     }
 
     /// A tile: paper, the marker under in `color` (none for a basic), the
@@ -215,17 +215,19 @@ extension PenArt {
     /// its own is set in ink on the same paper, so no tile is left in the
     /// old dress. `art` shrinks the drawing on its paper: a field row's
     /// tile sits among glyphs half its side, and a full one reads bigger.
-    static func draw(_ key: String?, symbol: String, color: NSColor?, whole: Bool = false, in rect: NSRect, dark: Bool, art: CGFloat = 1) {
-        let radius = rect.width * 0.25
-        let paper = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        PenArt.paper(dark: dark).setFill()
-        paper.fill()
-        let line = max(0.5, rect.width / 56)
-        let rim = NSBezierPath(roundedRect: rect.insetBy(dx: line / 2, dy: line / 2),
-                               xRadius: radius - line / 2, yRadius: radius - line / 2)
-        rim.lineWidth = line
-        PenArt.rim(dark: dark).setStroke()
-        rim.stroke()
+    static func draw(_ key: String?, symbol: String, color: NSColor?, whole: Bool = false, in rect: NSRect, dark: Bool, art: CGFloat = 1, paper: Bool = true) {
+        if paper {
+            let radius = rect.width * 0.25
+            let tile = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            PenArt.paper(dark: dark).setFill()
+            tile.fill()
+            let line = max(0.5, rect.width / 56)
+            let rim = NSBezierPath(roundedRect: rect.insetBy(dx: line / 2, dy: line / 2),
+                                   xRadius: radius - line / 2, yRadius: radius - line / 2)
+            rim.lineWidth = line
+            PenArt.rim(dark: dark).setStroke()
+            rim.stroke()
+        }
         // About's dot is whole; a swipe sits under the ink, see-through.
         let shape = key.flatMap { swipe[$0] != nil ? $0 : borrowed[$0] } ?? "ai"
         let drawn = rect.insetBy(dx: rect.width * (1 - art) / 2, dy: rect.height * (1 - art) / 2)
@@ -275,6 +277,7 @@ final class PenTile: NSView {
     enum Source { case page(SettingsPage), symbol(String, NSColor?) }
     let source: Source
     var art: CGFloat = 1
+    var showsPaper = true
 
     init(page: SettingsPage, art: CGFloat = 1) { source = .page(page); self.art = art; super.init(frame: .zero) }
     /// The label's color or black is ink, not a feature's: no swipe under it.
@@ -295,8 +298,8 @@ final class PenTile: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             switch source {
-            case .page(let page): PenArt.draw(page, in: bounds, dark: dark, art: art)
-            case .symbol(let symbol, let tint): PenArt.draw(PenArt.key(symbol), symbol: symbol, color: tint, in: bounds, dark: dark, art: art)
+            case .page(let page): PenArt.draw(page, in: bounds, dark: dark, art: art, paper: showsPaper)
+            case .symbol(let symbol, let tint): PenArt.draw(PenArt.key(symbol), symbol: symbol, color: tint, in: bounds, dark: dark, art: art, paper: showsPaper)
             }
         }
     }
@@ -307,13 +310,13 @@ struct PenTileView: NSViewRepresentable {
     private let make: () -> PenTile
     var side: CGFloat = 56
 
-    init(page: SettingsPage, side: CGFloat = 56, art: CGFloat = 1) {
-        make = { PenTile(page: page, art: art) }
+    init(page: SettingsPage, side: CGFloat = 56, art: CGFloat = 1, paper: Bool = true) {
+        make = { let tile = PenTile(page: page, art: art); tile.showsPaper = paper; return tile }
         self.side = side
     }
 
-    init(symbol: String, tint: NSColor?, side: CGFloat = 28, art: CGFloat = 1) {
-        make = { PenTile(symbol: symbol, tint: tint, art: art) }
+    init(symbol: String, tint: NSColor?, side: CGFloat = 28, art: CGFloat = 1, paper: Bool = true) {
+        make = { let tile = PenTile(symbol: symbol, tint: tint, art: art); tile.showsPaper = paper; return tile }
         self.side = side
     }
 

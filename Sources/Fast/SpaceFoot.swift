@@ -600,6 +600,7 @@ enum FootPlusMenu {
         if browser.spacesShown {
             line("New Space…", "square.2.layers.3d") { SpaceTray.open(browser) }
         }
+        line("New Note", "note.text") { browser.newNote() }
         line("New Folder", "yab.folder.plus") {
             browser.folderBook.unfoldSpace()
             browser.newEmptyFolder()

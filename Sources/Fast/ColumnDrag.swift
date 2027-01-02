@@ -139,6 +139,11 @@ final class ColumnGrip {
 
 @MainActor
 final class ColumnHand: NSObject {
+    private let cursorOwner = UUID()
+    private func updateDragCursor() {
+        if dragging != nil || pinDragging != nil { TabDragCursor.begin(cursorOwner) }
+        else { TabDragCursor.end(cursorOwner) }
+    }
     unowned let page: ColumnPage
     private weak var browser: Browser?
     private var folders: Folders { browser?.folderBook ?? .shared }
@@ -185,7 +190,12 @@ final class ColumnHand: NSObject {
 
     // MARK: SideBar's drag state
 
-    private(set) var dragging: Tab.ID? { didSet { letGo(oldValue != nil) } }
+    private(set) var dragging: Tab.ID? {
+        didSet {
+            updateDragCursor()
+            letGo(oldValue != nil)
+        }
+    }
     private var from = 0
     private var travel: CGFloat = 0
     private var target = 0
@@ -193,7 +203,12 @@ final class ColumnHand: NSObject {
     private var landedFor = 0
     private var fromSlot = 0
     private var sinking: Tab.ID?
-    private(set) var pinDragging: Tab.ID? { didSet { letGo(oldValue != nil) } }
+    private(set) var pinDragging: Tab.ID? {
+        didSet {
+            updateDragCursor()
+            letGo(oldValue != nil)
+        }
+    }
     private var pinFrom = 0
     private var pinTravel: CGSize = .zero
     private var pinGoal = 0
@@ -558,6 +573,9 @@ final class ColumnHand: NSObject {
     private func attempt(_ event: NSEvent) -> Bool {
         // A row being renamed keeps its own presses, to place the caret.
         guard let browser, event.type == .leftMouseDown else { return false }
+        if let id = browser.editingSplit,
+           case .pair(let first, _) = page.item(at: page.convert(event.locationInWindow, from: nil))?.kind,
+           first.id == id { return false }
         if browser.editingTab != nil, let cell = page.cellAt(event), cell.kind == .tab, cell.current?.editing == true { return false }
         return page.item(at: page.convert(event.locationInWindow, from: nil)) != nil
     }
@@ -780,14 +798,14 @@ final class ColumnHand: NSObject {
 
     private func alone(_ held: Tab) -> [Tab] {
         guard let browser, let pair = browser.pair(of: held.id), pair.first == held.id else { return looseTabs }
-        return looseTabs.filter { $0.id != pair.second }
+        return looseTabs.filter { $0.id == pair.first || !pair.contains($0.id) }
     }
 
     private var pairRows: [Int]? {
         guard let browser, !browser.pairs.isEmpty else { return nil }
         var row = -1
         return looseTabs.map { tab in
-            if browser.pair(of: tab.id)?.second != tab.id { row += 1 }
+            if browser.pair(of: tab.id).map({ $0.first != tab.id }) != true { row += 1 }
             return max(0, row)
         }
     }
@@ -1192,14 +1210,10 @@ final class ColumnHand: NSObject {
             travel = 0
             aim = nil
             target = from
-            let pair = pinnablePair(tab)
             land(tab, at: pinCenter(carry.index, count: count), size: CGSize(width: cell.width, height: cell.height)) {
                 // A pair row: the pair pinned as one, its square where the
                 // gap was, as the menu's Pin Pair makes it (PinPairs.swift).
-                if let pair {
-                    browser.pinPair(pair, cell: carry.index)
-                    return
-                }
+                if browser.pinDraggedSplit(tab, cell: carry.index) { return }
                 // A half of a pair leaves a square on its page (`pin`).
                 let pinned = browser.pin(tab) ?? tab
                 browser.move(pinned, to: carry.index)
@@ -1924,7 +1938,7 @@ final class ColumnHand: NSObject {
                  size: CGSize(width: columnWidth, height: SideBar.row)) {
                 // A pinned pair's square comes down a pair row (`unpin`),
                 // both halves where it lands.
-                let halves = [tab] + [browser.pinMate(of: tab)].compactMap { $0 }
+                let halves = browser.pinMembers(of: tab)
                 browser.unpin(tab)
                 if spot.kept, halves.allSatisfy(\.keepable) {
                     for half in halves {
@@ -1948,7 +1962,7 @@ final class ColumnHand: NSObject {
         let start = pinCenter(pinFrom, count: count)
         let end = pinCenter(pinGoal, count: count)
         let left = CGSize(width: start.x + pinTravel.width - end.x, height: start.y + pinTravel.height - end.y)
-        if pinGoal != pinFrom { browser.move(tab, to: browser.pinRow(forCell: pinGoal, moving: tab, from: pinFrom)) }
+        if pinGoal != pinFrom { browser.movePinGroup(tab, toCell: pinGoal) }
         pinDragging = nil
         pinTravel = .zero
         resting = tab.id
@@ -1963,7 +1977,7 @@ final class ColumnHand: NSObject {
 
     private func pinPlace(_ index: Int, shared: Bool, moving: Bool = false) -> Int {
         guard let browser, browser.showsShared(browser.spaceID) else { return index }
-        let count = browser.tabs.prefix { $0.everywhere != nil }.count
+        let count = browser.gridPins.prefix { $0.everywhere != nil }.count
         return shared ? min(index, max(0, count - (moving ? 1 : 0))) : max(index, count)
     }
 
@@ -1985,7 +1999,7 @@ final class ColumnHand: NSObject {
     /// The pair whose row `tab` heads, when it can be pinned as one: let go
     /// in the pins, it becomes a pinned pair's square (PinPairs.swift).
     private func pinnablePair(_ tab: Tab) -> Pair? {
-        guard let browser, tab.pin == nil, let pair = browser.pair(of: tab.id), pair.first == tab.id, browser.canPinPair(pair) else { return nil }
+        guard let browser, tab.pin == nil, let pair = browser.pair(of: tab.id), browser.canPinPair(pair) else { return nil }
         return pair
     }
 
@@ -2037,7 +2051,7 @@ final class ColumnHand: NSObject {
     /// The row's tabs: a pair row's two, first and second, or the one.
     private func withMate(_ tab: Tab) -> [Tab.ID] {
         guard let browser, let pair = browser.pair(of: tab.id), pair.first == tab.id, browser.tab(id: pair.second) != nil else { return [tab.id] }
-        return [pair.first, pair.second]
+        return pair.members
     }
 
     private func gather(_ ids: [Tab.ID], held tab: Tab, index: Int, at point: CGPoint) {
@@ -2049,7 +2063,7 @@ final class ColumnHand: NSObject {
         let blank = browser.tabs.filter { ids.contains($0.id) && $0.isBlank }.count
         // A pair row in the hand is drawn as the pair row, not a stack of
         // two, and goes up into the pins as one square (PinPairs.swift).
-        let pair = browser.pair(of: tab.id).flatMap { pair in ids == [pair.first, pair.second] ? pair : nil }
+        let pair = browser.pair(of: tab.id).flatMap { pair in ids == pair.members ? pair : nil }
         let mate = pair.flatMap { browser.tab(id: $0.second) }
         let pinnable = pair.map { browser.canPinPair($0) ? 1 : 0 } ?? ids.count - blank
         herd = Herd(ids: ids, members: Set(ids), held: tab.id, pinnable: pinnable, home: home, index: home, grip: startAt.y - middle)
@@ -2146,8 +2160,9 @@ final class ColumnHand: NSObject {
             page.hand(spot, ColumnMotion.settle)
             page.stackGoes(into: false)
             self.herd?.pinAt = nil
-            if let pair = browser.pair(of: herd.held), herd.ids == [pair.first, pair.second] {
-                browser.pinPair(pair, cell: at)
+            if let pair = browser.pair(of: herd.held), Set(herd.ids) == Set(pair.members),
+               let held = group.first(where: { $0.id == herd.held }) {
+                browser.pinDraggedSplit(held, cell: at)
             } else {
                 browser.pin(group, at: at)
             }

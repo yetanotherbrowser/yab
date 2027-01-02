@@ -598,6 +598,52 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// YouTube), decided with the blocker's lists at each navigation.
     var skipsAds = false
 
+    /// A local document, when this tab is a note rather than a web page.
+    var note: TabNote?
+    var routineSheet: RoutineEditing.Sheet?
+    var routineDraft: RoutineDraft?
+    var hasNativePage: Bool { note != nil || routineSheet != nil }
+
+    func installRoutine(_ url: URL) {
+        let sheet = RoutinePage.sheet(for: url)
+        routineSheet = sheet
+        routineDraft = RoutineDraft(sheet.routine)
+        address = url
+        pending = nil
+        engineTitle = nil
+        retainingEngineTitle = true
+        title = "New Routine"
+        adoptIcon()
+    }
+
+    func installNote(_ note: TabNote) {
+        if builtPage != nil || sleepingChromium != nil {
+            goSerial &+= 1
+            discard()
+        }
+        routineSheet = nil
+        routineDraft = nil
+        engineURL = nil
+        engineLoading = false
+        engineBack = false
+        engineForward = false
+        pageTheme = nil
+        pageUnderColor = nil
+        carriedEntry = nil
+        self.note = note
+        address = NotePage.url(id)
+        pending = nil
+        engineTitle = nil
+        retainingEngineTitle = true
+        title = note.title
+        adoptIcon()
+    }
+
+    func updateNoteTitle() {
+        guard let note, title != note.title else { return }
+        title = note.title
+    }
+
     private(set) var title = "" {
         willSet { relay.send(\.title, newValue) }
     }
@@ -1143,6 +1189,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// Yab's own page's mark, on its tab and on its row in the field; nil
     /// for a site, which wears its kept icon.
     static func ownIcon(_ url: URL?) -> NSImage? {
+        if RoutinePage.matches(url) { return Glyphs.image(SettingsPage.agentRoutines.icon, size: 16) }
+        if NotePage.matches(url) { return Glyphs.image("note.text", size: 16) }
         // What Yab keeps about you: a notebook.
         if KnowPage.isKnow(url) { return Glyphs.image("notes", side: 16) }
         // The mail page wears its own mark, as a pin and as a tab: the
@@ -1499,6 +1547,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The engine Search with… names, its space's (EngineChoice).
     @ObservationIgnored var onSearchName: ((Tab) -> String)?
     @ObservationIgnored var onSelectionCommand: ((Tab, String?) -> Void)?
+    @ObservationIgnored var onSendNote: ((Tab, String, Bool, UUID) -> Void)?
+    @ObservationIgnored var onNoteChoices: ((Tab) -> [NoteDestination])?
     @ObservationIgnored var onSelectionMenu: ((Tab) -> [SelectionCommand])?
     @ObservationIgnored var onSelectionTouch: ((Tab) -> Void)?
     @ObservationIgnored var onSelectionPause: ((Tab) -> Void)?
@@ -2042,6 +2092,29 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.cover, newValue) }
     }
 
+    /// Last usable page image for split motion. Failed or late captures never
+    /// replace it. Kept in memory only, including for private tabs.
+    @ObservationIgnored private(set) var splitPreview: NSImage?
+    @ObservationIgnored private var splitPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var splitPreviewTurn = 0
+
+    private func refreshSplitPreview(for page: any PageHandle) {
+        splitPreviewTask?.cancel()
+        splitPreviewTurn += 1
+        let turn = splitPreviewTurn
+        splitPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard let self, !Task.isCancelled, self.builtPage === page,
+                  let view = page as? NSView, view.window != nil,
+                  !view.isHiddenOrHasHiddenAncestor, view.bounds.width > 0 else { return }
+            page.snapshot(PageShot(width: 900, afterUpdates: false, brief: true)) { [weak self] image, _ in
+                guard let self, self.splitPreviewTurn == turn, self.builtPage === page,
+                      let image, image.size.width > 0, image.size.height > 0 else { return }
+                self.splitPreview = image
+            }
+        }
+    }
+
     /// When the title last reached the row, and whether a later one is
     /// waiting its turn. See `retitle`.
     @ObservationIgnored private var titled = Date.distantPast
@@ -2360,6 +2433,14 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         web.onSelectionCommand = { [weak self] command in
             guard let self else { return }
             self.onSelectionCommand?(self, command)
+        }
+        web.onNoteChoices = { [weak self] in
+            guard let self else { return [] }
+            return self.onNoteChoices?(self) ?? []
+        }
+        web.onSendNote = { [weak self] text, link, destination in
+            guard let self else { return }
+            self.onSendNote?(self, text, link, destination)
         }
         web.onMeasure = { [weak self] in
             guard let self, self.isDev, !(self.toolsOpen?(self) ?? false) else { return nil }
@@ -3550,6 +3631,14 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     @ObservationIgnored var httpNavigation = HTTPNavigation(input: nil, destination: nil)
 
     func go(to url: URL, fresh: Bool = false) {
+        // Notes have no web history to return to. Keep the document and
+        // send navigation to a new tab, as for other native surfaces.
+        if note != nil {
+            onCross?(self, url)
+            return
+        }
+        routineSheet = nil
+        routineDraft = nil
         if videoOpening.going(to: url) { built?.endVideoOpening() }
         // A page chosen by hand takes over a pending Instant Link.
         if instantState == .searching { instantTask?.cancel(); instantTask = nil; instantState = nil }
@@ -3685,6 +3774,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// address is remembered; everything the page was holding is let go, so a
     /// pin you are not reading costs a line in a file and nothing else.
     func rest(closing: Bool = false) {
+        guard note == nil else { return }
         guard let url = address else { return }
         letGoDeaf()
         pending = url
@@ -3802,6 +3892,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// Back still going back. What was typed and not sent is the one thing
     /// that can't come back, which is why the browser asks `unsaved` first.
     func sleep(picture: Data?, reason: FeedbackDiagnostics.SleepReason = .other, maySleep: (() -> Bool)? = nil, done: ((Bool) -> Void)? = nil) {
+        guard note == nil else { done?(false); return }
         if let chromium = builtPage as? ChromiumPage {
             guard let url = address, sleepAttempt == nil else { done?(false); return }
             let attempt = UUID(), revision = engineNavigationRevision
@@ -4343,6 +4434,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// Asked anything at all, the page answers with one particular error, and
     /// the answer to that is to load it again.
     func revive() {
+        guard note == nil else { return }
         // Remote pages report loss through their event stream and recover on
         // explicit navigation/reload. The WebKit readiness probe must not
         // instantiate or cast a second engine when a column row is selected.
@@ -4380,6 +4472,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// with a second one of its own for the same address.
     @discardableResult
     func wake() -> Bool {
+        guard note == nil else { return false }
         guard let url = pending else { return false }
         pending = nil
         waking = true
@@ -5303,6 +5396,12 @@ extension Tab: PageStateEvents {
             }
         case .loading(let value):
             engineLoading = value
+            if value {
+                splitPreviewTask?.cancel()
+                splitPreviewTurn += 1
+            } else {
+                refreshSplitPreview(for: page)
+            }
             if !value, let transfer = engineSwitchDocument, let destination = page.url,
                ["http", "https"].contains(destination.scheme?.lowercased() ?? "") {
                 engineSwitchDocument = nil

@@ -2494,7 +2494,7 @@ private struct ChatHistory: View {
 /// slab beside a dark column of white words (#374). Only the light or dark,
 /// not the tone itself: on the site's color a switch of tabs draws the
 /// column again only when the site's light or dark changes (#186).
-private struct ChatColumnScheme: ViewModifier {
+struct ChatColumnScheme: ViewModifier {
     let browser: Browser
     @Environment(\.colorScheme) private var window
 
@@ -2517,7 +2517,7 @@ private struct ChatColumnScheme: ViewModifier {
 /// color, grain and drawings, under a veil of the page's ground deep enough
 /// for the words: on the page's own plate it was a gray slab beside a
 /// column in the space's colors. With no look it is the page's plate.
-private struct ChatColumnGround: View {
+struct ChatColumnGround: View {
     let browser: Browser
     /// How much of the page's ground lies over the look.
     static let veil: CGFloat = 0.55

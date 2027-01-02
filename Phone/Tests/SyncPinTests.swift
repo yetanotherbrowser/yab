@@ -34,6 +34,26 @@ final class SyncPinTests: XCTestCase {
         XCTAssertEqual(SyncTab.monogram("about:blank"), "•")
     }
 
+    func testMacSplitMovesOnlyOnceEveryPaneHasArrived() throws {
+        let engine = try PhoneSync(seal: .make(), options: .init(base: URL(string: "https://sync.test")!, folder: folder,
+                                                                device: .init(id: "phone", name: "Test iPhone", model: "iPhone"),
+                                                                transport: SyncMemoryServer()))
+        let tabs = try (0..<3).map {
+            try engine.openTab(url: "https://split.test/\($0)", title: "Tab \($0)", in: "home", list: .kept)
+        }
+        var split = SyncPair(first: tabs[0].id, second: tabs[1].id, space: "home", share: 0.4)
+        split.more = [tabs[2].id]
+        split.minimized = tabs[2].id
+        split.name = "Research"
+        let key = Record.Key(collection: SyncCollection.pair, id: split.id)
+        try engine.journal.change(key, split.fields)
+        for tab in tabs.prefix(2) { try engine.move(tab.id, to: "work", at: .bottom) }
+        XCTAssertEqual(engine.journal.record(key).flatMap(SyncPair.init), split)
+        try engine.move(tabs[2].id, to: "work", at: .bottom)
+        split.space = "work"
+        XCTAssertEqual(engine.journal.record(key).flatMap(SyncPair.init), split)
+    }
+
     func testOpenedAsAPinIsSharedImmediatelyAndKeepsItsLetterWhenMoved() throws {
         let engine = try PhoneSync(seal: .make(), options: .init(base: URL(string: "https://sync.test")!, folder: folder,
                                                                 device: .init(id: "phone", name: "Test iPhone", model: "iPhone"),

@@ -132,6 +132,7 @@ struct KeptFolderItems: View {
     let browser: Browser
 
     var body: some View {
+        Button("New Note", mark: "note.text") { browser.newNote() }
         Button("New Folder", mark: "yab.folder.plus") {
             browser.folderBook.unfoldSpace()
             browser.newEmptyFolder()

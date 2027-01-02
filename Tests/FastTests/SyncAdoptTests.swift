@@ -48,6 +48,36 @@ struct SyncAdoptTests {
         }
     }
 
+    @Test func aLiveWindowWritesBackTheWholeSplitAndNote() throws {
+        try world { browser in
+            let a = page(browser, 1), b = page(browser, 2), id = UUID()
+            browser.lay([a, b])
+            browser.activeID = a.id
+            let note = Session.Entry(url: NotePage.url(id).absoluteString, title: "Draft", id: id.uuidString, note: "Draft")
+            var shape = Session.Shape(tabs: [entry(a), entry(b), note], active: 0,
+                                      pairs: [.init(first: 0, second: 1, share: 0.4, minimized: 2, more: [2],
+                                                    name: "Research", sizes: [0: 0.8, 1: 1.2, 2: 1])])
+            browser.adopt(shape, in: browser.spaceID)
+            let tab = try #require(browser.tab(id: id))
+            #expect(tab.note?.saved == "Draft")
+            #expect(browser.pairs.first?.members == [a.id, b.id, id])
+            #expect(browser.pairs.first?.resting == [id])
+            let saved = Session.read(space: browser.spaceID, window: browser.windowID)
+            #expect(saved.tabs.last?.note == "Draft")
+            #expect(saved.pairs?.first?.name == "Research")
+            #expect(saved.pairs?.first?.sizes == shape.pairs?.first?.sizes)
+
+            shape.tabs[2].note = "Remote edit"
+            browser.adopt(shape, in: browser.spaceID)
+            let editor = try #require(tab.note)
+            #expect(editor.saved == "Remote edit")
+            editor.text = "Unsaved edit"
+            shape.tabs[0].name = "Renamed elsewhere"
+            browser.adopt(shape, in: browser.spaceID)
+            #expect(tab.note === editor && editor.saved == "Unsaved edit")
+        }
+    }
+
     /// Feedback #1877: a tab just opened here, which sync's journal has not
     /// had yet (opened after a delivery read the rows, or a link's tab with
     /// no address yet), is not "closed elsewhere". It stays in front, where

@@ -39,6 +39,8 @@ extension PageView {
         web.onHideAt = nil
         web.onCapture = nil
         web.onSelectionCommand = nil
+        web.onSendNote = nil
+        web.onNoteChoices = nil
         web.onSelectionMenu = nil
         web.onTranslationMenu = nil
         web.onAppleCodeContext = nil

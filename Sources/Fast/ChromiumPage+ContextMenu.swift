@@ -102,6 +102,7 @@ struct ChromiumMenuRow: Equatable {
         case inspect, viewSource
         case highlightLink
         case selectionCommand(String?), hide, capture, saveMedia(URL), share(URL)
+        case sendNote(String, Bool, UUID)
     }
     let title: String
     let id: String?
@@ -117,8 +118,13 @@ struct ChromiumMenuRow: Equatable {
     /// `web`: a page of a site, where Capture and Hide Element mean something.
     @MainActor static func rows(for c: ChromiumMenuContext, searchName: String, canGoBack: Bool, canGoForward: Bool,
                      askable: Bool, commands: [SelectionCommand] = [], website: Bool = false,
-                     privateLink: Bool = true, highlight: Bool = false) -> [ChromiumMenuRow?] {
+                     privateLink: Bool = true, notes: [NoteDestination] = [],
+                     highlight: Bool = false) -> [ChromiumMenuRow?] {
         var out: [ChromiumMenuRow?] = []
+        func noteMenu(_ title: String, text: String, link: Bool) -> ChromiumMenuRow {
+            let rows = notes.map { ChromiumMenuRow(title: $0.title, id: nil, action: .sendNote(text, link, $0.id)) }
+            return ChromiumMenuRow(title: title, id: nil, action: nil, enabled: !rows.isEmpty, rows: rows.map { $0 })
+        }
         let section = { (rows: [ChromiumMenuRow]) in
             guard !rows.isEmpty else { return }
             if !out.isEmpty { out.append(nil) }
@@ -152,6 +158,7 @@ struct ChromiumMenuRow: Equatable {
             }
             rows.append(ChromiumMenuRow(title: "Copy Link", id: "WKMenuItemIdentifierCopyLink", action: .copy(c.copyLink)))
             if ["http", "https"].contains(scheme) {
+                rows.append(noteMenu("Send Link to Note", text: link.absoluteString, link: true))
                 rows.append(ChromiumMenuRow(title: "Share\u{2026}", id: "WKMenuItemIdentifierShareMenu", action: .share(link)))
             }
             if let address = PageView.emailAddress(link) {
@@ -206,6 +213,7 @@ struct ChromiumMenuRow: Equatable {
                 rows.append(ChromiumMenuRow(title: "Go to “\(Address.pretty(url))”", id: "YabGoToSelectedURL", action: .goTo(url)))
             }
             rows.append(ChromiumMenuRow(title: "Search with \(searchName)", id: "WKMenuItemIdentifierSearchWeb", action: .search(words)))
+            rows.append(noteMenu("Send Selection to Note", text: words, link: false))
             section(rows)
             section(commands.map { ChromiumMenuRow(title: SelectionCommand.menuTitle($0.name), id: nil, action: .selectionCommand($0.id)) }
                 + [ChromiumMenuRow(title: "More Commands\u{2026}", id: "YabMoreCommands", action: .selectionCommand(nil))])
@@ -355,7 +363,8 @@ extension ChromiumPage {
                                         canGoBack: canGoBack, canGoForward: canGoForward, askable: !tab.shy,
                                         commands: tab.onSelectionMenu?(tab) ?? [],
                                         website: ["http", "https"].contains(url?.scheme?.lowercased() ?? ""),
-                                        privateLink: !tab.shy, highlight: HighlightLink.offered(on: tab))
+                                        privateLink: !tab.shy, notes: tab.onNoteChoices?(tab) ?? [],
+                                        highlight: HighlightLink.offered(on: tab))
         guard !rows.isEmpty else { session.answer(nil); return }
         let menu = Self.pageMenu(rows, session: session)
         let translation = tab.onTranslationMenu?(tab) ?? []
@@ -471,6 +480,7 @@ extension ChromiumPage {
         case .forward: tab.forward()
         case .reload: tab.reload()
         case .selectionCommand(let id): tab.onSelectionCommand?(tab, id)
+        case .sendNote(let text, let link, let destination): tab.onSendNote?(tab, text, link, destination)
         case .saveMedia(let url):
             let pointed = tab.pointedMedia.flatMap { CACurrentMediaTime() - $0.at < 30 ? $0.media : nil }
             tab.onMediaSave?(tab, VideoSave.pointed(source: url, heard: pointed, audio: audio))

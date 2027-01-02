@@ -179,7 +179,7 @@ enum ColumnLayout {
         let loose = browser.tabs.filter { $0.pin == nil }
         let joined = !browser.pairs.isEmpty
         var cells: [Cell] = loose.compactMap { tab in
-            if joined, browser.pair(of: tab.id)?.second == tab.id { return nil }
+            if joined, let pair = browser.pair(of: tab.id), pair.first != tab.id { return nil }
             if let place = folders.place(of: tab), !place.shown, !place.listed, !place.head { return nil }
             return .tab(tab)
         }
@@ -402,7 +402,7 @@ enum ColumnLayout {
             if let tab {
                 // A pinned pair's id names both: the cell is drawn anew when
                 // the pair comes or goes.
-                let mate = browser.pinMate(of: tab).map { "+" + $0.id.uuidString } ?? ""
+                let mate = browser.pinMembers(of: tab).dropFirst().map { "+" + $0.id.uuidString }.joined()
                 items.append(ColumnItem(id: "pin " + tab.id.uuidString + mate, kind: .pin(tab), indent: 0, y: y, height: grid.height, x: x, width: grid.width))
             } else {
                 items.append(ColumnItem(id: "pin gap \(gap)", kind: .pinGap, indent: 0, y: y, height: grid.height, x: x, width: grid.width))
@@ -436,7 +436,8 @@ enum ColumnLayout {
         let folders = browser.folderBook
         let all = row.tabs + travelling
         // A pinned pair is one cell (PinPairs.swift).
-        let tucked = Set(row.pairs.filter { pair in all.contains { $0.id == pair.first && $0.pin != nil } && all.contains { $0.id == pair.second && $0.pin != nil } }.map(\.second))
+        let pinIDs = Set(all.filter { $0.pin != nil }.map(\.id))
+        let tucked = Set(row.pairs.filter { $0.members.allSatisfy(pinIDs.contains) }.flatMap { $0.members.dropFirst() })
         let pins = all.filter { $0.pin != nil && !tucked.contains($0.id) }
         let loose = all.filter { $0.pin == nil }
         let empty = folders.empties(in: space.id)
@@ -455,7 +456,7 @@ enum ColumnLayout {
             case .tab(let tab, let depth):
                 if let pair = row.pairs.first(where: { $0.first == tab.id }), let other = row.tabs.first(where: { $0.id == pair.second }) {
                     add(tab.id.uuidString, .pair(tab, other), indent: CGFloat(depth) * Folders.indent)
-                } else if !row.pairs.contains(where: { $0.second == tab.id }) {
+                } else if !row.pairs.contains(where: { $0.contains(tab.id) }) {
                     add(tab.id.uuidString, .tab(tab), indent: CGFloat(depth) * Folders.indent)
                 }
             case .line:

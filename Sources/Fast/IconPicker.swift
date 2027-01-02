@@ -17,6 +17,7 @@ final class IconPicking: ObservableObject {
     enum Target: Hashable {
         case tab(UUID)
         case nest(UUID)
+        case split(UUID)
     }
 
     @Published var target: Target?
@@ -120,6 +121,20 @@ extension View {
             browser?.writeSession(now: true)
         })
         .id(browser.prefs.sidebar ? "folder-\(browser.prefs.sideFlank.rawValue)" : "folder-top")
+    }
+
+    /// A split group's icon is stored with the group, not any one page.
+    func iconPicker(_ pair: Pair, in browser: Browser) -> some View {
+        modifier(IconPickerHang(target: .split(pair.first), anchor: nil,
+                                mark: { browser.pair(of: pair.first)?.customMark }) { [weak browser] mark in
+            browser?.setSplitMark(containing: pair.first, to: mark)
+        })
+    }
+
+    @ViewBuilder
+    func splitGroupIconPicker(_ pair: Pair?, in browser: Browser) -> some View {
+        if let pair { iconPicker(pair, in: browser) }
+        else { self }
     }
 }
 

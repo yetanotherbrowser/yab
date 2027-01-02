@@ -1544,7 +1544,9 @@ final class ColumnOverlay: NSView {
         }
         let host = carryHost ?? host()
         carryHost = host
-        let view = toned(Carried(tab: carry.tab, mate: carry.mate, prefs: carry.browser.prefs, folded: carry.folded, size: carry.size, landing: carry.landing,
+        let view = toned(Carried(tab: carry.tab, mate: carry.mate,
+                                 customMark: carry.browser.pair(of: carry.tab.id)?.customMark,
+                                 prefs: carry.browser.prefs, folded: carry.folded, size: carry.size, landing: carry.landing,
                                  live: carry.live).position(carry.at), carry.look)
         if let animation { withAnimation(animation) { host.rootView = view } } else { host.rootView = view }
     }

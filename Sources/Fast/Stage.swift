@@ -17,6 +17,7 @@ struct Page: View {
     /// The address bar stands on the card's top edge: only the bottom
     /// corners are the page's to round.
     var flatTop = false
+    var concealed = false
     var holding = false
     /// An animated resize: the held page given the size it shows on the way, see
     /// `StageView.following`.
@@ -29,10 +30,38 @@ struct Page: View {
     var sidebarPin = 0
     /// Mail's pane stands over the whole page (PageContent).
     var paned = false
+    var noteFront = true
+    var noteBandHeight: CGFloat = 36
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        if let sheet = tab.routineSheet, let browser = tab.delegate as? Browser {
+            RoutineSplitPage(browser: browser, tab: tab, sheet: sheet, bandHeight: noteBandHeight)
+                .clipShape(holding ? AnyShape(Rectangle().inset(by: -400)) : AnyShape(PageCut(corner: corner, flatTop: flatTop, inset: 0)))
+        } else if let note = tab.note {
+            Group {
+                if let browser = tab.delegate as? Browser {
+                    NoteEditor(note: note, wantsFocus: noteFront, close: {
+                        if browser.side(of: tab.id) != .whole { browser.splitCross(tab.id) }
+                        else { browser.close(tab) }
+                    }, toaster: browser.toaster, bandHeight: noteBandHeight,
+                       carriedTab: tab, browser: browser, holding: holding, following: following,
+                       tracking: tracking, protectsViewportGrowth: protectsViewportGrowth, sidebarPin: sidebarPin)
+                        .background { ChatColumnGround(browser: browser) }
+                        .modifier(ChatColumnScheme(browser: browser))
+                } else {
+                    NoteEditor(note: note, wantsFocus: noteFront, close: {})
+                        .background(Palette.ground)
+                }
+            }
+                .clipShape(holding ? AnyShape(Rectangle().inset(by: -400)) : AnyShape(PageCut(corner: corner, flatTop: flatTop, inset: 0)))
+        } else {
+            webBody
+        }
+    }
+
+    private var webBody: some View {
         // A tab put down with ⌘W has no view, and asking for one here
         // would build an empty one a frame before the stage moves on.
         let page: NSView? = tab.isBlank || tab.asleep || tab.gone ? nil : tab.page
@@ -43,7 +72,7 @@ struct Page: View {
         // SwiftUI's own, opaque, over the whole card: it owns the edge, and
         // the page under it steps a point in (StageView.covered).
         let covered = paned || tab.failure != nil || tab.untrusted != nil || tab.floating || tab.cover != nil
-        ZStack {
+        return ZStack {
             // The card's edge has one owner (docs/page-corners.md): the
             // stage while a page reaches it, else the clip of what SwiftUI
             // draws there. Never both on one edge.
@@ -71,7 +100,7 @@ struct Page: View {
             // Cut by its own layer alone, never by a SwiftUI clip: that one
             // lands on the stage's host as a second mask on the same curve.
             WebStage(
-                page: page, corner: corner, flatTop: flatTop, covered: covered,
+                page: page, corner: corner, flatTop: flatTop, covered: covered, concealed: concealed,
                 owner: tab.id, tab: tab, away: tab.floating,
                 holding: holding, following: following, tracking: tracking,
                 protectsViewportGrowth: protectsViewportGrowth,
@@ -188,6 +217,7 @@ struct WebStage: NSViewRepresentable {
     var flatTop = false
     /// SwiftUI's own cover owns the card's edge: see `StageView.covered`.
     var covered = false
+    var concealed = false
     /// Whose page it is. A new owner is a new tab picked, and only that
     /// turns; the same tab going from blank to loaded does not.
     var owner: Tab.ID?
@@ -232,6 +262,9 @@ struct WebStage: NSViewRepresentable {
     }
 
     func updateNSView(_ view: StageView, context: Context) {
+        // Native web views can paint independently of the SwiftUI opacity.
+        // Keep the stage mounted so its page is ready when the flight lands.
+        if view.isHidden != concealed { view.isHidden = concealed }
         view.round(corner, flatTop: flatTop, covered: covered)
         view.shade = shade
         view.tone = tone
@@ -526,7 +559,7 @@ final class StageView: NSView {
             drawn = nil
             CATransaction.commit()
         }
-        layer.backgroundColor = StageView.fill(under: (wanted as? WKWebView)?.underPageBackgroundColor, shade: shade, tone: tone).cgColor
+        layer.backgroundColor = wanted is NoteWebView ? nil : StageView.fill(under: (wanted as? WKWebView)?.underPageBackgroundColor, shade: shade, tone: tone).cgColor
     }
 
     private func releaseGrip() {
@@ -835,6 +868,8 @@ final class StageView: NSView {
     static let groundWait: TimeInterval = 5
     private func groundless(_ web: WKWebView) {
         web.setValue(false, forKey: "drawsBackground")
+        // Notes always use the native ground behind WebKit, even after detaching.
+        if web is NoteWebView { return }
         bareGround = web
         let back = { [weak self, weak web] in
             guard let self, let web, self.bareGround === web else { return }
@@ -895,7 +930,7 @@ final class StageView: NSView {
         groundBack = nil
         guard let web = bareGround else { return }
         bareGround = nil
-        web.setValue(true, forKey: "drawsBackground")
+        web.setValue(!(web is NoteWebView), forKey: "drawsBackground")
     }
 
     private func cancelPaintWait() {
@@ -1281,7 +1316,8 @@ final class StageView: NSView {
             hostWindowID = browser.windowID ?? BrowserWindows.primaryID
         }
         guard let tab else { return owner == nil || hostWindowID == nil }
-        guard (owner == nil || tab.id == owner), tab.builtPage === page else { return false }
+        let ownsNote = page is NoteWebView && tab.note != nil
+        guard (owner == nil || tab.id == owner), ownsNote || tab.builtPage === page else { return false }
         guard let hostWindowID else { return true }
         guard let browser = tab.delegate as? Browser else { return false }
         return (browser.windowID ?? BrowserWindows.primaryID) == hostWindowID

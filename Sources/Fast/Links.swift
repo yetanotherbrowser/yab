@@ -602,7 +602,7 @@ final class Links: NSObject, NSApplicationDelegate {
             let target = BrowserWindows.shared.activeBrowser ?? browser
             // Its site's space, if a route keeps it one (LinkRoutes.swift).
             let home = target.flatMap { LinkRoutes.shared.externalSpace(for: url, in: $0, recent: recent) }
-            if let smallBrowser = small(target, for: url) {
+            if !url.isFileURL, let smallBrowser = small(target, for: url) {
                 LinkWindow.show(url, for: smallBrowser, home: home)
                 return
             }
@@ -683,10 +683,10 @@ final class Links: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated { Headless.show(.person) }
         if let deliver {
             deliver(url, recent)
-        } else if let browser = MainActor.assumeIsolated({ small(browser, for: url) }) {
+        } else if !url.isFileURL, let browser = MainActor.assumeIsolated({ small(browser, for: url) }) {
             // Launched by the link: its small window, and no other.
             MainActor.assumeIsolated { LinkWindow.show(url, for: browser, home: LinkRoutes.shared.externalSpace(for: url, in: browser, recent: recent)) }
-        } else if browser == nil, LinkWindow.wanted, !CallLink.isCall(url), tries < 25 {
+        } else if !url.isFileURL, browser == nil, LinkWindow.wanted, !CallLink.isCall(url), tries < 25 {
             // The browser is made as SwiftUI builds the app, which can be a
             // moment after the link that launched it: wait for it rather
             // than give the link a window it didn't need.

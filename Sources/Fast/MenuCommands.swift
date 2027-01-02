@@ -22,7 +22,7 @@ enum MenuCommands {
     /// rest (keys they already have, folder and project chores, developer
     /// odds and ends) waits behind More Commands in the Field.
     static let everyone: Set<Command> = [
-        .sharePage, .back, .forward, .nextTab, .previousTab, .renameTab, .pickAllTabs, .keepTab, .releaseTab,
+        .newNote, .addToSplit, .splitNewTab, .splitChat, .splitNewNote, .splitRoutine, .sharePage, .back, .forward, .nextTab, .previousTab, .renameTab, .renameSplit, .pickAllTabs, .keepTab, .releaseTab,
         .sleepTabs, .muteTab, .unmuteTab, .editPinnedURL, .clearToday, .tidyTabs,
         .moveTabToWindow, .smallWindow, .reopenWindow, .fullScreen, .exitFullScreen, .undoBrowserAction,
         .newSpace, .switchSpace, .moveToSpace, .renameSpace, .deleteSpace,
@@ -96,6 +96,10 @@ enum MenuCommands {
             opens: true, when: { page($0) && $0.active?.pin == nil }) {
             if let tab = $0.active { $0.beginTabEdit(tab) }
         }
+        add(.renameSplit, "Rename Split…", ["rename split view"], symbol: "pencil", opens: true,
+            when: { $0.pair(of: $0.activeID) != nil }) {
+            if let pair = $0.pair(of: $0.activeID) { $0.beginSplitEdit(pair) }
+        }
         add(.pickAllTabs, "Select All Tabs", ["pick all tabs"], symbol: "yab.tabs.check", key: .pickAll,
             when: { $0.tabs.count > 1 }) { $0.pickAll() }
         add(.moveTabToWindow, "Move Tab to New Window", symbol: "macwindow.badge.plus", key: .moveToWindow,
@@ -151,6 +155,20 @@ enum MenuCommands {
             when: { !$0.privateBrowsing && $0.canTidyNow }) { $0.tidyNow() }
         add(.tidyTabs, "Organize Today’s Tabs", ["tidy", "tidy tabs", "organize today tabs"], symbol: "yab.folder.bolt",
             when: { !$0.privateBrowsing && $0.canTidyTabs }) { $0.tidyTabs() }
+
+        add(.addToSplit, "Create Split", ["add to split", "split options", "create split view"], symbol: "yab.split.plus",
+            opens: true, when: { $0.canAddToSplit }) { $0.requestSplitAdd() }
+        add(.splitNewTab, "New Tab in Split", ["split new tab", "add tab to split"], symbol: "plus.rectangle",
+            opens: true, when: { $0.canAddToSplit }) { $0.openFresh(.split) }
+        add(.splitChat, "Chat in Split", ["split chat", "new chat in split", "add chat to split"], symbol: "bubble.left.and.bubble.right",
+            opens: true, when: { $0.canAddToSplit }) { $0.newChat(); $0.moveChat(open: true) }
+        add(.splitNewNote, "New Note in Split", ["new note for this tab", "split note", "add note to split"], symbol: "note.text",
+            opens: true, when: { $0.canAddToSplit }) { if let tab = $0.active { $0.splitNote(beside: tab) } }
+        add(.splitRoutine, "New Routine for This Tab", ["new routine in split", "split routine", "add routine to split", "new routine"], symbol: "clock.arrow.circlepath",
+            opens: true, when: { $0.canAddToSplit }) { if let tab = $0.active { $0.splitRoutine(beside: tab) } }
+
+        add(.newNote, "New Note", ["new note", "create note", "notes", "new note tab"], symbol: "note.text", opens: true,
+            when: { $0.windowPurpose == .normal || $0.windowPurpose == .privateOnly }) { $0.newNote() }
 
         add(.newSpace, "New Space…", ["create space", "new space"], symbol: "plus.rectangle.on.rectangle",
             opens: true, when: spaces) { SpaceTray.open($0) }

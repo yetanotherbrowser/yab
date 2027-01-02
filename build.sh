@@ -514,6 +514,9 @@ cp -R Resources/DevTools "$APP/Contents/Resources/DevTools"
 # would fall back to this checkout's copy, which only the build Mac has.
 rm -rf "$APP/Contents/Resources/PageScripts"
 cp -R Resources/PageScripts "$APP/Contents/Resources/PageScripts"
+rm -rf "$APP/Contents/Resources/NoteEditor"
+cp -R Resources/NoteEditor "$APP/Contents/Resources/NoteEditor"
+test -s "$APP/Contents/Resources/NoteEditor/editor.js"
 # Native Settings ships English only. Remove translations from older builds.
 rm -rf "$APP/Contents/Resources/ja.lproj" "$APP/Contents/Resources/es.lproj"
 cp -R Resources/Localization/en.lproj "$APP/Contents/Resources/"
@@ -640,6 +643,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSItemContentTypes</key>
       <array><string>public.html</string><string>public.xhtml</string><string>com.apple.web-internet-location</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Text document</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.plain-text</string><string>net.daringfireball.markdown</string><string>public.source-code</string><string>public.json</string><string>public.xml</string></array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>txt</string><string>text</string><string>md</string><string>markdown</string><string>mdown</string><string>mkd</string><string>mdx</string><string>log</string><string>csv</string><string>tsv</string><string>json</string><string>jsonl</string><string>ndjson</string><string>yaml</string><string>yml</string><string>toml</string><string>xml</string><string>ini</string><string>cfg</string><string>conf</string><string>properties</string><string>env</string><string>diff</string><string>patch</string><string>sh</string><string>bash</string><string>zsh</string><string>fish</string><string>js</string><string>mjs</string><string>cjs</string><string>ts</string><string>tsx</string><string>jsx</string><string>css</string><string>swift</string><string>py</string><string>rb</string><string>go</string><string>rs</string><string>java</string><string>c</string><string>h</string><string>cc</string><string>cpp</string><string>hpp</string><string>sql</string><string>php</string><string>pl</string><string>r</string></array>
     </dict>
   </array>
   <!-- A browser goes wherever it is pointed, including at http sites and at

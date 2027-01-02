@@ -971,9 +971,10 @@ final class Routines: ObservableObject {
         Hand each thing the user should see or act on to `suggest`: a title, one line of detail, and the url of \
         the thing itself (the thread, the issue, the pull request). Leave open, in your own tabs, only the pages \
         of what you found, four at most, and close the rest.
-        Finish with the answer in Markdown and nothing else: a first line `# ` saying in a few words what needs \
-        the user (`# Two things need you`), then a line or two for each. When there is nothing new, answer only \
-        `Nothing new.` and close your tabs.
+        Report the outcome of the user's requested task in Markdown. If they asked for a specific result, \
+        tool response, or error, include it even if no change was made. Use `Nothing new.` only for a \
+        monitoring task that found no new items. For findings, start with a `# ` heading and give a line \
+        or two for each item. Close your tabs when finished.
         """)
         return lines.joined(separator: "\n\n")
     }

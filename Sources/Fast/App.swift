@@ -125,7 +125,7 @@ private struct FileItems: View {
         Button(DocumentPiP.owning(NSApp.keyWindow) != nil ? "Close Window" : selected.several ? "Close \(selected.chosenCount) Tabs" : "Close Tab") {
             if DocumentPiP.closeKeyWindow() { return }
             if let key = NSApp.keyWindow, windows.browser(for: key) == nil { key.performClose(nil); return }
-            selected.shut(selected.chosen)
+            selected.shut(selected.chosen, byKey: true)
         }
             .shortcut(.closeTab)
         Button("Close Window") {
@@ -921,6 +921,7 @@ final class ChatRoomWidest {
 
 struct ContentView: View {
     @ObservedObject var browser: Browser
+    @ObservedObject private var splitPreview: SplitPreview
     /// The card's edge, dragged (DevSize): the room is laid out again.
     @ObservedObject private var devSize = DevSize.shared
 
@@ -939,6 +940,11 @@ struct ContentView: View {
     @State private var chatWidest: CGFloat = .infinity
     @State private var chatRoom = ChatRoomWidest()
     @Environment(\.colorScheme) private var scheme
+
+    init(browser: Browser) {
+        self.browser = browser
+        _splitPreview = ObservedObject(wrappedValue: browser.splitPreview)
+    }
 
 
     /// The window: room at the top, one stage for the page, and the row when
@@ -1030,6 +1036,58 @@ struct ContentView: View {
                     // sliding beneath floating chrome is a browser showing off,
                     // and it costs a compositing pass.
                     Color.clear.frame(height: band)
+                        .overlay(alignment: .bottom) {
+                            Color.clear.frame(height: 1)
+                                .globalFrame(true) { [book = browser.splitBook] frame in
+                                    book.paneFlight.shelfRail(CGRect(
+                                        x: frame.minX + MinimizedSplitShelf.margin, y: frame.maxY + MinimizedSplitShelf.margin,
+                                        width: max(0, frame.width - 2 * MinimizedSplitShelf.margin - SplitAddDoor.topWidth - SplitAddDoor.shelfGap),
+                                        height: MinimizedSplitShelf.cardHeight
+                                    ))
+                                }
+                        }
+                    if browser.splitAddAtTop || !browser.minimizedPanes.isEmpty {
+                        HStack(spacing: SplitAddDoor.shelfGap) {
+                            if let pair = browser.pair(of: browser.activeID) {
+                                SplitGroupDoor(browser: browser, pair: pair)
+                            }
+                            Spacer(minLength: 0)
+                            ScrollViewReader { scroll in
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: MinimizedSplitShelf.spacing) {
+                                        ForEach(browser.splitPreview.parking ?? browser.minimizedPanes, id: \.self) { id in
+                                            if let tab = browser.tab(id: id) {
+                                                MinimizedSplitShelf(browser: browser, tab: tab)
+                                                    .id(id)
+                                            }
+                                        }
+                                    }
+                                    .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.88), value: browser.splitPreview.parking)
+                                }
+                                .defaultScrollAnchor(.trailing)
+                                .defaultScrollAnchor(.trailing, for: .alignment)
+                                .frame(height: MinimizedSplitShelf.cardHeight)
+                                .globalFrame(true) { [book = browser.splitBook] frame in
+                                    book.paneFlight.shelfArea(frame)
+                                }
+                                .onChange(of: browser.minimizedPanes, initial: true) { _, ids in
+                                    browser.splitBook.paneFlight.shelfOrder(ids)
+                                    if let last = ids.last { scroll.scrollTo(last, anchor: .trailing) }
+                                }
+                                .onChange(of: browser.splitPreview.parking) { _, ids in
+                                    browser.splitBook.paneFlight.shelfOrder(ids ?? browser.minimizedPanes)
+                                }
+                                .onDisappear { browser.splitBook.paneFlight.clearShelf() }
+                            }
+                            if browser.splitAddAtTop, let tab = browser.active {
+                                SplitAddDoor(browser: browser, tab: tab, inBand: true, atTop: true)
+                            }
+                        }
+                        .padding(.horizontal, MinimizedSplitShelf.margin)
+                        .padding(.vertical, MinimizedSplitShelf.margin)
+                        .frame(height: MinimizedSplitShelf.height)
+                        .transition(.opacity)
+                    }
 
                     // Room for the bookmarks, when they are up. The row
                     // itself is drawn over this room rather than in it (see
@@ -1061,18 +1119,33 @@ struct ContentView: View {
                         // ran again at every navigation for it.
                         let devHere = (!Narrow.dev || browser.devOpen || browser.devMoving) && browser.toolsFront != nil
                         DevRoom(open: devHere && browser.devOpen && !browser.devDetached, side: browser.devSide, rim: devRim, height: devSize.height, width: devSize.width) {
-                        SplitRoom(drag: browser.splitDrag, preview: browser.splitPreview, share: browser.stagePair?.share ?? 0.5, book: browser.splitBook, measured: { browser.floorWindow() }) {
-                            ForEach(0..<2, id: \.self) { slot in
-                                if let id = browser.stages[slot], let tab = browser.tabs.first(where: { $0.id == id }) {
+                        let paneOrder = browser.splitPreview.panes ?? browser.stagePair?.visible ?? []
+                        let paneSizes = browser.splitPreview.sizes ?? browser.stagePair?.visibleSizes ?? []
+                        SplitRoom(drag: browser.splitDrag, preview: browser.splitPreview, share: browser.stagePair?.share ?? 0.5, panes: paneOrder, sizes: paneSizes, book: browser.splitBook, measured: { browser.floorWindow() }) {
+                            // Keep each native card and note editor with its tab
+                            // when the two slots exchange places.
+                            ForEach(browser.stages.compactMap { $0 }, id: \.self) { id in
+                                if let tab = browser.tabs.first(where: { $0.id == id }) {
                                     half(tab)
-                                        .layoutValue(key: SplitLayout.Place.self, value: browser.side(of: id))
+                                        .layoutValue(key: SplitLayout.Place.self, value: paneOrder.count == 1 && paneOrder.first == id ? .whole : paneOrder.count == 2 && paneOrder.contains(id) ? (paneOrder.first == id ? .left : .right) : browser.side(of: id))
+                                        .layoutValue(key: ManySplitLayout.Pane.self, value: paneOrder.firstIndex(of: id) ?? browser.stagePair?.visible.firstIndex(of: id) ?? 0)
+                                        .opacity(browser.splitPreview.draggedPane == id ? 0 : 1)
+                                        .animation(nil, value: browser.splitPreview.draggedPane == id)
+                                        .allowsHitTesting(browser.splitPreview.draggedPane != id)
                                         .zIndex(browser.wide == id ? 1 : 0)
                                 }
                             }
-                            if browser.splitShown {
+                            if browser.splitShown && paneOrder.count == 2 {
                                 SplitDivider(browser: browser, drag: browser.splitDrag, flat: !laid)
                                     .layoutValue(key: SplitLayout.Place.self, value: .gap)
                                     .zIndex(2)
+                            }
+                            if browser.splitShown, paneOrder.count > 2 {
+                                ForEach(0..<(paneOrder.count - 1), id: \.self) { index in
+                                    ManySplitDivider(browser: browser, index: index, flat: !laid)
+                                        .layoutValue(key: ManySplitLayout.Divider.self, value: index)
+                                        .zIndex(2)
+                                }
                             }
                         }
                             if devHere && !browser.devDetached && (browser.devOpen || browser.devMoving) {
@@ -1296,17 +1369,19 @@ struct ContentView: View {
         let placed = browser.side(of: tab.id)
         let split = placed != .whole
         let front = tab.id == browser.activeID
-        PeekSurface(browser: browser, front: front, corner: corner, padding: margins) {
+        PeekSurface(browser: browser, tabID: tab.id, front: front, corner: corner, padding: margins) {
         // Room made beside the lone page in front (SplitPreview) is watched
         // in here, not by the window: its band takes the half it will have.
         Sided(preview: browser.splitPreview, laid: placed, alone: front && browser.stagePair == nil) { side, warm in
-        let split = side != .whole
+        // A restored pane belongs to the split even before its preview
+        // placement has caught up. Keep its band in the same layout pass.
+        let split = side != .whole || (browser.splitShown && browser.stagePair?.visible.contains(tab.id) == true)
         let showBar = split || browser.barShown
         VStack(spacing: 0) {
             // The address, when asked for: the card's own top edge, the page
             // under it. Built ahead, out of sight, while a tab is carried
             // over the page (SplitPreview.warm).
-            if showBar || warm {
+            if (showBar || warm), !tab.hasNativePage {
                 Toned(tab: tab) { tone in
                     let worn = barTone(tab, tone)
                     AddressBar(
@@ -1315,7 +1390,7 @@ struct ContentView: View {
                         half: split, doors: side != .left,
                         // Of two halves, the one on the column's side.
                         columnDoor: side != (browser.flank == .right ? .left : .right), leadingInset: margins.leading,
-                        leave: split ? { [browser, id = tab.id] in browser.leaveSplit(id) } : nil
+                        leave: split ? { [browser, id = tab.id] in browser.splitCross(id) } : nil
                     )
                     .toned(worn)
                     // How tall a half's band is and its corners, for the
@@ -1359,11 +1434,12 @@ struct ContentView: View {
             // band goes to its half on SwiftUI's curve, the page and its
             // paper are laid out there at once and drawn there by Core
             // Animation on the same one, WebKit following.
-            PageContent(browser: browser, preview: browser.splitPreview, tab: tab, corner: corner, showBar: showBar, front: front)
+            PageContent(browser: browser, preview: browser.splitPreview, tab: tab, corner: corner, showBar: showBar && !tab.hasNativePage, front: front,
+                        noteBandHeight: AddressBar.height(sidebar: browser.prefs.sidebar, carded: laid))
                 .transaction { if browser.splitRooming { $0.animation = nil } }
                 // No bar to hold reading mode's book and Aa: they stand in
                 // the page's corner while it is read (ReadingPlate).
-                .overlay { if !showBar && front { ReadingPlateHost(browser: browser, tab: tab) } }
+                .overlay { if !showBar && front && !tab.hasNativePage { ReadingPlateHost(browser: browser, tab: tab) } }
         }
         }
         // ⌘L's field is the front half's: a click on it puts the field away.
@@ -1390,6 +1466,11 @@ struct ContentView: View {
         }
         .background { pagePaper(tab).transaction { if browser.splitRooming { $0.animation = nil } } }
         }
+        // The flight owns these pixels until it lands. Keep the pane laid out
+        // at its destination, but never show a second live copy beneath it.
+        .opacity(browser.flyingPane == tab.id ? 0 : 1)
+        .animation(nil, value: browser.flyingPane == tab.id)
+        .allowsHitTesting(browser.flyingPane != tab.id)
         // Where each half is, for a click to say which one it fell in.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [book = browser.splitBook, id = tab.id] in
             book.frames[id] = $0
@@ -1486,7 +1567,7 @@ struct ContentView: View {
     private var laid: Bool { carded && !(browser.fullScreen && browser.tabsAway && !browser.pageShared) }
 
     /// The page's corners: a card's, or none, edge to edge.
-    private var corner: CGFloat { laid ? Backdrop.corner : 0 }
+    private var corner: CGFloat { laid || browser.splitShown ? Backdrop.corner : 0 }
 
     /// The page, laid on the backdrop, the same way in from every edge that
     /// has nothing of ours along it. The strip already holds the top, and
@@ -1497,7 +1578,7 @@ struct ContentView: View {
         let inset = Backdrop.inset
         let left = browser.flank == .left
         return EdgeInsets(
-            top: band == 0 && shelfRoom == 0 ? inset : 0,
+            top: band == 0 && shelfRoom == 0 && browser.minimizedPanes.isEmpty && !browser.splitAddAtTop ? inset : 0,
             leading: left ? max(0, inset - browser.sideShown) : inset,
             bottom: inset,
             trailing: left ? inset : max(0, inset - browser.sideShown)
@@ -1514,7 +1595,7 @@ struct ContentView: View {
     /// corner.
     @ViewBuilder
     private func pagePaper(_ tab: Tab) -> some View {
-        if carded {
+        if carded, !tab.hasNativePage {
             Shaded(tab: tab) { shade in
                 // Under a hand on the divider the paper follows it as laid
                 // out, with nothing drawn from where it was.
@@ -2322,6 +2403,25 @@ struct ContentView: View {
     }
 
     func take(_ event: NSEvent) -> Bool {
+        // The note editor owns text input and its formatting shortcuts.
+        // Let its WebKit responder receive them before browser key bindings.
+        if event.type == .keyDown, let responder = event.window?.firstResponder as? NSView,
+           let note = NoteWebView.containing(responder) {
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if flags == .command, key == "b" || key == "i" {
+                note.bridge?.run(key == "b" ? "bold" : "italic")
+                return true
+            }
+            if flags == [.command, .shift], key == "x" {
+                note.bridge?.run("strike")
+                return true
+            }
+            if !flags.contains(.command) && !flags.contains(.control) ||
+                flags.contains(.command) && ["a", "b", "i", "x", "c", "v", "z", "k", "0", "1", "2", "3", "4", "5", "6", "9"].contains(key) {
+                return false
+            }
+        }
         // Words an input method is still composing, in a field or on a
         // page: Return, Escape, Space, Tab and the arrows are its, to
         // commit or pick a candidate (Find's Escape would close the bar).

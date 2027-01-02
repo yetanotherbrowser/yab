@@ -642,6 +642,42 @@ struct NativeControlTests {
         }
     }
 
+    @MainActor @Test(arguments: [false, true])
+    func splitCloseSeparatesAllPanesBeforeReportingSuccess(parked: Bool) throws {
+        let asking = Store.settings.object(forKey: "agents.asking")
+        defer { Store.settings.set(asking, forKey: "agents.asking") }
+        try fixture { control, browser, session in
+            browser.prefs.agentsAsking = .auto
+            let first = try #require(browser.active)
+            let rest = (1...4).map { browser.open(URL(string: "about:blank#pane-\($0)")!, foreground: false) }
+            browser.lay([first] + rest)
+            let group = Pair(first: first.id, second: rest[0].id, minimized: parked ? rest[0].id : nil,
+                             more: [rest[1].id], parked: parked ? [rest[1].id] : nil)
+            let other = Pair(first: rest[2].id, second: rest[3].id, name: "Keep")
+            browser.pairs = [group, other]
+            let order = browser.tabs.map(\.id)
+            let target = ["kind": "tab", "id": (parked ? first : rest[1]).id.uuidString]
+            rest[0].permit = AgentPermit(kind: .native(label: "Pending", operation: "other"), session: session.id, detail: "")
+            let busy = call(control, "apply", browser, session, ["action": "split.close", "target": target,
+                                                                "arguments": [:], "requestId": "busy"])
+            #expect(busy["code"] as? String == "conflict")
+            #expect(browser.pairs == [group, other])
+            rest[0].permit = nil
+            let result = call(control, "apply", browser, session, ["action": "split.close", "target": target,
+                                                                  "arguments": [:], "requestId": "separate"])
+            #expect(result["status"] as? String == "verified", "\(result)")
+            #expect(result["after"] is NSNull)
+            #expect(browser.pairs == [other])
+            #expect(browser.stagePair == nil && browser.activeID == first.id)
+            #expect(browser.tabs.map(\.id) == order)
+            #expect(browser.splitBook.pending == nil)
+            let again = call(control, "apply", browser, session, ["action": "split.close", "target": target,
+                                                                 "arguments": [:], "requestId": "again"])
+            #expect(again["code"] as? String == "conflict")
+            #expect(browser.pairs == [other])
+        }
+    }
+
     @MainActor @Test func routinesAreListedChangedUndoneAndDeletedOnlyAfterAYes() throws {
         let asking = Store.settings.object(forKey: "agents.asking")
         defer { Store.settings.set(asking, forKey: "agents.asking") }
@@ -701,10 +737,57 @@ struct NativeControlTests {
             let made = try Routines.shared.add(when: "daily 9:00", prompt: "Read the news").get()
             defer { _ = Routines.shared.remove(made.id); session.routine = nil }
             session.routine = made.id
-            let got = call(control, "apply", browser, session, ["action": "routine.set", "target": ["kind": "routine", "id": made.id],
-                                                               "arguments": ["on": false], "requestId": "self"])
-            #expect(got["code"] as? String == "read_only", "\(got)")
+            let target = ["kind": "routine", "id": made.id]
+            let app = ["kind": "application", "id": "app"]
+            let nest = Nest(name: "News")
+            nest.live = Live(source: "routine", host: made.id, show: [])
+            let tab = try #require(browser.active)
+            tab.kept = true
+            tab.nest = nest
+            let folder = ["kind": "liveFolder", "id": nest.id.uuidString]
+            let requests: [(String, [String: String], [String: Any])] = [
+                ("routine.set", target, ["on": false]), ("routine.delete", target, [:]),
+                ("routines.create", app, ["when": "daily 10:00", "prompt": "More news"]),
+                ("routines.run", target, [:]), ("live.set", folder, ["name": "More news"]),
+                ("live.update", folder, [:]), ("live.stop", folder, [:]),
+            ]
+            for (action, destination, arguments) in requests {
+                let got = call(control, "apply", browser, session, ["action": action, "target": destination,
+                                                                   "arguments": arguments, "requestId": action])
+                #expect(got["code"] as? String == "read_only", "\(action) returned \(got)")
+            }
+            #expect(control.changes.receipts.isEmpty)
             #expect(Routines.shared.all.first { $0.id == made.id }?.off != true)
+        }
+    }
+
+    @MainActor @Test func routineActionsShareOneCatalogAndRecheckPendingApproval() throws {
+        let actions = NativeActions.descriptors.compactMap { $0["id"] as? String }
+        #expect(!actions.contains("routines.update") && !actions.contains("routines.set_enabled"))
+        try fixture { control, browser, session in
+            let made = try Routines.shared.add(when: "daily 9:00", prompt: "Read the news").get()
+            defer { _ = Routines.shared.remove(made.id); session.routine = nil }
+            let target = ["kind": "routine", "id": made.id]
+            let paused = call(control, "apply", browser, session, ["action": "routine.set", "target": target,
+                                                                  "arguments": ["on": false], "requestId": "pause"])
+            let pause = try #require(paused["operationId"] as? String)
+            #expect(paused["status"] as? String == "verified")
+            let state = call(control, "context", browser, session, ["target": target])
+            let version = try #require(state["resourceVersion"] as? String)
+            let result = call(control, "apply", browser, session, ["action": "routines.run", "target": target,
+                                                                   "arguments": [:], "requestId": "run", "expectedVersion": version])
+            #expect(result["status"] as? String == "needs_user")
+            let operation = try #require(result["operationId"] as? String)
+            session.routine = made.id
+            control.decide(operation, session: session.id, yes: true)
+            if let anchor = browser.active { anchor.permit = nil; Agents.shared.handBack(anchor) }
+            let receipt = try #require(control.changes.receipt(operation, session: session.id))
+            #expect(receipt.status == "failed")
+            #expect((receipt.result?.any as? [String: Any])?["code"] as? String == "read_only")
+            let undo = call(control, "undo", browser, session, ["changeId": pause])
+            #expect(undo["code"] as? String == "read_only")
+            #expect(Routines.shared.all.first { $0.id == made.id }?.off == true)
+            #expect(Routines.shared.all.first { $0.id == made.id }?.session == nil)
         }
     }
 
