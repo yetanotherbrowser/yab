@@ -1082,7 +1082,8 @@ final class Favicons {
                 out.unlockFocus()
                 return Favicons.blank(out) ? nil : out
             }
-            guard let image = NSImage(data: data), image.isValid,
+            let renderData = Favicons.inlineSVGStyles(data)
+            guard let image = NSImage(data: renderData), image.isValid,
                   image.size.width > 0, image.size.height > 0
             else { return nil }
             let side: CGFloat = 64
@@ -1307,6 +1308,75 @@ final class Favicons {
         return text
     }
 
+    /// Resolves `<style>` rules in an SVG favicon using CSS selector specificity
+    /// and writes the winning declarations onto matching elements' inline `style`
+    /// attributes. macOS CoreSVG ignores selector specificity inside `<style>`
+    /// blocks and applies element-type rules over `#id` and `.class` rules, which
+    /// turns icons like monkeytype's dynamic favicon into a solid color block
+    /// (issue #1520). Rules with at-rules or pseudo-selectors (such as `:root` or
+    /// `@media`) are left in `<style>` untouched.
+    nonisolated static func inlineSVGStyles(_ data: Data) -> Data {
+        guard data.count < 2_000_000,
+              let raw = String(data: data, encoding: .utf8),
+              raw.range(of: "<svg", options: .caseInsensitive) != nil,
+              raw.range(of: "<style", options: .caseInsensitive) != nil,
+              let doc = try? XMLDocument(data: data, options: [.nodePreserveAll, .nodeLoadExternalEntitiesNever]),
+              let root = doc.rootElement(),
+              (root.localName ?? root.name ?? "").lowercased() == "svg"
+        else { return data }
+
+        var rules: [SVGStyleInliner.Rule] = []
+        var styleUpdates: [(XMLElement, [String])] = []
+        var ruleOrder = 0
+
+        SVGStyleInliner.walkElements(root) { element in
+            guard (element.localName ?? element.name ?? "").lowercased() == "style" else { return }
+            if let type = element.attribute(forName: "type")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !type.isEmpty, type != "text/css" {
+                return
+            }
+            if let media = element.attribute(forName: "media")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !media.isEmpty, media != "all", media != "screen" {
+                return
+            }
+            let css = element.stringValue ?? ""
+            let parsed = SVGStyleInliner.parseStylesheet(css, nextOrder: &ruleOrder)
+            if !parsed.rules.isEmpty {
+                rules.append(contentsOf: parsed.rules)
+                styleUpdates.append((element, parsed.unhandled))
+            }
+        }
+
+        guard !rules.isEmpty else { return data }
+
+        let skipElements: Set<String> = ["style", "script", "title", "desc", "metadata"]
+        SVGStyleInliner.walkElements(root) { element in
+            let tag = (element.localName ?? element.name ?? "").lowercased()
+            guard !skipElements.contains(tag) else { return }
+            let matching = rules.filter { $0.selector.matches(element) }
+            guard !matching.isEmpty else { return }
+            let existing = SVGStyleInliner.parseDeclarations(element.attribute(forName: "style")?.stringValue ?? "")
+            let merged = SVGStyleInliner.mergeDeclarations(rules: matching, inline: existing)
+            guard !merged.isEmpty else { return }
+            element.removeAttribute(forName: "style")
+            if let attr = XMLNode.attribute(withName: "style", stringValue: merged) as? XMLNode {
+                element.addAttribute(attr)
+            }
+        }
+
+        for (styleElement, unhandled) in styleUpdates {
+            if unhandled.isEmpty {
+                styleElement.detach()
+            } else {
+                styleElement.stringValue = unhandled.joined(separator: "\n")
+            }
+        }
+
+        return doc.xmlData
+    }
+
     private static let probe = """
     (function () {
       var out = [], born = window.__yabIconBorn;
@@ -1503,4 +1573,664 @@ extension URLSession {
     /// fetch and never invalidated kept its connections, and the browser
     /// ran out of files.
     static let ephemeralFetcher = URLSession(configuration: .ephemeral)
+}
+
+private enum SVGStyleInliner {
+    struct Specificity: Comparable {
+        let ids: Int
+        let classes: Int
+        let types: Int
+
+        static func < (lhs: Specificity, rhs: Specificity) -> Bool {
+            (lhs.ids, lhs.classes, lhs.types) < (rhs.ids, rhs.classes, rhs.types)
+        }
+    }
+
+    struct Declaration {
+        let name: String
+        let value: String
+        let important: Bool
+    }
+
+    struct Rule {
+        let selector: Selector
+        let specificity: Specificity
+        let order: Int
+        let declarations: [Declaration]
+    }
+
+    enum Combinator {
+        case descendant
+        case child
+        case adjacentSibling
+        case generalSibling
+    }
+
+    struct AttributeMatcher {
+        enum Operator {
+            case exists
+            case equals
+            case includes
+            case dashMatch
+            case prefix
+            case suffix
+            case substring
+        }
+
+        let name: String
+        let op: Operator
+        let value: String
+        let caseInsensitive: Bool
+
+        func matches(_ element: XMLElement) -> Bool {
+            guard let raw = element.attribute(forName: name)?.stringValue else { return false }
+            if op == .exists { return true }
+            let lhs = caseInsensitive ? raw.lowercased() : raw
+            let rhs = caseInsensitive ? value.lowercased() : value
+            switch op {
+            case .exists: return true
+            case .equals: return lhs == rhs
+            case .includes:
+                guard !rhs.isEmpty else { return false }
+                return lhs.split(whereSeparator: \.isWhitespace).contains(Substring(rhs))
+            case .dashMatch: return lhs == rhs || lhs.hasPrefix(rhs + "-")
+            case .prefix: return !rhs.isEmpty && lhs.hasPrefix(rhs)
+            case .suffix: return !rhs.isEmpty && lhs.hasSuffix(rhs)
+            case .substring: return !rhs.isEmpty && lhs.contains(rhs)
+            }
+        }
+    }
+
+    struct CompoundSelector {
+        var tag: String?
+        var ids: [String] = []
+        var classes: [String] = []
+        var attributes: [AttributeMatcher] = []
+
+        var specificity: Specificity {
+            Specificity(
+                ids: ids.count,
+                classes: classes.count + attributes.count,
+                types: (tag == nil || tag == "*") ? 0 : 1
+            )
+        }
+
+        func matches(_ element: XMLElement) -> Bool {
+            if let tag, tag != "*" {
+                let name = (element.localName ?? element.name ?? "").lowercased()
+                if name != tag { return false }
+            }
+            if !ids.isEmpty {
+                guard let id = element.attribute(forName: "id")?.stringValue else { return false }
+                for expected in ids where id != expected { return false }
+            }
+            if !classes.isEmpty {
+                guard let raw = element.attribute(forName: "class")?.stringValue else { return false }
+                let tokens = raw.split(whereSeparator: \.isWhitespace)
+                for expected in classes where !tokens.contains(Substring(expected)) { return false }
+            }
+            for attr in attributes where !attr.matches(element) { return false }
+            return true
+        }
+    }
+
+    struct Selector {
+        let compounds: [CompoundSelector]
+        let combinators: [Combinator]
+
+        var specificity: Specificity {
+            compounds.reduce(Specificity(ids: 0, classes: 0, types: 0)) { acc, part in
+                let s = part.specificity
+                return Specificity(ids: acc.ids + s.ids, classes: acc.classes + s.classes, types: acc.types + s.types)
+            }
+        }
+
+        private struct VisitKey: Hashable {
+            let compoundIndex: Int
+            let element: ObjectIdentifier
+        }
+
+        func matches(_ element: XMLElement) -> Bool {
+            var failed: Set<VisitKey> = []
+            return match(compoundIndex: compounds.count - 1, element: element, failed: &failed)
+        }
+
+        private func match(compoundIndex: Int, element: XMLElement, failed: inout Set<VisitKey>) -> Bool {
+            let key = VisitKey(compoundIndex: compoundIndex, element: ObjectIdentifier(element))
+            if failed.contains(key) { return false }
+            guard compounds[compoundIndex].matches(element) else {
+                failed.insert(key)
+                return false
+            }
+            guard compoundIndex > 0 else { return true }
+            let combinator = combinators[compoundIndex - 1]
+            let prev = compoundIndex - 1
+            let matched: Bool
+            switch combinator {
+            case .child:
+                if let parent = element.parent as? XMLElement {
+                    matched = match(compoundIndex: prev, element: parent, failed: &failed)
+                } else {
+                    matched = false
+                }
+            case .descendant:
+                var found = false
+                var cursor = element.parent as? XMLElement
+                while let ancestor = cursor {
+                    if match(compoundIndex: prev, element: ancestor, failed: &failed) {
+                        found = true
+                        break
+                    }
+                    cursor = ancestor.parent as? XMLElement
+                }
+                matched = found
+            case .adjacentSibling:
+                if let sibling = previousElementSibling(of: element) {
+                    matched = match(compoundIndex: prev, element: sibling, failed: &failed)
+                } else {
+                    matched = false
+                }
+            case .generalSibling:
+                var found = false
+                var cursor = previousElementSibling(of: element)
+                while let sibling = cursor {
+                    if match(compoundIndex: prev, element: sibling, failed: &failed) {
+                        found = true
+                        break
+                    }
+                    cursor = previousElementSibling(of: sibling)
+                }
+                matched = found
+            }
+            if !matched { failed.insert(key) }
+            return matched
+        }
+
+        private func previousElementSibling(of element: XMLElement) -> XMLElement? {
+            var cursor = element.previousSibling
+            while let node = cursor {
+                if let sibling = node as? XMLElement { return sibling }
+                cursor = node.previousSibling
+            }
+            return nil
+        }
+    }
+
+    static func walkElements(_ element: XMLElement, visit: (XMLElement) -> Void) {
+        visit(element)
+        guard let children = element.children else { return }
+        for child in children {
+            if let childElement = child as? XMLElement {
+                walkElements(childElement, visit: visit)
+            }
+        }
+    }
+
+    static func parseStylesheet(_ rawCSS: String, nextOrder: inout Int) -> (rules: [Rule], unhandled: [String]) {
+        let css = stripComments(rawCSS)
+        let chars = Array(css)
+        var i = 0
+        var rules: [Rule] = []
+        var unhandled: [String] = []
+
+        while i < chars.count {
+            while i < chars.count && chars[i].isWhitespace { i += 1 }
+            guard i < chars.count else { break }
+
+            if chars[i] == "@" {
+                let start = i
+                i = advancePastAtRule(chars, from: i)
+                let segment = String(chars[start..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !segment.isEmpty { unhandled.append(segment) }
+                continue
+            }
+
+            let selectorStart = i
+            var quote: Character? = nil
+            while i < chars.count {
+                let c = chars[i]
+                if let q = quote {
+                    if c == "\\" && i + 1 < chars.count { i += 2; continue }
+                    if c == q { quote = nil }
+                    i += 1
+                    continue
+                }
+                if c == "\"" || c == "'" { quote = c; i += 1; continue }
+                if c == "{" { break }
+                i += 1
+            }
+            guard i < chars.count, chars[i] == "{" else { break }
+            let selectorList = String(chars[selectorStart..<i])
+            i += 1
+
+            let bodyStart = i
+            var depth = 1
+            quote = nil
+            while i < chars.count && depth > 0 {
+                let c = chars[i]
+                if let q = quote {
+                    if c == "\\" && i + 1 < chars.count { i += 2; continue }
+                    if c == q { quote = nil }
+                    i += 1
+                    continue
+                }
+                if c == "\"" || c == "'" { quote = c; i += 1; continue }
+                if c == "{" { depth += 1 }
+                else if c == "}" { depth -= 1; if depth == 0 { break } }
+                i += 1
+            }
+            let bodyEnd = i
+            if i < chars.count && chars[i] == "}" { i += 1 }
+
+            let body = String(chars[bodyStart..<bodyEnd])
+            let declarations = parseDeclarations(body)
+            let rawSelectors = splitTopLevel(selectorList, by: ",")
+            var keptSelectors: [String] = []
+
+            for rawSelector in rawSelectors {
+                let trimmed = rawSelector.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if let selector = parseSelector(trimmed) {
+                    if !declarations.isEmpty {
+                        rules.append(Rule(selector: selector, specificity: selector.specificity, order: nextOrder, declarations: declarations))
+                        nextOrder += 1
+                    }
+                } else {
+                    keptSelectors.append(trimmed)
+                }
+            }
+            if !keptSelectors.isEmpty {
+                unhandled.append("\(keptSelectors.joined(separator: ",")){\(body)}")
+            }
+        }
+        return (rules, unhandled)
+    }
+
+    static func parseDeclarations(_ text: String) -> [Declaration] {
+        var result: [Declaration] = []
+        for entry in splitTopLevel(text, by: ";") {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let colon = trimmed.firstIndex(of: ":") else { continue }
+            let name = trimmed[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            var important = false
+            if let range = value.range(of: #"\s*!\s*important\s*$"#, options: [.regularExpression, .caseInsensitive]) {
+                important = true
+                value = value[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !value.isEmpty else { continue }
+            result.append(Declaration(name: name, value: value, important: important))
+        }
+        return result
+    }
+
+    static func mergeDeclarations(rules: [Rule], inline: [Declaration]) -> String {
+        struct Priority: Comparable {
+            let important: Int
+            let inline: Int
+            let specificity: Specificity
+            let ruleOrder: Int
+            let declOrder: Int
+
+            static func < (lhs: Priority, rhs: Priority) -> Bool {
+                (lhs.important, lhs.inline, lhs.specificity, lhs.ruleOrder, lhs.declOrder)
+                    < (rhs.important, rhs.inline, rhs.specificity, rhs.ruleOrder, rhs.declOrder)
+            }
+        }
+
+        var winning: [String: (priority: Priority, value: String)] = [:]
+        var order: [String] = []
+
+        func consider(_ decl: Declaration, priority: Priority) {
+            if let existing = winning[decl.name] {
+                if priority >= existing.priority {
+                    winning[decl.name] = (priority, decl.value)
+                }
+            } else {
+                order.append(decl.name)
+                winning[decl.name] = (priority, decl.value)
+            }
+        }
+
+        for rule in rules {
+            for (declIndex, decl) in rule.declarations.enumerated() {
+                let priority = Priority(
+                    important: decl.important ? 1 : 0,
+                    inline: 0,
+                    specificity: rule.specificity,
+                    ruleOrder: rule.order,
+                    declOrder: declIndex
+                )
+                consider(decl, priority: priority)
+            }
+        }
+        let zeroSpecificity = Specificity(ids: 0, classes: 0, types: 0)
+        for (declIndex, decl) in inline.enumerated() {
+            let priority = Priority(
+                important: decl.important ? 1 : 0,
+                inline: 1,
+                specificity: zeroSpecificity,
+                ruleOrder: 0,
+                declOrder: declIndex
+            )
+            consider(decl, priority: priority)
+        }
+
+        return order.compactMap { name in
+            winning[name].map { "\(name):\($0.value)" }
+        }.joined(separator: ";")
+    }
+
+    private static func stripComments(_ css: String) -> String {
+        let chars = Array(css)
+        var out: [Character] = []
+        out.reserveCapacity(chars.count)
+        var i = 0
+        var quote: Character? = nil
+        while i < chars.count {
+            let c = chars[i]
+            if let q = quote {
+                out.append(c)
+                if c == "\\" && i + 1 < chars.count {
+                    i += 1
+                    out.append(chars[i])
+                } else if c == q {
+                    quote = nil
+                }
+                i += 1
+                continue
+            }
+            if c == "\"" || c == "'" {
+                quote = c
+                out.append(c)
+                i += 1
+                continue
+            }
+            if c == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                i += 2
+                while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+                i = min(i + 2, chars.count)
+                // Preserve token separation where a comment sat between two identifiers or values.
+                out.append(" ")
+                continue
+            }
+            out.append(c)
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static func advancePastAtRule(_ chars: [Character], from start: Int) -> Int {
+        var i = start
+        var quote: Character? = nil
+        var depth = 0
+        while i < chars.count {
+            let c = chars[i]
+            if let q = quote {
+                if c == "\\" && i + 1 < chars.count { i += 2; continue }
+                if c == q { quote = nil }
+                i += 1
+                continue
+            }
+            if c == "\"" || c == "'" { quote = c; i += 1; continue }
+            if c == ";" && depth == 0 { return i + 1 }
+            if c == "{" { depth += 1 }
+            else if c == "}" {
+                depth -= 1
+                if depth == 0 { return i + 1 }
+            }
+            i += 1
+        }
+        return i
+    }
+
+    private static func splitTopLevel(_ text: String, by separator: Character) -> [String] {
+        var parts: [String] = []
+        var current: [Character] = []
+        var quote: Character? = nil
+        var parenDepth = 0
+        var bracketDepth = 0
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if let q = quote {
+                current.append(c)
+                if c == "\\" && i + 1 < chars.count {
+                    i += 1
+                    current.append(chars[i])
+                } else if c == q {
+                    quote = nil
+                }
+                i += 1
+                continue
+            }
+            if c == "\"" || c == "'" { quote = c; current.append(c); i += 1; continue }
+            if c == "(" { parenDepth += 1 }
+            else if c == ")" && parenDepth > 0 { parenDepth -= 1 }
+            else if c == "[" { bracketDepth += 1 }
+            else if c == "]" && bracketDepth > 0 { bracketDepth -= 1 }
+            else if c == separator && parenDepth == 0 && bracketDepth == 0 {
+                parts.append(String(current))
+                current.removeAll(keepingCapacity: true)
+                i += 1
+                continue
+            }
+            current.append(c)
+            i += 1
+        }
+        if !current.isEmpty { parts.append(String(current)) }
+        return parts
+    }
+
+    private static func parseSelector(_ raw: String) -> Selector? {
+        let chars = Array(raw)
+        var i = 0
+        var compounds: [CompoundSelector] = []
+        var combinators: [Combinator] = []
+
+        func skipWhitespace() {
+            while i < chars.count && chars[i].isWhitespace { i += 1 }
+        }
+
+        skipWhitespace()
+        while i < chars.count {
+            guard let compound = parseCompoundSelector(chars, index: &i) else { return nil }
+            compounds.append(compound)
+
+            let beforeSpace = i
+            skipWhitespace()
+            guard i < chars.count else { break }
+
+            let c = chars[i]
+            if c == ">" {
+                combinators.append(.child)
+                i += 1
+                skipWhitespace()
+                guard i < chars.count else { return nil }
+            } else if c == "+" {
+                combinators.append(.adjacentSibling)
+                i += 1
+                skipWhitespace()
+                guard i < chars.count else { return nil }
+            } else if c == "~" {
+                combinators.append(.generalSibling)
+                i += 1
+                skipWhitespace()
+                guard i < chars.count else { return nil }
+            } else if i > beforeSpace {
+                combinators.append(.descendant)
+            } else {
+                return nil
+            }
+        }
+
+        guard !compounds.isEmpty, combinators.count == compounds.count - 1 else { return nil }
+        return Selector(compounds: compounds, combinators: combinators)
+    }
+
+    private static func parseCompoundSelector(_ chars: [Character], index i: inout Int) -> CompoundSelector? {
+        var compound = CompoundSelector()
+        var matchedAny = false
+
+        if i < chars.count {
+            if chars[i] == "*" {
+                i += 1
+                if i < chars.count && chars[i] == "|" {
+                    i += 1
+                    if i < chars.count && chars[i] == "*" {
+                        compound.tag = "*"
+                        i += 1
+                    } else if i < chars.count && isIdentStart(chars[i]) {
+                        compound.tag = readIdentifier(chars, index: &i).lowercased()
+                    } else {
+                        return nil
+                    }
+                } else {
+                    compound.tag = "*"
+                }
+                matchedAny = true
+            } else if chars[i] == "|" {
+                i += 1
+                if i < chars.count && chars[i] == "*" {
+                    compound.tag = "*"
+                    i += 1
+                } else if i < chars.count && isIdentStart(chars[i]) {
+                    compound.tag = readIdentifier(chars, index: &i).lowercased()
+                } else {
+                    return nil
+                }
+                matchedAny = true
+            } else if isIdentStart(chars[i]) {
+                let ident = readIdentifier(chars, index: &i)
+                if i < chars.count && chars[i] == "|" {
+                    i += 1
+                    if i < chars.count && chars[i] == "*" {
+                        compound.tag = "*"
+                        i += 1
+                    } else if i < chars.count && isIdentStart(chars[i]) {
+                        compound.tag = readIdentifier(chars, index: &i).lowercased()
+                    } else {
+                        return nil
+                    }
+                } else {
+                    compound.tag = ident.lowercased()
+                }
+                matchedAny = true
+            }
+        }
+
+        while i < chars.count {
+            let c = chars[i]
+            if c == "#" {
+                i += 1
+                guard i < chars.count && isIdentChar(chars[i]) else { return nil }
+                compound.ids.append(readIdentifier(chars, index: &i))
+                matchedAny = true
+            } else if c == "." {
+                i += 1
+                guard i < chars.count && isIdentChar(chars[i]) else { return nil }
+                compound.classes.append(readIdentifier(chars, index: &i))
+                matchedAny = true
+            } else if c == "[" {
+                guard let attr = parseAttributeSelector(chars, index: &i) else { return nil }
+                compound.attributes.append(attr)
+                matchedAny = true
+            } else if c == ":" {
+                // Leave pseudo-classes and pseudo-elements (such as :root or :hover) untouched.
+                return nil
+            } else if c.isWhitespace || c == ">" || c == "+" || c == "~" {
+                break
+            } else {
+                return nil
+            }
+        }
+
+        return matchedAny ? compound : nil
+    }
+
+    private static func parseAttributeSelector(_ chars: [Character], index i: inout Int) -> AttributeMatcher? {
+        guard i < chars.count && chars[i] == "[" else { return nil }
+        i += 1
+        while i < chars.count && chars[i].isWhitespace { i += 1 }
+        guard i < chars.count && isIdentStart(chars[i]) else { return nil }
+        let name = readIdentifier(chars, index: &i)
+        while i < chars.count && chars[i].isWhitespace { i += 1 }
+        guard i < chars.count else { return nil }
+        if chars[i] == "]" {
+            i += 1
+            return AttributeMatcher(name: name, op: .exists, value: "", caseInsensitive: false)
+        }
+
+        let op: AttributeMatcher.Operator
+        if chars[i] == "=" {
+            op = .equals
+            i += 1
+        } else if i + 1 < chars.count && chars[i + 1] == "=" {
+            switch chars[i] {
+            case "~": op = .includes
+            case "|": op = .dashMatch
+            case "^": op = .prefix
+            case "$": op = .suffix
+            case "*": op = .substring
+            default: return nil
+            }
+            i += 2
+        } else {
+            return nil
+        }
+
+        while i < chars.count && chars[i].isWhitespace { i += 1 }
+        guard i < chars.count else { return nil }
+        let value: String
+        if chars[i] == "\"" || chars[i] == "'" {
+            let quote = chars[i]
+            i += 1
+            var buf: [Character] = []
+            while i < chars.count && chars[i] != quote {
+                if chars[i] == "\\" && i + 1 < chars.count { i += 1 }
+                buf.append(chars[i])
+                i += 1
+            }
+            guard i < chars.count && chars[i] == quote else { return nil }
+            i += 1
+            value = String(buf)
+        } else {
+            var buf: [Character] = []
+            while i < chars.count && !chars[i].isWhitespace && chars[i] != "]" {
+                buf.append(chars[i])
+                i += 1
+            }
+            value = String(buf)
+        }
+
+        while i < chars.count && chars[i].isWhitespace { i += 1 }
+        var caseInsensitive = false
+        if i < chars.count && (chars[i] == "i" || chars[i] == "I") {
+            caseInsensitive = true
+            i += 1
+            while i < chars.count && chars[i].isWhitespace { i += 1 }
+        } else if i < chars.count && (chars[i] == "s" || chars[i] == "S") {
+            i += 1
+            while i < chars.count && chars[i].isWhitespace { i += 1 }
+        }
+        guard i < chars.count && chars[i] == "]" else { return nil }
+        i += 1
+        return AttributeMatcher(name: name, op: op, value: value, caseInsensitive: caseInsensitive)
+    }
+
+    private static func isIdentStart(_ c: Character) -> Bool {
+        c.isLetter || c == "_" || c == "-" || !c.isASCII
+    }
+
+    private static func isIdentChar(_ c: Character) -> Bool {
+        c.isLetter || c.isNumber || c == "_" || c == "-" || !c.isASCII
+    }
+
+    private static func readIdentifier(_ chars: [Character], index i: inout Int) -> String {
+        let start = i
+        while i < chars.count && isIdentChar(chars[i]) { i += 1 }
+        return String(chars[start..<i])
+    }
 }
