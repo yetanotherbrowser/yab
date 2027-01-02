@@ -372,6 +372,8 @@ final class Finder: ObservableObject {
     /// and runs of white space set aside, and a match never runs from one
     /// block into the next.
     static let script = """
+    // Selection is requested as soon as Find opens, even with an empty field.
+    window.__yabFinding = op !== 'close';
     // A JSON page shown as a tree or text has most of its rows out of the
     // document: its viewer looks in the data itself, opens the boxes on the
     // way to what it found and counts the same way (json-view.js).

@@ -66,6 +66,7 @@ enum PageScripts {
             // for boxes, which sends for the rest where there are any.
             wallet, walletSoon,
         ]
+        if SingleKeyRelay.enabled { list.append(singleKeys) }
         if tab.videoOpening.armed { list.append(VideoOpening.script) }
         if !tab.shy { list.append(sent) }
         // An AI chat or a builder at work, on those sites alone (ChatBusy).
@@ -166,7 +167,7 @@ enum PageScripts {
         let named: [(String, [WKUserScript])] = [
             ("forms", [forms, formFrames, passkeys, withoutPasskeys, passkeyBridge]), ("wallet", [wallet, walletSoon]),
             ("sent", [sent]), ("call", [call]), ("scroll", [scroll, drawn]), ("picker", [picker]), ("links", [linkCards] + peekOrigins),
-            ("swipe", [swipe]), ("images", [images]), ("isolate", [isolate]), ("store", [store]),
+            ("singlekeys", [singleKeys]), ("swipe", [swipe]), ("images", [images]), ("isolate", [isolate]), ("store", [store]),
             ("share", [share, shareBridge]), ("dev", [dev, devBridge]), ("badge", [badge, badgeBridge]), ("icons", [icons]),
             ("push", [push, pushBridge]), ("watched", [watched]), ("pip", [pip]), ("hold", [navigationHold]), ("topdrag", [TopDragRelay.script]), ("chromelike", [chromeLike, legacyFileSystem]),
         ]
@@ -242,6 +243,7 @@ enum PageScripts {
 
     private static let pip = script(DocumentPiPScript.source, .atDocumentStart, mainOnly: true, in: .page)
     private static let navigationHold = script(PageScript.load("navigation-hold"), .atDocumentStart, mainOnly: false, in: .page)
+    private static let singleKeys = script(SingleKeyRelay.script, .atDocumentEnd, mainOnly: true)
     private static let scroll = script(ScrollRelay.script, .atDocumentEnd, mainOnly: true)
     private static let drawn = script(ScrollRelay.drawn, .atDocumentStart, mainOnly: true)
     private static let picker = script(Veiling.picker, .atDocumentStart, mainOnly: true)
@@ -376,7 +378,7 @@ extension PageScripts {
         // call: Meet's, Zoom's and Slack's own switches, read from the DOM.
         // linkCards and the peek origin: scripts the hover card and the peek
         // ask through PageHandle.run, with no message handler of their own.
-        var selected = [TopDragRelay.script, fonts(PageFonts.read()), navigationHold, scroll, drawn, picker, peekOrigin(force: tab.forcePeeks?() ?? false), linkCards,
+        var selected = [TopDragRelay.script, singleKeys, fonts(PageFonts.read()), navigationHold, scroll, drawn, picker, peekOrigin(force: tab.forcePeeks?() ?? false), linkCards,
                         icons, forms, formFrames, call, wallet, walletSoon, agentFrames,
                         swipe, images, sent, watched, badge, badgeBridge, windowBridge, share, shareBridge, pushBridge, withoutPasskeys, passkeyBridge, isolate, dev, devBridge, eyeDropper, eyeDropperBridge,
                         json(JSONShow.current, keeps: !tab.shy)]
