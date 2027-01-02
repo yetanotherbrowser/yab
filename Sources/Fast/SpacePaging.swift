@@ -135,10 +135,24 @@ enum SpacePaging {
         return kept.count < 2 ? last.1 * 120 : moved / span
     }
 
+    /// How fast the spring may set off, of the whole way left a second,
+    /// for fingers that lifted at `velocity`: no faster than it can stop
+    /// in. A critically damped spring passes its end when it starts faster
+    /// than 2π / response of the way a second, and a quick flick lifts well
+    /// over that, the more so the less of the way is left: the space went
+    /// past its place, by a whole column at worst, the column stood empty
+    /// and the space came back in from the far side. Nor away from where
+    /// it lands: past an end the row only gives, however hard the flick.
+    static func launch(_ velocity: Double) -> Double {
+        guard velocity.isFinite else { return 0 }
+        return min(max(velocity, 0), 2 * .pi / response)
+    }
+
     /// The spring's way from 1 to 0 at `time`, started moving `velocity`
     /// (of the whole way, a second, toward 0 positive): for the tests and
     /// the film, which lay the measured frames against it.
     static func spring(_ time: Double, velocity: Double = 0) -> Double {
+        let velocity = launch(velocity)
         let w = 2 * .pi / response
         let t = max(0, time)
         if abs(damping - 1) < 1e-9 { return (1 + (w - velocity) * t) * exp(-w * t) }

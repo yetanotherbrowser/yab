@@ -1700,13 +1700,15 @@ final class PagerStage: NSView {
 
 extension SpacePaging {
     /// The landing spring for Core Animation, from `from` to `to`, starting
-    /// at `velocity` of the whole way a second.
+    /// at `velocity` of the whole way a second, held to what lands without
+    /// going past (`launch`). The row, its pins and its color all take
+    /// their spring here, so they set off alike.
     @MainActor static func animation(keyPath: String, from: Any, to: Any, velocity: CGFloat = 0) -> CASpringAnimation {
         let spring = CASpringAnimation(keyPath: keyPath)
         spring.mass = 1
         spring.stiffness = CGFloat(stiffness)
         spring.damping = CGFloat(friction)
-        spring.initialVelocity = velocity.isFinite ? velocity : 0
+        spring.initialVelocity = CGFloat(launch(Double(velocity)))
         spring.fromValue = from
         spring.toValue = to
         spring.duration = spring.settlingDuration
